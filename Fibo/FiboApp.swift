@@ -21,7 +21,10 @@ struct FiboApp: App {
                 ChatMessage.self,
                 Conversation.self,
                 EmailAccount.self,
-                EmailMessage.self
+                EmailMessage.self,
+                // Durable local record of each imported document, incl. its
+                // extracted text, so search can be rebuilt offline.
+                DriveDocument.self
             ])
             
             let modelConfiguration = ModelConfiguration(

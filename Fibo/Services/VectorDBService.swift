@@ -34,8 +34,30 @@ class VectorDBService: ObservableObject {
 
     // MARK: - Upsert
 
-    /// Embed and store a single chunk. `id` should be `"\(sourceId)#\(index)"`
-    /// for multi-chunk sources so `deleteSource` can remove them all together.
+    /// Embed one chunk without storing it. `id` should be `"\(sourceId)#\(index)"`
+    /// so `deleteSource` / `replaceSource` can address all of a source's chunks.
+    func makeDocument(
+        id: String,
+        content: String,
+        type: String,
+        title: String,
+        subtitle: String = "",
+        sourceDate: Date? = nil
+    ) throws -> LocalVectorStore.VectorDocument {
+        let vector = try EmbeddingService.embedLocally(content)
+        var metadata: [String: String] = [:]
+        if !subtitle.isEmpty { metadata[Self.subtitleKey] = subtitle }
+        if let sourceDate {
+            metadata[Self.sourceDateKey] = ISO8601DateFormatter().string(from: sourceDate)
+        }
+        return LocalVectorStore.VectorDocument(
+            id: id, type: type, title: title,
+            content: content, vector: vector, indexedAt: Date(),
+            metadata: metadata
+        )
+    }
+
+    /// Embed and store a single chunk.
     func upsert(
         id: String,
         content: String,
@@ -44,19 +66,23 @@ class VectorDBService: ObservableObject {
         subtitle: String = "",
         sourceDate: Date? = nil
     ) async throws {
-        let vector = try EmbeddingService.embedLocally(content)
-        var metadata: [String: String] = [:]
-        if !subtitle.isEmpty { metadata[Self.subtitleKey] = subtitle }
-        if let sourceDate {
-            metadata[Self.sourceDateKey] = ISO8601DateFormatter().string(from: sourceDate)
-        }
-        LocalVectorStore.shared.upsert(LocalVectorStore.VectorDocument(
-            id: id, type: type, title: title,
-            content: content, vector: vector, indexedAt: Date(),
-            metadata: metadata
-        ))
+        let doc = try makeDocument(id: id, content: content, type: type, title: title,
+                                   subtitle: subtitle, sourceDate: sourceDate)
+        LocalVectorStore.shared.upsert(doc)
         lastError = nil
     }
+
+    /// Replace all of a source's chunks with already-embedded ones in one step.
+    func replaceSource(_ sourceId: String, with docs: [LocalVectorStore.VectorDocument]) {
+        LocalVectorStore.shared.replace(prefix: Self.prefix(for: sourceId), with: docs)
+    }
+
+    /// The source a chunk id belongs to (`"<sourceId>#<n>"` → `"<sourceId>"`).
+    nonisolated static func sourceId(ofChunk id: String) -> String {
+        id.split(separator: "#", maxSplits: 1).first.map(String.init) ?? id
+    }
+
+    nonisolated static func prefix(for sourceId: String) -> String { "\(sourceId)#" }
 
     // MARK: - Delete
 
@@ -66,7 +92,7 @@ class VectorDBService: ObservableObject {
 
     /// Remove every chunk belonging to a source (all ids sharing its `"\(sourceId)#"` prefix).
     func deleteSource(_ sourceId: String) {
-        LocalVectorStore.shared.deleteAll(withPrefix: "\(sourceId)#")
+        LocalVectorStore.shared.deleteAll(withPrefix: Self.prefix(for: sourceId))
     }
 
     func deleteAll() {
@@ -88,7 +114,7 @@ class VectorDBService: ObservableObject {
         return matches.map { match in
             let sourceDate = match.metadata[Self.sourceDateKey]
                 .flatMap { ISO8601DateFormatter().date(from: $0) }
-            let sourceId = match.id.split(separator: "#", maxSplits: 1).first.map(String.init) ?? match.id
+            let sourceId = Self.sourceId(ofChunk: match.id)
             return RetrievedChunk(
                 id: match.id,
                 sourceId: sourceId,

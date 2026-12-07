@@ -19,6 +19,8 @@ class EmailService: NSObject, ObservableObject {
     @Published var lastError: String?
     @Published var autoSyncEnabled: Bool = true 
     @Published var lastAutoSync: Date?
+    /// Plain-language result of the most recent sync, shown in the email list.
+    @Published var lastSyncSummary: String?
     
     private var modelContext: ModelContext
     private var authSession: ASWebAuthenticationSession?
@@ -345,32 +347,13 @@ class EmailService: NSObject, ObservableObject {
         }
         
         for (index, emailMessage) in emails.enumerated() {
-            print("💾 Indexing email \(index + 1)/\(emails.count): \(emailMessage.subject)")
-
-            // Build the text we embed on-device.
-            let content = """
-            From: \(emailMessage.from)
-            Subject: \(emailMessage.subject)
-            Date: \(emailMessage.date.formatted())
-
-            \(emailMessage.body)
-            """
-
             // Embed + store locally (no backend).
             do {
-                try await RAGService.shared.index(
-                    sourceId: emailMessage.id.uuidString,
-                    type: "email",
-                    title: emailMessage.subject,
-                    fullText: content,
-                    subtitle: emailMessage.from,
-                    sourceDate: emailMessage.date
-                )
-                print("✅ Email indexed: \(emailMessage.subject)")
+                try await RAGService.shared.index(IndexSource(email: emailMessage))
                 emailMessage.isProcessedForAI = true
                 try modelContext.save()
             } catch {
-                print("❌ Failed to index email \(emailMessage.subject): \(error.localizedDescription)")
+                print("❌ Failed to index email \(index + 1)/\(emails.count): \(error.localizedDescription)")
             }
 
             syncProgress = Double(index + 1) / Double(emails.count)
@@ -379,54 +362,54 @@ class EmailService: NSObject, ObservableObject {
         print("✨ Finished processing \(emails.count) emails")
     }
     
+    /// Fetch the newest `limit` messages and add any that aren't stored yet.
+    ///
+    /// A sync only ever *adds*: the fetched page is the newest slice of the
+    /// mailbox, so a stored email missing from it is usually just older, not
+    /// deleted. Removing emails deleted in Gmail is the explicit
+    /// `cleanupDeletedEmails`, which checks each message individually.
+    ///
+    /// Returns without doing anything if a sync is already running, so the
+    /// auto-sync timer and a manual refresh can't import the same messages twice.
     func syncEmails(for account: EmailAccount, limit: Int = 50) async throws {
+        guard !isSyncing else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+        try await runSync(for: account, limit: limit)
+    }
+
+    private func runSync(for account: EmailAccount, limit: Int) async throws {
         guard account.isConnected else {
             throw EmailServiceError.accountNotConnected
         }
-        
-        isSyncing = true
+
         syncProgress = 0.0
         lastError = nil
-        
-        defer { isSyncing = false }
-        
+
         do {
             // Refresh token if needed
             if let expiryDate = account.tokenExpiryDate, expiryDate < Date() {
                 try await refreshAccessToken(for: account)
             }
-            
-            // Get access token from Keychain
+
             let accessToken = try account.getAccessToken()
-            
-            // Fetch messages from Gmail
-            let messages = try await fetchMessages(accessToken: accessToken, limit: limit)
-            print("📨 Fetched \(messages.count) messages from Gmail")
-            
-            // Get the Gmail message IDs
-            let gmailMessageIds = Set(messages.map { $0.id })
-            
-            syncProgress = 0.1
-            
-            // STEP 1: Remove deleted emails (emails in local DB but not in Gmail anymore)
-            try await removeDeletedEmails(for: account, currentGmailIds: gmailMessageIds)
-            
+
+            let fetch = try await fetchMessages(accessToken: accessToken, limit: limit)
             syncProgress = 0.3
-            
-            // STEP 2: Get existing local message IDs to avoid duplicates
+
+            // Skip anything already stored for this account, and any repeat
+            // within this batch.
             let descriptor = FetchDescriptor<EmailMessage>()
             let existingEmails = try modelContext.fetch(descriptor)
-            let existingMessageIds = Set(existingEmails.filter { $0.account?.id == account.id }.map { $0.messageId })
-            
-            // Filter to only new messages
-            let newMessages = messages.filter { !existingMessageIds.contains($0.id) }
-            print("📬 Found \(newMessages.count) new messages to sync")
-            
+            var knownIds = Set(existingEmails.filter { $0.account?.id == account.id }.map { $0.messageId })
+            var newMessages: [GmailMessage] = []
+            for message in fetch.messages where knownIds.insert(message.id).inserted {
+                newMessages.append(message)
+            }
             syncProgress = 0.4
-            
-            // STEP 3: Save new messages to database and process for RAG
+
+            var indexFailed = 0
             for (index, message) in newMessages.enumerated() {
-                print("💾 Saving message \(index + 1)/\(newMessages.count): \(message.subject)")
                 let emailMessage = EmailMessage(
                     messageId: message.id,
                     threadId: message.threadId,
@@ -443,93 +426,57 @@ class EmailService: NSObject, ObservableObject {
                     hasAttachments: message.hasAttachments
                 )
                 emailMessage.account = account
-                
+
+                // Save the email first, so it's kept even if indexing fails;
+                // unindexed emails are retried by "Index new items".
                 modelContext.insert(emailMessage)
                 try modelContext.save()
-                
-                // Embed + store the email on-device (HTML already stripped on fetch).
+
                 do {
-                    let content = """
-                    From: \(message.from)
-                    Subject: \(message.subject)
-                    Date: \(message.date.formatted())
-
-                    \(message.body)
-                    """
-                    try await RAGService.shared.index(
-                        sourceId: emailMessage.id.uuidString,
-                        type: "email",
-                        title: message.subject,
-                        fullText: content,
-                        subtitle: message.from,
-                        sourceDate: message.date
-                    )
-
-                    print("✅ Email indexed: \(message.subject)")
+                    try await RAGService.shared.index(IndexSource(email: emailMessage))
                     emailMessage.isProcessedForAI = true
                     try modelContext.save()
                 } catch {
-                    print("❌ Failed to index email \(message.subject): \(error.localizedDescription)")
+                    indexFailed += 1
+                    print("❌ Failed to index email \(index + 1)/\(newMessages.count): \(error.localizedDescription)")
                 }
-                
+
                 syncProgress = 0.4 + (Double(index + 1) / Double(max(newMessages.count, 1))) * 0.5
             }
-            
+
             account.lastSyncDate = Date()
             account.updatedAt = Date()
             try modelContext.save()
-            
-            syncProgress = 0.9
-            print("✨ All emails synced and indexed")
+
+            lastSyncSummary = Self.syncSummary(
+                checked: fetch.messages.count, added: newMessages.count,
+                indexFailed: indexFailed, fetchFailed: fetch.failedCount)
+            if indexFailed > 0 || fetch.failedCount > 0 {
+                lastError = lastSyncSummary
+            }
             syncProgress = 1.0
         } catch {
-            print("❌ Email sync failed: \(error)")
+            print("❌ Email sync failed: \(error.localizedDescription)")
             lastError = error.localizedDescription
+            lastSyncSummary = "Sync failed: \(error.localizedDescription). Emails already saved were kept."
             throw error
         }
     }
-    
-    /// Remove emails from local DB and vector DB that no longer exist in Gmail
-    private func removeDeletedEmails(for account: EmailAccount, currentGmailIds: Set<String>) async throws {
-        print("🗑️ Checking for deleted emails...")
-        
-        // Fetch all local emails for this account
-        let descriptor = FetchDescriptor<EmailMessage>()
-        let allLocalEmails = try modelContext.fetch(descriptor)
-        let accountEmails = allLocalEmails.filter { $0.account?.id == account.id }
-        
-        // Find emails that exist locally but not in Gmail anymore
-        let deletedEmails = accountEmails.filter { !currentGmailIds.contains($0.messageId) }
-        
-        if deletedEmails.isEmpty {
-            print("✅ No deleted emails to remove")
-            return
-        }
-        
-        print("🗑️ Found \(deletedEmails.count) emails to remove (deleted from Gmail)")
 
-        for email in deletedEmails {
-            print("  🗑️ Removing: \(email.subject)")
-
-            // Remove from the on-device index if it was processed.
-            if email.isProcessedForAI {
-                RAGService.shared.removeSource(email.id.uuidString)
-            }
-
-            // Remove from local database
-            modelContext.delete(email)
-        }
-        
-        try modelContext.save()
-        print("✅ Removed \(deletedEmails.count) deleted emails")
+    static func syncSummary(checked: Int, added: Int, indexFailed: Int, fetchFailed: Int) -> String {
+        var parts = ["Checked \(checked) recent", added == 0 ? "no new emails" : "\(added) new"]
+        if indexFailed > 0 { parts.append("\(indexFailed) not yet searchable") }
+        if fetchFailed > 0 { parts.append("\(fetchFailed) couldn't be downloaded") }
+        return parts.joined(separator: " · ")
     }
-    
+
     /// Full cleanup: Verify each local email still exists in Gmail and remove deleted ones
-    /// This is more thorough than removeDeletedEmails as it checks EVERY local email
+    /// Checks every stored email individually, so only messages Gmail reports as gone are removed
     func cleanupDeletedEmails(for account: EmailAccount) async throws {
         guard account.isConnected else {
             throw EmailServiceError.accountNotConnected
         }
+        guard !isSyncing else { return }
         
         print("🧹 Starting full email cleanup...")
         
@@ -561,7 +508,6 @@ class EmailService: NSObject, ObservableObject {
             let exists = await checkEmailExists(messageId: email.messageId, accessToken: accessToken)
 
             if !exists {
-                print("  🗑️ Email deleted from Gmail: \(email.subject)")
 
                 // Remove from the on-device index
                 if email.isProcessedForAI {
@@ -576,6 +522,9 @@ class EmailService: NSObject, ObservableObject {
         
         try modelContext.save()
         syncProgress = 1.0
+        lastSyncSummary = deletedCount == 0
+            ? "Checked \(accountEmails.count) saved emails · none deleted in Gmail"
+            : "Removed \(deletedCount) email\(deletedCount == 1 ? "" : "s") deleted in Gmail"
         print("🧹 Cleanup complete: Removed \(deletedCount) deleted emails")
     }
     
@@ -584,6 +533,7 @@ class EmailService: NSObject, ObservableObject {
         guard account.isConnected else {
             throw EmailServiceError.accountNotConnected
         }
+        guard !isSyncing else { return }
         
         print("🗑️ Clearing all emails and resyncing fresh...")
         
@@ -616,9 +566,9 @@ class EmailService: NSObject, ObservableObject {
 
         syncProgress = 0.4
         
-        // Step 3: Resync fresh
+        // Step 3: Resync fresh (isSyncing is already held by this method)
         print("🔄 Resyncing emails fresh...")
-        try await syncEmails(for: account, limit: 100)
+        try await runSync(for: account, limit: 100)
         
         print("✨ Clear and resync complete!")
     }
@@ -632,8 +582,9 @@ class EmailService: NSObject, ObservableObject {
         do {
             let (_, response) = try await URLSession.shared.data(for: request)
             if let httpResponse = response as? HTTPURLResponse {
-                // 200 = exists, 404 = deleted
-                return httpResponse.statusCode == 200
+                // Only a definite "not found" means deleted. Auth errors, rate
+                // limits and server errors must never delete the local copy.
+                return !(httpResponse.statusCode == 404 || httpResponse.statusCode == 410)
             }
         } catch {
             print("    ⚠️ Error checking email \(messageId): \(error.localizedDescription)")
@@ -642,54 +593,54 @@ class EmailService: NSObject, ObservableObject {
         return true // Assume exists if we can't check
     }
     
-    private func fetchMessages(accessToken: String, limit: Int) async throws -> [GmailMessage] {
-        // Fetch message list
-        let listURL = URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=\(limit)")!
-        var listRequest = URLRequest(url: listURL)
-        listRequest.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        
-        print("🔄 Fetching Gmail messages from: \(listURL)")
-        let (listData, listResponse) = try await URLSession.shared.data(for: listRequest)
-        
-        guard let httpResponse = listResponse as? HTTPURLResponse else {
-            print("❌ Invalid response type")
-            throw EmailServiceError.fetchFailed
-        }
-        
-        print("📊 Gmail API response: \(httpResponse.statusCode)")
-        
-        guard (200...299).contains(httpResponse.statusCode) else {
-            // Try to parse error message from Gmail API
-            if let errorJson = try? JSONSerialization.jsonObject(with: listData) as? [String: Any],
-               let error = errorJson["error"] as? [String: Any],
-               let message = error["message"] as? String {
-                print("Gmail API Error: \(message)")
+    /// Fetch up to `limit` of the newest messages, following page tokens.
+    /// A message whose details can't be downloaded is counted and skipped
+    /// instead of aborting the whole sync.
+    private func fetchMessages(accessToken: String, limit: Int) async throws
+        -> (messages: [GmailMessage], failedCount: Int) {
+        var ids: [String] = []
+        var pageToken: String?
+        repeat {
+            var components = URLComponents(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages")!
+            components.queryItems = [URLQueryItem(name: "maxResults", value: String(min(limit - ids.count, 500)))]
+            if let pageToken { components.queryItems?.append(URLQueryItem(name: "pageToken", value: pageToken)) }
+            var listRequest = URLRequest(url: components.url!)
+            listRequest.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+
+            let (listData, listResponse) = try await URLSession.shared.data(for: listRequest)
+            guard let httpResponse = listResponse as? HTTPURLResponse,
+                  (200...299).contains(httpResponse.statusCode) else {
+                if let errorJson = try? JSONSerialization.jsonObject(with: listData) as? [String: Any],
+                   let error = errorJson["error"] as? [String: Any],
+                   let message = error["message"] as? String {
+                    print("Gmail API Error: \(message)")
+                }
+                throw EmailServiceError.fetchFailed
             }
-            print("Gmail API returned status code: \(httpResponse.statusCode)")
-            throw EmailServiceError.fetchFailed
-        }
-        
-        let messageList = try JSONDecoder().decode(GmailMessageList.self, from: listData)
-        print("📋 Gmail returned \(messageList.messages?.count ?? 0) message IDs")
-        
-        // Fetch full message details
+
+            let page = try JSONDecoder().decode(GmailMessageList.self, from: listData)
+            ids += (page.messages ?? []).map(\.id)
+            pageToken = page.nextPageToken
+        } while pageToken != nil && ids.count < limit
+
         var messages: [GmailMessage] = []
-        
-        for messageItem in messageList.messages ?? [] {
-            let messageURL = URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages/\(messageItem.id)")!
+        var failedCount = 0
+        for id in ids.prefix(limit) {
+            let messageURL = URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages/\(id)")!
             var messageRequest = URLRequest(url: messageURL)
             messageRequest.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-            
-            let (messageData, _) = try await URLSession.shared.data(for: messageRequest)
-            let message = try JSONDecoder().decode(GmailMessageDetail.self, from: messageData)
-            
-            // Parse message
-            let parsedMessage = parseGmailMessage(message)
-            messages.append(parsedMessage)
+            do {
+                let (messageData, response) = try await URLSession.shared.data(for: messageRequest)
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    throw EmailServiceError.fetchFailed
+                }
+                let detail = try JSONDecoder().decode(GmailMessageDetail.self, from: messageData)
+                messages.append(parseGmailMessage(detail))
+            } catch {
+                failedCount += 1
+            }
         }
-        
-        print("✅ Successfully fetched and parsed \(messages.count) messages")
-        return messages
+        return (messages, failedCount)
     }
     
     private func parseGmailMessage(_ detail: GmailMessageDetail) -> GmailMessage {
@@ -881,6 +832,7 @@ struct UserInfo: Codable {
 
 struct GmailMessageList: Codable {
     let messages: [GmailMessageItem]?
+    let nextPageToken: String?
 }
 
 struct GmailMessageItem: Codable {

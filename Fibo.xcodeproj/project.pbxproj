@@ -47,6 +47,7 @@
 		E01234562014 /* VectorDBService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560114 /* VectorDBService.swift */; };
 		E01234562015 /* LLMService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560115 /* LLMService.swift */; };
 		E01234562016 /* RAGService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560116 /* RAGService.swift */; };
+		C0FFEE00A1B2C3D4E5F60002 /* ConversationRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE00A1B2C3D4E5F60001 /* ConversationRouter.swift */; };
 		E01234562018 /* Configuration.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560118 /* Configuration.swift */; };
 /* End PBXBuildFile section */
 
@@ -88,6 +89,7 @@
 		E01234560114 /* VectorDBService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VectorDBService.swift; sourceTree = "<group>"; };
 		E01234560115 /* LLMService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMService.swift; sourceTree = "<group>"; };
 		E01234560116 /* RAGService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RAGService.swift; sourceTree = "<group>"; };
+		C0FFEE00A1B2C3D4E5F60001 /* ConversationRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationRouter.swift; sourceTree = "<group>"; };
 		E01234560118 /* Configuration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Configuration.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -210,6 +212,7 @@
 				E01234560114 /* VectorDBService.swift */,
 				E01234560115 /* LLMService.swift */,
 				E01234560116 /* RAGService.swift */,
+				C0FFEE00A1B2C3D4E5F60001 /* ConversationRouter.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -385,6 +388,7 @@
 				D01AD4F8305F84D100841D7A /* LLMProvider.swift in Sources */,
 				D01AD4F9305F84D100841D7A /* LocalVectorStore.swift in Sources */,
 				E01234562016 /* RAGService.swift in Sources */,
+				C0FFEE00A1B2C3D4E5F60002 /* ConversationRouter.swift in Sources */,
 				E01234562018 /* Configuration.swift in Sources */,
 				D030D84A2F46C29800A9B610 /* DriveView.swift in Sources */,
 			);

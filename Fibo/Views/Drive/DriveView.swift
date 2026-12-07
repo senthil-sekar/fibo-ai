@@ -11,13 +11,20 @@ import SwiftData
 struct DriveView: View {
     @Environment(\.modelContext) private var modelContext
     @StateObject private var driveService = DriveService.shared
+    @Query private var importedDocuments: [DriveDocument]
     
     @State private var selectedFiles: Set<String> = []
-    @State private var isProcessing = false
     @State private var showingError = false
     @State private var errorMessage = ""
     @State private var navigationPath: [DriveFolder] = []
-    @State private var processingProgress: (current: Int, total: Int) = (0, 0)
+
+    private var isProcessing: Bool { driveService.isImporting }
+    private var processingProgress: (current: Int, total: Int) { driveService.importProgress }
+
+    private var statusByFileId: [String: DriveDocument.ImportStatus] {
+        Dictionary(importedDocuments.map { ($0.fileId, $0.importStatus) },
+                   uniquingKeysWith: { first, _ in first })
+    }
     
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -47,13 +54,14 @@ struct DriveView: View {
                             } label: {
                                 Label("Sync Selected (\(selectedFiles.count))", systemImage: "arrow.down.doc")
                             }
-                            .disabled(selectedFiles.isEmpty)
+                            .disabled(selectedFiles.isEmpty || isProcessing)
                             
                             Button {
                                 Task { await syncAllSupported() }
                             } label: {
                                 Label("Sync All Documents", systemImage: "arrow.down.doc.fill")
                             }
+                            .disabled(isProcessing)
                             
                             Divider()
                             
@@ -135,9 +143,14 @@ struct DriveView: View {
                 
                 HStack(spacing: 20) {
                     fileTypeLabel(icon: "doc.fill", name: "PDF")
-                    fileTypeLabel(icon: "doc.text.fill", name: "Word")
+                    fileTypeLabel(icon: "doc.text.fill", name: "Google Docs")
+                    fileTypeLabel(icon: "tablecells.fill", name: "Sheets")
                     fileTypeLabel(icon: "doc.plaintext.fill", name: "Text")
                 }
+
+                Text("Text is extracted on your device. Scanned PDFs and Word files aren't supported yet.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             .padding(.top, 20)
         }
@@ -173,6 +186,9 @@ struct DriveView: View {
                         if isProcessing {
                             ProgressView()
                                 .scaleEffect(0.8)
+                        } else if driveService.lastImportHadFailures {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
                         } else {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
@@ -209,7 +225,8 @@ struct DriveView: View {
             if !files.isEmpty {
                 Section("Files") {
                     ForEach(files) { file in
-                        FileRow(file: file, isSelected: selectedFiles.contains(file.id))
+                        FileRow(file: file, isSelected: selectedFiles.contains(file.id),
+                                status: statusByFileId[file.id])
                             .onTapGesture {
                                 toggleSelection(file.id)
                             }
@@ -262,47 +279,13 @@ struct DriveView: View {
     }
     
     private func syncSelectedFiles() async {
-        isProcessing = true
-        processingProgress = (0, selectedFiles.count)
-        
-        for fileId in selectedFiles {
-            if let file = driveService.files.first(where: { $0.id == fileId && $0.isSupported }) {
-                do {
-                    _ = try await driveService.processDocumentForRAG(
-                        fileId: file.id,
-                        filename: file.name,
-                        mimeType: file.mimeType
-                    )
-                    processingProgress.current += 1
-                } catch {
-                    print("❌ Failed to process \(file.name): \(error)")
-                }
-            }
-        }
-        
+        let files = driveService.files.filter { selectedFiles.contains($0.id) }
+        guard await driveService.importDocuments(files, into: modelContext) != nil else { return }
         selectedFiles.removeAll()
-        isProcessing = false
     }
     
     private func syncAllSupported() async {
-        isProcessing = true
-        let supportedFiles = driveService.files.filter { $0.isSupported }
-        processingProgress = (0, supportedFiles.count)
-        
-        for file in supportedFiles {
-            do {
-                _ = try await driveService.processDocumentForRAG(
-                    fileId: file.id,
-                    filename: file.name,
-                    mimeType: file.mimeType
-                )
-                processingProgress.current += 1
-            } catch {
-                print("❌ Failed to process \(file.name): \(error)")
-            }
-        }
-        
-        isProcessing = false
+        await driveService.importDocuments(driveService.files, into: modelContext)
     }
 }
 
@@ -311,6 +294,7 @@ struct DriveView: View {
 struct FileRow: View {
     let file: DriveFileItem
     let isSelected: Bool
+    var status: DriveDocument.ImportStatus? = nil
     
     var body: some View {
         HStack(spacing: 12) {
@@ -343,6 +327,10 @@ struct FileRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+
+                if let status {
+                    statusLabel(status)
+                }
             }
             
             Spacer()
@@ -361,6 +349,24 @@ struct FileRow: View {
         .padding(.vertical, 4)
         .contentShape(Rectangle())
     }
+
+    @ViewBuilder
+    private func statusLabel(_ status: DriveDocument.ImportStatus) -> some View {
+        switch status {
+        case .pending:
+            Label("Saved · waiting to index", systemImage: "clock")
+                .font(.caption2).foregroundStyle(.secondary)
+        case .indexed(let chunks):
+            Label("Indexed · \(chunks) passage\(chunks == 1 ? "" : "s")", systemImage: "checkmark.circle.fill")
+                .font(.caption2).foregroundStyle(.green)
+        case .noText:
+            Label("No readable text", systemImage: "doc.questionmark")
+                .font(.caption2).foregroundStyle(.orange)
+        case .failed(let message):
+            Label("Import failed: \(message)", systemImage: "exclamationmark.triangle.fill")
+                .font(.caption2).foregroundStyle(.red).lineLimit(2)
+        }
+    }
 }
 
 // MARK: - Subfolder View
@@ -368,6 +374,8 @@ struct FileRow: View {
 struct DriveSubfolderView: View {
     let folder: DriveFolder
     @ObservedObject var driveService: DriveService
+    @Environment(\.modelContext) private var modelContext
+    @Query private var importedDocuments: [DriveDocument]
     
     @State private var files: [DriveFileItem] = []
     @State private var isLoading = true
@@ -396,7 +404,8 @@ struct DriveSubfolderView: View {
                     if !documents.isEmpty {
                         Section("Files") {
                             ForEach(documents) { file in
-                                FileRow(file: file, isSelected: selectedFiles.contains(file.id))
+                                FileRow(file: file, isSelected: selectedFiles.contains(file.id),
+                                        status: importedDocuments.first(where: { $0.fileId == file.id })?.importStatus)
                                     .onTapGesture {
                                         if selectedFiles.contains(file.id) {
                                             selectedFiles.remove(file.id)
@@ -437,29 +446,19 @@ struct DriveSubfolderView: View {
                 } label: {
                     Label("Sync (\(selectedFiles.count))", systemImage: "arrow.down.doc")
                 }
-                .disabled(selectedFiles.isEmpty)
+                .disabled(selectedFiles.isEmpty || driveService.isImporting)
             }
         }
     }
     
     private func syncSelected() async {
-        for fileId in selectedFiles {
-            if let file = files.first(where: { $0.id == fileId && $0.isSupported }) {
-                do {
-                    _ = try await driveService.processDocumentForRAG(
-                        fileId: file.id,
-                        filename: file.name,
-                        mimeType: file.mimeType
-                    )
-                } catch {
-                    print("❌ Failed: \(error)")
-                }
-            }
-        }
+        let chosen = files.filter { selectedFiles.contains($0.id) }
+        guard await driveService.importDocuments(chosen, into: modelContext) != nil else { return }
         selectedFiles.removeAll()
     }
 }
 
 #Preview {
     DriveView()
+        .modelContainer(for: DriveDocument.self, inMemory: true)
 }

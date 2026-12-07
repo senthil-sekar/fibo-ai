@@ -49,6 +49,8 @@ final class LocalVectorStore: ObservableObject {
     }
 
     @Published private(set) var documentCount: Int = 0
+    /// Set when the last write to disk failed; cleared by the next successful write.
+    @Published private(set) var lastPersistError: String?
 
     private var documents: [String: VectorDocument] = [:]
     private let storageURL: URL
@@ -90,6 +92,29 @@ final class LocalVectorStore: ObservableObject {
         documentCount = documents.count
         persistAsync()
     }
+
+    /// Atomically swap every chunk under `prefix` for `newDocs`. Callers embed
+    /// the new chunks first, so a failed re-index never leaves a source
+    /// missing or half-indexed.
+    func replace(prefix: String, with newDocs: [VectorDocument]) {
+        for key in documents.keys where key.hasPrefix(prefix) {
+            documents.removeValue(forKey: key)
+        }
+        for doc in newDocs { documents[doc.id] = doc }
+        documentCount = documents.count
+        persistAsync()
+    }
+
+    /// Swap the whole index in one step (used by a full rebuild, which builds
+    /// its replacement off to the side so the old index stays usable until then).
+    func replaceAll(with newDocs: [VectorDocument]) {
+        documents = Dictionary(newDocs.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        documentCount = documents.count
+        persistAsync()
+    }
+
+    /// Snapshot of every stored chunk.
+    var allDocuments: [VectorDocument] { Array(documents.values) }
 
     // MARK: - Search
 
@@ -146,7 +171,8 @@ final class LocalVectorStore: ObservableObject {
         pendingSave = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 500_000_000)
             guard !Task.isCancelled else { return }
-            await Self.write(docs, to: url)
+            let error = await Self.write(docs, to: url)
+            self?.lastPersistError = error
             self?.pendingSave = nil
         }
     }
@@ -156,12 +182,20 @@ final class LocalVectorStore: ObservableObject {
     func flush() async {
         pendingSave?.cancel()
         pendingSave = nil
-        await Self.write(Array(documents.values), to: storageURL)
+        lastPersistError = await Self.write(Array(documents.values), to: storageURL)
     }
 
-    private nonisolated static func write(_ docs: [VectorDocument], to url: URL) async {
-        if let data = try? JSONEncoder().encode(docs) {
-            try? data.write(to: url, options: .atomic)
+    /// Returns a user-readable error instead of silently dropping it, so the
+    /// UI can say the index wasn't saved. The write is atomic: a failure
+    /// leaves the previous file intact.
+    private nonisolated static func write(_ docs: [VectorDocument], to url: URL) async -> String? {
+        do {
+            let data = try JSONEncoder().encode(docs)
+            try data.write(to: url, options: .atomic)
+            return nil
+        } catch {
+            print("❌ Failed to save the search index: \(error.localizedDescription)")
+            return "The search index couldn't be saved: \(error.localizedDescription)"
         }
     }
 

@@ -361,14 +361,18 @@ struct SettingsView: View {
     @Query private var emailAccounts: [EmailAccount]
     @Query private var journalEntries: [JournalEntry]
     @Query private var allProfileItems: [ProfileItem]
+    @Query private var allEmails: [EmailMessage]
+    @Query private var allDocuments: [DriveDocument]
 
     @AppStorage("autoSync") private var autoSync = true
     @AppStorage("llmMode") private var llmModeRaw = LLMProviderMode.localLLM.rawValue
 
     @StateObject private var rag = RAGService.shared
+    @ObservedObject private var vectorStore = LocalVectorStore.shared
     @State private var showEmailConnection = false
     @State private var showEmailList = false
     @State private var showClearConfirm = false
+    @State private var indexStatus: String?
     @State private var openAIKeyInput = ""
     @State private var openAIKeySaved = false
 
@@ -440,22 +444,58 @@ struct SettingsView: View {
                     openAIKeySaved = !openAIKeyInput.isEmpty
                 }
 
-                Section("AI Index") {
+                Section {
                     Toggle("Auto-index new entries", isOn: $autoSync)
 
-                    Button("Index everything now") {
+                    Button("Index new items") {
                         Task {
-                            _ = await RAGService.shared.syncAllEntries(
+                            let result = await RAGService.shared.syncAllEntries(
                                 entries: journalEntries,
-                                items: allProfileItems
+                                items: allProfileItems,
+                                emails: allEmails,
+                                documents: allDocuments
                             )
+                            indexStatus = result.failed == 0
+                                ? "Indexed \(result.success) new item\(result.success == 1 ? "" : "s")"
+                                : "Indexed \(result.success), \(result.failed) failed"
                         }
                     }
-                    .disabled(!rag.isReady)
+                    .disabled(!rag.isReady || rag.isProcessing)
+
+                    Button("Rebuild index from saved items") {
+                        Task {
+                            let report = await RAGService.shared.rebuildIndex(
+                                entries: journalEntries,
+                                items: allProfileItems,
+                                emails: allEmails,
+                                documents: allDocuments
+                            )
+                            indexStatus = report.summary
+                        }
+                    }
+                    .disabled(rag.isProcessing)
+
+                    if rag.isProcessing {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text(rag.processingStatus).font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else if let indexStatus {
+                        Text(indexStatus).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let persistError = vectorStore.lastPersistError {
+                        Label(persistError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(.red)
+                    }
 
                     Button("Clear AI Index", role: .destructive) {
                         showClearConfirm = true
                     }
+                } header: {
+                    Text("AI Index")
+                } footer: {
+                    Text("Rebuilding works offline from the copies saved on this device. "
+                         + "Search keeps working while it runs, and anything that fails keeps its previous version.")
                 }
                 
                 Section("Data") {
@@ -535,6 +575,14 @@ struct SettingsView: View {
             item.isEmbedded = false
             item.embeddingId = nil
         }
+        for email in allEmails {
+            email.isProcessedForAI = false
+        }
+        for doc in allDocuments {
+            doc.isProcessedForAI = false
+            doc.chunksCount = 0
+        }
+        indexStatus = "Index cleared. Use \"Rebuild index from saved items\" to restore search."
     }
 }
 
