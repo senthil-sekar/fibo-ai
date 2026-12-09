@@ -21,18 +21,22 @@ A local-first iOS personal assistant for journal entries, personal memory, docum
 
 ## Screenshots
 
+Captured from the running app in an isolated iOS Simulator using sample data. AI Chat shows the model-setup state; on-device generation requires a supported physical device. Click a screenshot to view it at full resolution.
+
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/journal.png" width="200"/><br/>Journal</td>
-    <td align="center"><img src="docs/screenshots/ai-chat.png" width="200"/><br/>AI Chat</td>
-    <td align="center"><img src="docs/screenshots/profile.png" width="200"/><br/>Profile</td>
-    <td align="center"><img src="docs/screenshots/drive-connect.jpeg" width="200"/><br/>Google Drive</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/01-today.png"><img src="docs/screenshots/sandbox-2026-12-09/01-today.png" alt="Fibo Today screen" width="160"/></a><br/>Today</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/02-library.png"><img src="docs/screenshots/sandbox-2026-12-09/02-library.png" alt="Fibo Library screen" width="160"/></a><br/>Library</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/03-memory.png"><img src="docs/screenshots/sandbox-2026-12-09/03-memory.png" alt="Fibo Personal memory screen" width="160"/></a><br/>Personal memory</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/04-goal.png"><img src="docs/screenshots/sandbox-2026-12-09/04-goal.png" alt="Fibo Goals and tasks screen" width="160"/></a><br/>Goals and tasks</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/05-saved-output.png"><img src="docs/screenshots/sandbox-2026-12-09/05-saved-output.png" alt="Fibo Saved outputs screen" width="160"/></a><br/>Saved outputs</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/settings.jpeg" width="200"/><br/>Settings — AI Mode</td>
-    <td align="center"><img src="docs/screenshots/model-browser-downloading.jpeg" width="200"/><br/>Browse Models — downloading</td>
-    <td align="center"><img src="docs/screenshots/model-browser-active.png" width="200"/><br/>Browse Models — active</td>
-    <td></td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/06-journal.png"><img src="docs/screenshots/sandbox-2026-12-09/06-journal.png" alt="Fibo Journal screen" width="160"/></a><br/>Journal</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/07-ai-chat.png"><img src="docs/screenshots/sandbox-2026-12-09/07-ai-chat.png" alt="Fibo AI Chat screen" width="160"/></a><br/>AI Chat</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/08-profile.png"><img src="docs/screenshots/sandbox-2026-12-09/08-profile.png" alt="Fibo Profile screen" width="160"/></a><br/>Profile</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/09-settings.png"><img src="docs/screenshots/sandbox-2026-12-09/09-settings.png" alt="Fibo Privacy settings screen" width="160"/></a><br/>Privacy settings</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/10-models.png"><img src="docs/screenshots/sandbox-2026-12-09/10-models.png" alt="Fibo On-device models screen" width="160"/></a><br/>On-device models</td>
   </tr>
 </table>
 
