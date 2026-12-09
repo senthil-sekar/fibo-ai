@@ -1,0 +1,151 @@
+import Foundation
+import SwiftData
+
+@MainActor
+enum AssistantStore {
+    static private(set) var recallRevision = 0
+    static func invalidateRecall() {
+        recallRevision += 1
+        NotificationCenter.default.post(name: .fiboRecallInvalidated, object: nil)
+    }
+    static func records(in context: ModelContext) throws -> [AssistantRecord] {
+        try context.fetch(
+            FetchDescriptor<AssistantRecord>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]))
+    }
+    static func excludedIDs(in context: ModelContext) -> Set<String> {
+        let records = (try? records(in: context)) ?? []
+        return Set(records.filter { $0.kind == "excluded" }.map(\.content))
+            .union(records.filter { $0.kind == "memory" && !$0.isConfirmed }.map(\.sourceID))
+    }
+    static func save(_ record: AssistantRecord, in context: ModelContext) async throws {
+        guard !record.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AssistantError.emptyTitle
+        }
+        if record.kind == "memory" {
+            let others = try records(in: context)
+            guard
+                !others.contains(where: {
+                    $0.id != record.id && $0.kind == "memory"
+                        && AssistantRules.normalized($0.content) == AssistantRules.normalized(record.content)
+                        && AssistantRules.normalized($0.title) == AssistantRules.normalized(record.title)
+                })
+            else { throw AssistantError.duplicate }
+        }
+        let previous = try records(in: context).filter {
+            record.kind == "memory" && record.isConfirmed && $0.isConfirmed
+                && $0.id != record.id && $0.kind == "memory"
+                && AssistantRules.normalized($0.title) == AssistantRules.normalized(record.title)
+        }
+        for memory in previous { memory.isConfirmed = false }
+        record.updatedAt = Date()
+        do { try context.save() } catch {
+            for memory in previous { memory.isConfirmed = true }
+            throw error
+        }
+        for memory in previous { RAGService.shared.removeSource(memory.sourceID) }
+        if record.isRecallSource {
+            _ = try? await RAGService.shared.index(
+                sourceId: record.sourceID, type: record.kind,
+                title: record.title, fullText: record.recallText,
+                sourceDate: record.updatedAt)
+        } else {
+            RAGService.shared.removeSource(record.sourceID)
+        }
+    }
+    static func forget(_ record: AssistantRecord, in context: ModelContext) throws {
+        let ids = Set([record.sourceID] + record.references.map(\.documentId))
+        for id in ids {
+            let tombstone = AssistantRecord(kind: .activity, title: "Excluded source", content: id)
+            tombstone.kind = "excluded"
+            context.insert(tombstone)
+        }
+        // Derived answers may contain forgotten information even when their citation is absent.
+        // Conservatively clear chat history and generated outputs: user turns may repeat the forgotten fact too.
+        for message in try context.fetch(FetchDescriptor<ChatMessage>()) {
+            context.delete(message)
+        }
+        for conversation in try context.fetch(FetchDescriptor<Conversation>()) { context.delete(conversation) }
+        for item in try records(in: context)
+        where item.kind == "output" || item.kind == "activity"
+            || item.references.contains(where: { ids.contains($0.documentId) })
+        {
+            context.delete(item)
+        }
+        context.delete(record)
+        try context.save()
+        for id in ids { RAGService.shared.removeSource(id) }
+        invalidateRecall()
+    }
+    static func references(for message: ChatMessage) -> [ChatContext] {
+        if let data = message.contextData, let refs = try? JSONDecoder().decode([ChatContext].self, from: data) {
+            return refs
+        }
+        let ids = message.contextIds ?? []
+        return ids.enumerated().map { i, id in
+            ChatContext(
+                documentId: id,
+                documentType: message.contextTypes?.safe(i) ?? "document",
+                title: message.contextTitles?.safe(i) ?? "Source",
+                snippet: message.contextSnippets?.safe(i) ?? "",
+                relevanceScore: message.contextScores?.safe(i) ?? 0,
+                date: message.contextDates?.safe(i) ?? nil)
+        }
+    }
+    static func sourceText(_ ref: ChatContext, in context: ModelContext) throws -> String {
+        let text: String?
+        switch ref.documentType {
+        case "journal":
+            text = try context.fetch(FetchDescriptor<JournalEntry>()).first { $0.id.uuidString == ref.documentId }?
+                .fullText
+        case "profile":
+            text = try context.fetch(FetchDescriptor<ProfileItem>()).first { $0.id.uuidString == ref.documentId }?
+                .fullText
+        case "email":
+            text = try context.fetch(FetchDescriptor<EmailMessage>()).first { $0.id.uuidString == ref.documentId }?
+                .indexText
+        case "document":
+            text = try context.fetch(FetchDescriptor<DriveDocument>()).first { $0.fileId == ref.documentId }?
+                .extractedText
+        default:
+            text = try records(in: context).first { $0.sourceID == ref.documentId }?.recallText
+        }
+        guard let text else { throw AssistantError.sourceMissing }
+        return text
+    }
+    static func log(_ title: String, detail: String = "", in context: ModelContext) {
+        context.insert(AssistantRecord(kind: .activity, title: title, content: detail))
+    }
+}
+
+extension Array {
+    func safe(_ i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
+
+enum AssistantError: LocalizedError {
+    case emptyTitle, duplicate, unsupported, emptyDocument, tooLarge, invalidArchive, badPassword,
+        invalidDate, permissionDenied, destinationMissing, sourceMissing
+    var errorDescription: String? {
+        switch self {
+        case .emptyTitle: return "Add a title before saving."
+        case .duplicate: return "This item is already saved."
+        case .unsupported:
+            return "Use a PDF, plain text, Markdown, CSV, or image file. Word files are not supported."
+        case .emptyDocument: return "No readable text was found. Your existing copy was kept."
+        case .tooLarge:
+            return "This file is too large. Import files up to 25 MB and PDFs up to 100 pages."
+        case .invalidArchive: return "This is not a supported Fibo backup. Nothing was imported."
+        case .badPassword:
+            return "The recovery key is incorrect or the backup is damaged. Nothing was imported."
+        case .invalidDate: return "Confirm a valid date and an end time after the start time."
+        case .permissionDenied:
+            return
+                "Access was denied. Your local task is still available. You can change access in iOS Settings."
+        case .sourceMissing: return "This original is no longer available. Choose another source."
+        case .destinationMissing: return "Choose an available writable calendar or reminder list."
+        }
+    }
+}
+
+extension Notification.Name {
+    static let fiboRecallInvalidated = Notification.Name("fiboRecallInvalidated")
+}

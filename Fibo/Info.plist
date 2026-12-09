@@ -27,5 +27,11 @@
 	</array>
 	<key>GoogleOAuthClientID</key>
 	<string>$(GOOGLE_OAUTH_CLIENT_ID)</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Fibo creates calendar events only after you review and confirm them.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Unlock your private Fibo library.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Fibo creates reminders only after you review and confirm them.</string>
 </dict>
 </plist>

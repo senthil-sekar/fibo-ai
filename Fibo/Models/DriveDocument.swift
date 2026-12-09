@@ -27,6 +27,8 @@ final class DriveDocument {
     /// Text extracted on-device at import. Kept so the search index can be
     /// rebuilt offline without downloading the file again.
     var extractedText: String?
+    var origin: String?
+    var localOriginalName: String?
     
     // Parent folder info
     var parentFolderId: String?

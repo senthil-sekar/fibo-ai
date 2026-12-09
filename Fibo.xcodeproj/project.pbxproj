@@ -49,7 +49,28 @@
 		E01234562016 /* RAGService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560116 /* RAGService.swift */; };
 		C0FFEE00A1B2C3D4E5F60002 /* ConversationRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE00A1B2C3D4E5F60001 /* ConversationRouter.swift */; };
 		E01234562018 /* Configuration.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560118 /* Configuration.swift */; };
+		54B20D9394EB5D2A06779EBB /* AssistantModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C9F3483546B24883412D45F /* AssistantModels.swift */; };
+		28C31746A627428A1F0BCE1E /* AssistantRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CF3ACE44AE8E54271009226 /* AssistantRules.swift */; };
+		DD44F7871EED170403709889 /* AssistantStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8256BB3ECE43577F67A8C77 /* AssistantStore.swift */; };
+		4FAA2A531803730652756CDF /* AssistantViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CDA4EFB2F5A5940654168B1 /* AssistantViews.swift */; };
+		BEE808EE7AB8EBFFEA7E2D0F /* BackupService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59E3F05A660E55652A118BC3 /* BackupService.swift */; };
+		BEF16F017CB8FB707A5E4BFF /* BackupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 275C1EDE41631F00A6440112 /* BackupView.swift */; };
+		F285F80AB5D40B8736BDFF18 /* CaptureViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AFDC87532078D7AB451DA7B /* CaptureViews.swift */; };
+		E3B52AA30648913FCB4425EA /* DataProtection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9268A2678912885160F36D11 /* DataProtection.swift */; };
+		7D6E5A608A6A5FBDAC5046BC /* DocumentCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A55CC10D42B0499E4C9397C7 /* DocumentCapture.swift */; };
+		E611EF614D1E15AE0288DB9A /* NativeActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79F4E9772F7E07627D68344C /* NativeActions.swift */; };
+		E90F66EB3DCB07C4780426F4 /* PrivacyPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86210004D6FB022DD2B608EF /* PrivacyPolicy.swift */; };
+		FEFE1D2AAAB8E180DFBDE177 /* WorkflowService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D168DA7A6CD83BAE967E5F7D /* WorkflowService.swift */; };
+		073A88BB265657A967A563CF = {isa = PBXBuildFile; fileRef = E1C0ADFD4245657DA69235D5; };
+A00000000000000000000001 = {isa = PBXBuildFile; fileRef = A00000000000000000000002; };
+FB46AD51F56A59E852242825 = {isa = PBXBuildFile; fileRef = 6B19527F13E2D871CCAF26A5; };
+9E64158189389DDCF1829B05 = {isa = PBXBuildFile; fileRef = E9352496991C432E6448193D; };
+B00000000000000000000001 = {isa = PBXBuildFile; fileRef = B00000000000000000000002; };
+B0000000000000000000000D = {isa = PBXBuildFile; fileRef = 6B19527F13E2D871CCAF26A5; };
+B0000000000000000000000E = {isa = PBXBuildFile; fileRef = B00000000000000000000003; settings = {ATTRIBUTES = (RemoveHeadersOnCopy,); }; };
+C00000000000000000000001 = {isa = PBXBuildFile; fileRef = C00000000000000000000002; };
 /* End PBXBuildFile section */
+
 
 /* Begin PBXFileReference section */
 		D01AD4F6305F84D100841D7A /* LLMProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMProvider.swift; sourceTree = "<group>"; };
@@ -91,7 +112,31 @@
 		E01234560116 /* RAGService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RAGService.swift; sourceTree = "<group>"; };
 		C0FFEE00A1B2C3D4E5F60001 /* ConversationRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationRouter.swift; sourceTree = "<group>"; };
 		E01234560118 /* Configuration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Configuration.swift; sourceTree = "<group>"; };
+		1C9F3483546B24883412D45F /* AssistantModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantModels.swift; sourceTree = "<group>"; };
+		3CF3ACE44AE8E54271009226 /* AssistantRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantRules.swift; sourceTree = "<group>"; };
+		E8256BB3ECE43577F67A8C77 /* AssistantStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantStore.swift; sourceTree = "<group>"; };
+		7CDA4EFB2F5A5940654168B1 /* AssistantViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantViews.swift; sourceTree = "<group>"; };
+		59E3F05A660E55652A118BC3 /* BackupService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupService.swift; sourceTree = "<group>"; };
+		275C1EDE41631F00A6440112 /* BackupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupView.swift; sourceTree = "<group>"; };
+		8AFDC87532078D7AB451DA7B /* CaptureViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureViews.swift; sourceTree = "<group>"; };
+		9268A2678912885160F36D11 /* DataProtection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataProtection.swift; sourceTree = "<group>"; };
+		A55CC10D42B0499E4C9397C7 /* DocumentCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentCapture.swift; sourceTree = "<group>"; };
+		79F4E9772F7E07627D68344C /* NativeActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeActions.swift; sourceTree = "<group>"; };
+		86210004D6FB022DD2B608EF /* PrivacyPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyPolicy.swift; sourceTree = "<group>"; };
+		D168DA7A6CD83BAE967E5F7D /* WorkflowService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowService.swift; sourceTree = "<group>"; };
+		E1C0ADFD4245657DA69235D5 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelReadiness.swift; sourceTree = "<group>"; };
+A00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AssistantTests/AssistantTests.swift; sourceTree = SOURCE_ROOT; };
+A00000000000000000000003 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = FiboTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+6B19527F13E2D871CCAF26A5 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedCapture.swift; sourceTree = "<group>"; };
+E9352496991C432E6448193D = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedInboxView.swift; sourceTree = "<group>"; };
+B00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FiboShare/ShareViewController.swift; sourceTree = SOURCE_ROOT; };
+B00000000000000000000003 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = FiboShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+C00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/UITests/FiboUITests.swift; sourceTree = SOURCE_ROOT; };
+C00000000000000000000003 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = FiboUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+
+
 
 /* Begin PBXFrameworksBuildPhase section */
 		D0F6DEF72FDBC490008399F9 /* Frameworks */ = {
@@ -108,9 +153,27 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+A00000000000000000000006 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+B00000000000000000000006 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+C00000000000000000000006 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
+/* Begin PBXContainerItemProxy section */
+A0000000000000000000000A = {isa = PBXContainerItemProxy; containerPortal = E01234500001; proxyType = 1; remoteGlobalIDString = E01234580001; remoteInfo = Fibo; };
+B0000000000000000000000A = {isa = PBXContainerItemProxy; containerPortal = E01234500001; proxyType = 1; remoteGlobalIDString = B00000000000000000000004; remoteInfo = FiboShare; };
+C0000000000000000000000A = {isa = PBXContainerItemProxy; containerPortal = E01234500001; proxyType = 1; remoteGlobalIDString = E01234580001; remoteInfo = Fibo; };
+/* End PBXContainerItemProxy section */
+/* Begin PBXTargetDependency section */
+A0000000000000000000000B = {isa = PBXTargetDependency; target = E01234580001; targetProxy = A0000000000000000000000A; };
+B0000000000000000000000B = {isa = PBXTargetDependency; target = B00000000000000000000004; targetProxy = B0000000000000000000000A; };
+C0000000000000000000000B = {isa = PBXTargetDependency; target = E01234580001; targetProxy = C0000000000000000000000A; };
+/* End PBXTargetDependency section */
+/* Begin PBXCopyFilesBuildPhase section */
+B0000000000000000000000C = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (B0000000000000000000000E); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXCopyFilesBuildPhase section */
 /* Begin PBXGroup section */
+
+
 		D030D8492F46C29800A9B610 /* Drive */ = {
 			isa = PBXGroup;
 			children = (
@@ -142,6 +205,9 @@
 				D063C3E4305FC3B100451E65 /* Config.local.xcconfig */,
 				D063C3E3305FC2A900451E65 /* Config.xcconfig */,
 				E01234570002 /* Fibo */,
+C00000000000000000000002,
+B00000000000000000000002,
+A00000000000000000000002,
 				D0F6DEF82FDBC4A6008399F9 /* Frameworks */,
 				E01234570003 /* Products */,
 			);
@@ -150,6 +216,7 @@
 		E01234570002 /* Fibo */ = {
 			isa = PBXGroup;
 			children = (
+				A55A55A55A55A55A55A55A55 /* Assistant */,
 				D063C3E2305FC17B00451E65 /* Info.plist */,
 				D01AD506305F9FF200841D7A /* ModelCatalog.swift */,
 				D01AD504305F9D7700841D7A /* ModelBrowserView.swift */,
@@ -169,6 +236,9 @@
 			isa = PBXGroup;
 			children = (
 				E01234560001 /* Fibo.app */,
+C00000000000000000000003,
+B00000000000000000000003,
+A00000000000000000000003,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -252,6 +322,23 @@
 			path = Profile;
 			sourceTree = "<group>";
 		};
+		A55A55A55A55A55A55A55A55 /* Assistant */ = {isa = PBXGroup; children = (
+E9352496991C432E6448193D,
+6B19527F13E2D871CCAF26A5,
+				E1C0ADFD4245657DA69235D5,
+				1C9F3483546B24883412D45F /* AssistantModels.swift */,
+				3CF3ACE44AE8E54271009226 /* AssistantRules.swift */,
+				E8256BB3ECE43577F67A8C77 /* AssistantStore.swift */,
+				7CDA4EFB2F5A5940654168B1 /* AssistantViews.swift */,
+				59E3F05A660E55652A118BC3 /* BackupService.swift */,
+				275C1EDE41631F00A6440112 /* BackupView.swift */,
+				8AFDC87532078D7AB451DA7B /* CaptureViews.swift */,
+				9268A2678912885160F36D11 /* DataProtection.swift */,
+				A55CC10D42B0499E4C9397C7 /* DocumentCapture.swift */,
+				79F4E9772F7E07627D68344C /* NativeActions.swift */,
+				86210004D6FB022DD2B608EF /* PrivacyPolicy.swift */,
+				D168DA7A6CD83BAE967E5F7D /* WorkflowService.swift */,
+			); path = Assistant; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -259,6 +346,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = E01234590001 /* Build configuration list for PBXNativeTarget "Fibo" */;
 			buildPhases = (
+B0000000000000000000000C,
 				E01234580002 /* Sources */,
 				E01234580003 /* Resources */,
 				D0297E8B2FD643E10019EFF8 /* ShellScript */,
@@ -267,6 +355,7 @@
 			buildRules = (
 			);
 			dependencies = (
+B0000000000000000000000B,
 				D0297E822FD642AE0019EFF8 /* PBXTargetDependency */,
 				D0297E842FD642AE0019EFF8 /* PBXTargetDependency */,
 				D0297E862FD642AE0019EFF8 /* PBXTargetDependency */,
@@ -282,7 +371,13 @@
 			productReference = E01234560001 /* Fibo.app */;
 			productType = "com.apple.product-type.application";
 		};
+A00000000000000000000004 /* FiboTests */ = {isa = PBXNativeTarget; buildConfigurationList = A00000000000000000000008; buildPhases = (A00000000000000000000005, A00000000000000000000006); buildRules = (); dependencies = (A0000000000000000000000B); name = FiboTests; productName = FiboTests; productReference = A00000000000000000000003; productType = "com.apple.product-type.bundle.unit-test"; };
+B00000000000000000000004 /* FiboShare */ = {isa = PBXNativeTarget; buildConfigurationList = B00000000000000000000008; buildPhases = (B00000000000000000000005, B00000000000000000000006); buildRules = (); dependencies = (); name = FiboShare; productName = FiboShare; productReference = B00000000000000000000003; productType = "com.apple.product-type.app-extension"; };
+C00000000000000000000004 /* FiboUITests */ = {isa = PBXNativeTarget; buildConfigurationList = C00000000000000000000008; buildPhases = (C00000000000000000000005, C00000000000000000000006); buildRules = (); dependencies = (C0000000000000000000000B); name = FiboUITests; productName = FiboUITests; productReference = C00000000000000000000003; productType = "com.apple.product-type.bundle.ui-testing"; };
 /* End PBXNativeTarget section */
+
+
+
 
 /* Begin PBXProject section */
 		E01234500001 /* Project object */ = {
@@ -316,6 +411,9 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+C00000000000000000000004,
+B00000000000000000000004,
+				A00000000000000000000004 /* FiboTests */,
 				E01234580001 /* Fibo */,
 			);
 		};
@@ -357,6 +455,21 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+9E64158189389DDCF1829B05,
+FB46AD51F56A59E852242825,
+				073A88BB265657A967A563CF,
+				54B20D9394EB5D2A06779EBB /* AssistantModels.swift in Sources */,
+				28C31746A627428A1F0BCE1E /* AssistantRules.swift in Sources */,
+				DD44F7871EED170403709889 /* AssistantStore.swift in Sources */,
+				4FAA2A531803730652756CDF /* AssistantViews.swift in Sources */,
+				BEE808EE7AB8EBFFEA7E2D0F /* BackupService.swift in Sources */,
+				BEF16F017CB8FB707A5E4BFF /* BackupView.swift in Sources */,
+				F285F80AB5D40B8736BDFF18 /* CaptureViews.swift in Sources */,
+				E3B52AA30648913FCB4425EA /* DataProtection.swift in Sources */,
+				7D6E5A608A6A5FBDAC5046BC /* DocumentCapture.swift in Sources */,
+				E611EF614D1E15AE0288DB9A /* NativeActions.swift in Sources */,
+				E90F66EB3DCB07C4780426F4 /* PrivacyPolicy.swift in Sources */,
+				FEFE1D2AAAB8E180DFBDE177 /* WorkflowService.swift in Sources */,
 				E01234562001 /* FiboApp.swift in Sources */,
 				E01234562002 /* ContentView.swift in Sources */,
 				D030D84E2F46C2B600A9B610 /* DriveService.swift in Sources */,
@@ -394,6 +507,9 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+A00000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000001); runOnlyForDeploymentPostprocessing = 0; };
+B00000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B00000000000000000000001, B0000000000000000000000D); runOnlyForDeploymentPostprocessing = 0; };
+C00000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (C00000000000000000000001); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -494,7 +610,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = FBAZ6Z7WCS;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = Fibo/Info.plist;
+				INFOPLIST_FILE = Fibo/Info.plist; CODE_SIGN_ENTITLEMENTS = Fibo/Fibo.entitlements;
 				INFOPLIST_KEY_CFBundleDisplayName = Fibo;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Fibo needs access to your microphone for voice journal entries.";
@@ -534,7 +650,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = FBAZ6Z7WCS;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = Fibo/Info.plist;
+				INFOPLIST_FILE = Fibo/Info.plist; CODE_SIGN_ENTITLEMENTS = Fibo/Fibo.entitlements;
 				INFOPLIST_KEY_CFBundleDisplayName = Fibo;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Fibo needs access to your microphone for voice journal entries.";
@@ -565,7 +681,18 @@
 			};
 			name = Release;
 		};
+A00000000000000000000007 = {isa = XCBuildConfiguration; buildSettings = {BUNDLE_LOADER = "$(TEST_HOST)"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Fibo.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Fibo"; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.6; PRODUCT_BUNDLE_IDENTIFIER = com.fibo.personalai.tests; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+A00000000000000000000009 = {isa = XCBuildConfiguration; buildSettings = {BUNDLE_LOADER = "$(TEST_HOST)"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Fibo.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Fibo"; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.6; PRODUCT_BUNDLE_IDENTIFIER = com.fibo.personalai.tests; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+B00000000000000000000007 = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = FiboShare/FiboShare.entitlements; DEVELOPMENT_TEAM = FBAZ6Z7WCS; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = 1.0; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = FiboShare/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.6; PRODUCT_BUNDLE_IDENTIFIER = com.fibo.personalai.share; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SKIP_INSTALL = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+B00000000000000000000009 = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = FiboShare/FiboShare.entitlements; DEVELOPMENT_TEAM = FBAZ6Z7WCS; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = 1.0; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = FiboShare/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.6; PRODUCT_BUNDLE_IDENTIFIER = com.fibo.personalai.share; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SKIP_INSTALL = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+C00000000000000000000007 = {isa = XCBuildConfiguration; buildSettings = {GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.6; PRODUCT_BUNDLE_IDENTIFIER = com.fibo.personalai.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; TEST_TARGET_NAME = Fibo; }; name = Debug; };
+C00000000000000000000009 = {isa = XCBuildConfiguration; buildSettings = {GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.6; PRODUCT_BUNDLE_IDENTIFIER = com.fibo.personalai.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; TEST_TARGET_NAME = Fibo; }; name = Release; };
 /* End XCBuildConfiguration section */
+
+
+
+
+
 
 /* Begin XCConfigurationList section */
 		E01234500002 /* Build configuration list for PBXProject "Fibo" */ = {
@@ -586,6 +713,9 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+A00000000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000007, A00000000000000000000009); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+B00000000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000007, B00000000000000000000009); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+C00000000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (C00000000000000000000007, C00000000000000000000009); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */

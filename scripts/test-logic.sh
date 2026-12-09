@@ -3,5 +3,5 @@
 set -e
 cd "$(dirname "$0")/.."
 out="$(mktemp -d)/logic-tests"
-swiftc -o "$out" Fibo/Services/ConversationRouter.swift Tests/LogicTests/main.swift
+swiftc -o "$out" Fibo/Services/ConversationRouter.swift Fibo/Assistant/AssistantRules.swift Tests/LogicTests/main.swift
 "$out"

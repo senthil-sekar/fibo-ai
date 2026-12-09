@@ -12,5 +12,16 @@ check(ConversationRouter.retrievalQuery(for: "when was that?", previousUserMessa
 check(ConversationRouter.retrievalQuery(for: "What are my top skills?", previousUserMessage: prev) == "What are my top skills?", "standalone")
 check(ConversationRouter.retrievalQuery(for: "when was that?", previousUserMessage: nil) == "when was that?", "no previous")
 check(ConversationRouter.retrievalQuery(for: "tell me everything you know about the project I started last spring with them", previousUserMessage: prev).hasPrefix("tell me"), "long message not merged")
+check(AssistantRules.lexicalScore(query: "my Lisbon trip", text: "Lisbon trip notes") == 1, "lexical whole-word match")
+check(AssistantRules.lexicalScore(query: "Lisbon", text: "Paris") == 0, "unrelated text")
+for path in ["../secret", "/private", "a/../secret", #"a\b"#, "https://remote"] {
+    check(!AssistantRules.safeRelativePath(path), "unsafe path rejected: \(path)")
+}
+check(AssistantRules.safeRelativePath("tokenizer/config.json"), "safe relative model path")
+var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+let now = Date(timeIntervalSince1970: 1_700_000_000)
+check(AssistantRules.isDue(now.addingTimeInterval(-3600), now: now, calendar: calendar), "overdue task included")
+check(!AssistantRules.isDue(nil, now: now, calendar: calendar), "undated task excluded")
+check(!AssistantRules.isDue(now.addingTimeInterval(172800), now: now, calendar: calendar), "future task excluded")
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
 if failures > 0 { exit(1) }

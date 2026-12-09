@@ -6,8 +6,8 @@
 //  Used when llmMode == .localLLM to avoid any backend calls.
 //
 
-import Foundation
 import Accelerate
+import Foundation
 
 @MainActor
 final class LocalVectorStore: ObservableObject {
@@ -17,7 +17,7 @@ final class LocalVectorStore: ObservableObject {
         let id: String
         let type: String
         let title: String
-        let content: String      // full text for context snippets
+        let content: String  // full text for context snippets
         let vector: [Float]
         let indexedAt: Date
         /// Source-specific fields (thread_id, file_id, chunk, from, date…).
@@ -25,8 +25,10 @@ final class LocalVectorStore: ObservableObject {
         var metadata: [String: String] = [:]
 
         // Explicit decoder so stores written before `metadata` existed still load.
-        init(id: String, type: String, title: String, content: String,
-             vector: [Float], indexedAt: Date, metadata: [String: String] = [:]) {
+        init(
+            id: String, type: String, title: String, content: String,
+            vector: [Float], indexedAt: Date, metadata: [String: String] = [:]
+        ) {
             self.id = id
             self.type = type
             self.title = title
@@ -128,10 +130,12 @@ final class LocalVectorStore: ObservableObject {
     }
 
     func search(queryVector: [Float], topK: Int, typeFilter: String? = nil) -> [SearchMatch] {
-        let candidates = typeFilter.map { t in documents.values.filter { $0.type == t } }
+        let candidates =
+            typeFilter.map { t in documents.values.filter { $0.type == t } }
             ?? Array(documents.values)
 
-        return candidates
+        return
+            candidates
             .map { doc in
                 SearchMatch(
                     id: doc.id,
@@ -151,10 +155,20 @@ final class LocalVectorStore: ObservableObject {
     // MARK: - Persistence
 
     private func loadFromDisk() {
-        guard let data = try? Data(contentsOf: storageURL),
-              let docs = try? JSONDecoder().decode([VectorDocument].self, from: data) else { return }
-        documents = Dictionary(uniqueKeysWithValues: docs.map { ($0.id, $0) })
-        documentCount = documents.count
+        guard FileManager.default.fileExists(atPath: storageURL.path) else { return }
+        do {
+            let bytes = try Data(contentsOf: storageURL)
+            let legacy = bytes.first == UInt8(ascii: "[")
+            let data = try legacy ? bytes : DataProtection.open(bytes)
+            let docs = try JSONDecoder().decode([VectorDocument].self, from: data)
+            documents = Dictionary(docs.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            documentCount = documents.count
+            if legacy { lastPersistError = Self.write(docs, to: storageURL) }
+        } catch {
+            lastPersistError =
+                "The search index could not be opened. Unlock your device or rebuild it from saved sources."
+        }
+
     }
 
     /// Coalesces bursts of upserts into a single write.
@@ -171,7 +185,7 @@ final class LocalVectorStore: ObservableObject {
         pendingSave = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 500_000_000)
             guard !Task.isCancelled else { return }
-            let error = await Self.write(docs, to: url)
+            let error = Self.write(docs, to: url)
             self?.lastPersistError = error
             self?.pendingSave = nil
         }
@@ -182,19 +196,18 @@ final class LocalVectorStore: ObservableObject {
     func flush() async {
         pendingSave?.cancel()
         pendingSave = nil
-        lastPersistError = await Self.write(Array(documents.values), to: storageURL)
+        lastPersistError = Self.write(Array(documents.values), to: storageURL)
     }
 
     /// Returns a user-readable error instead of silently dropping it, so the
     /// UI can say the index wasn't saved. The write is atomic: a failure
     /// leaves the previous file intact.
-    private nonisolated static func write(_ docs: [VectorDocument], to url: URL) async -> String? {
+    private static func write(_ docs: [VectorDocument], to url: URL) -> String? {
         do {
             let data = try JSONEncoder().encode(docs)
-            try data.write(to: url, options: .atomic)
+            try DataProtection.write(DataProtection.seal(data), to: url)
             return nil
         } catch {
-            print("❌ Failed to save the search index: \(error.localizedDescription)")
             return "The search index couldn't be saved: \(error.localizedDescription)"
         }
     }

@@ -5,28 +5,28 @@
 //  Profile management view with education, experience, and skills
 //
 
-import SwiftUI
 import SwiftData
+import SwiftUI
 
 struct ProfileView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ProfileItem.createdAt, order: .reverse) private var profileItems: [ProfileItem]
-    
+
     @State private var selectedType: ProfileType = .skill
     @State private var showingEditor = false
     @State private var selectedItem: ProfileItem?
     @State private var showingSettings = false
-    
+
     var filteredItems: [ProfileItem] {
         profileItems.filter { $0.type == selectedType.rawValue }
     }
-    
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 // Profile Header
                 profileHeader
-                
+
                 // Type Picker
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
@@ -44,7 +44,7 @@ struct ProfileView: View {
                     }
                     .padding()
                 }
-                
+
                 // Content
                 if filteredItems.isEmpty {
                     emptyStateView
@@ -61,7 +61,7 @@ struct ProfileView: View {
                         Image(systemName: "gear")
                     }
                 }
-                
+
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         selectedItem = nil
@@ -83,7 +83,7 @@ struct ProfileView: View {
             }
         }
     }
-    
+
     // MARK: - Profile Header
     private var profileHeader: some View {
         VStack(spacing: 16) {
@@ -92,19 +92,25 @@ struct ProfileView: View {
                 Circle()
                     .fill(.indigo.gradient)
                     .frame(width: 80, height: 80)
-                
+
                 Image(systemName: "person.fill")
                     .font(.system(size: 36))
                     .foregroundStyle(.white)
             }
-            
+
             // Stats
             HStack(spacing: 30) {
-                ProfileStat(title: "Skills", count: profileItems.filter { $0.type == ProfileType.skill.rawValue }.count)
-                ProfileStat(title: "Experience", count: profileItems.filter { $0.type == ProfileType.experience.rawValue }.count)
-                ProfileStat(title: "Education", count: profileItems.filter { $0.type == ProfileType.education.rawValue }.count)
+                ProfileStat(
+                    title: "Skills",
+                    count: profileItems.filter { $0.type == ProfileType.skill.rawValue }.count)
+                ProfileStat(
+                    title: "Experience",
+                    count: profileItems.filter { $0.type == ProfileType.experience.rawValue }.count)
+                ProfileStat(
+                    title: "Education",
+                    count: profileItems.filter { $0.type == ProfileType.education.rawValue }.count)
             }
-            
+
             // AI Sync Status
             let embeddedCount = profileItems.filter { $0.isEmbedded }.count
             HStack {
@@ -128,7 +134,7 @@ struct ProfileView: View {
             )
         )
     }
-    
+
     // MARK: - Items List
     private var itemsList: some View {
         List {
@@ -144,7 +150,7 @@ struct ProfileView: View {
                         } label: {
                             Label("Delete", systemImage: "trash")
                         }
-                        
+
                         Button {
                             selectedItem = item
                             showingEditor = true
@@ -157,26 +163,28 @@ struct ProfileView: View {
         }
         .listStyle(.insetGrouped)
     }
-    
+
     // MARK: - Empty State
     private var emptyStateView: some View {
         VStack(spacing: 20) {
             Spacer()
-            
+
             Image(systemName: selectedType.icon)
                 .font(.system(size: 50))
                 .foregroundStyle(.indigo.gradient)
-            
+
             Text("No \(selectedType.rawValue)s Yet")
                 .font(.title3)
                 .fontWeight(.semibold)
-            
-            Text("Add your \(selectedType.rawValue.lowercased())s to help your AI assistant understand you better.")
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 40)
-            
+
+            Text(
+                "Add your \(selectedType.rawValue.lowercased())s to help your AI assistant understand you better."
+            )
+            .font(.body)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 40)
+
             Button {
                 showingEditor = true
             } label: {
@@ -187,11 +195,11 @@ struct ProfileView: View {
                     .background(.indigo.gradient)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             }
-            
+
             Spacer()
         }
     }
-    
+
     private func deleteItem(_ item: ProfileItem) {
         modelContext.delete(item)
     }
@@ -201,7 +209,7 @@ struct ProfileView: View {
 struct ProfileStat: View {
     let title: String
     let count: Int
-    
+
     var body: some View {
         VStack(spacing: 4) {
             Text("\(count)")
@@ -220,7 +228,7 @@ struct TypeChip: View {
     let count: Int
     let isSelected: Bool
     let action: () -> Void
-    
+
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
@@ -244,7 +252,7 @@ struct TypeChip: View {
             .clipShape(Capsule())
         }
     }
-    
+
     private var typeColor: Color {
         switch type.color {
         case "yellow": return .yellow
@@ -264,48 +272,48 @@ struct TypeChip: View {
 // MARK: - Profile Item Row
 struct ProfileItemRow: View {
     let item: ProfileItem
-    
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(item.title)
                     .font(.headline)
-                
+
                 Spacer()
-                
+
                 if item.isEmbedded {
                     Image(systemName: "brain")
                         .font(.caption)
                         .foregroundStyle(.green)
                 }
-                
+
                 if let level = item.proficiencyLevel {
                     ProficiencyBadge(level: level)
                 }
             }
-            
+
             if let subtitle = item.subtitle {
                 Text(subtitle)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            
+
             if !item.content.isEmpty {
                 Text(item.content)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .lineLimit(2)
             }
-            
+
             HStack {
                 if let start = item.startDate {
                     Text(formatDateRange(start: start, end: item.endDate, isCurrent: item.isCurrent))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                
+
                 Spacer()
-                
+
                 if !item.tags.isEmpty {
                     HStack(spacing: 4) {
                         ForEach(item.tags.prefix(3), id: \.self) { tag in
@@ -323,18 +331,18 @@ struct ProfileItemRow: View {
         }
         .padding(.vertical, 4)
     }
-    
+
     private func formatDateRange(start: Date, end: Date?, isCurrent: Bool) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "MMM yyyy"
-        
+
         var result = formatter.string(from: start)
         if let end = end {
             result += " - \(formatter.string(from: end))"
         } else if isCurrent {
             result += " - Present"
         }
-        
+
         return result
     }
 }
@@ -342,7 +350,7 @@ struct ProfileItemRow: View {
 // MARK: - Proficiency Badge
 struct ProficiencyBadge: View {
     let level: Int
-    
+
     var body: some View {
         HStack(spacing: 2) {
             ForEach(1...5, id: \.self) { i in
@@ -364,6 +372,11 @@ struct SettingsView: View {
     @Query private var allEmails: [EmailMessage]
     @Query private var allDocuments: [DriveDocument]
 
+    @AppStorage("strictLocalMode") private var strictLocal = true
+    @AppStorage("appLockEnabled") private var appLockEnabled = false
+    @State private var confirmConnected = false
+    @State private var reminderTime = Date()
+    @State private var privacyStatus: String?
     @AppStorage("autoSync") private var autoSync = true
     @AppStorage("llmMode") private var llmModeRaw = LLMProviderMode.localLLM.rawValue
 
@@ -379,11 +392,49 @@ struct SettingsView: View {
     private var llmMode: LLMProviderMode {
         LLMProviderMode(rawValue: llmModeRaw) ?? .localLLM
     }
-    
+
     var body: some View {
         NavigationStack {
             Form {
+                Section("Privacy") {
+                    Toggle(
+                        "Strict Local mode",
+                        isOn: Binding(
+                            get: { strictLocal },
+                            set: { value in
+                                if value {
+                                    strictLocal = true
+                                    llmModeRaw = LLMProviderMode.localLLM.rawValue
+                                    NetworkAccess.shared.cancelRemoteRequests()
+                                    EmailService.placeholder.stopAutoSync()
+                                } else {
+                                    confirmConnected = true
+                                }
+                            }))
+                    Toggle("Require Face ID or device passcode", isOn: $appLockEnabled)
+                    Text(
+                        "Strict Local blocks cloud AI, Google refresh, and writes to synced calendars. Model downloads need internet and a separate tap. Exports and device backups depend on your chosen destinations."
+                    ).font(.caption)
+                    DatePicker(
+                        "Opening reminder", selection: $reminderTime, displayedComponents: .hourAndMinute)
+                    Button("Enable daily opening reminder") {
+                        Task {
+                            let parts = Calendar.current.dateComponents([.hour, .minute], from: reminderTime)
+                            do {
+                                try await OpeningReminder.schedule(hour: parts.hour ?? 9, minute: parts.minute ?? 0)
+                                privacyStatus =
+                                    "Reminder enabled. It invites you to open Fibo; AI refresh runs when opened."
+                            } catch { privacyStatus = error.localizedDescription }
+                        }
+                    }
+                    Button("Disable opening reminder") {
+                        OpeningReminder.cancel()
+                        privacyStatus = "Reminder disabled."
+                    }
+                    if let privacyStatus { Text(privacyStatus).font(.caption) }
+                }
                 Section("Email Accounts") {
+
                     if emailAccounts.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             Button {
@@ -391,10 +442,12 @@ struct SettingsView: View {
                             } label: {
                                 Label("Connect Email Account", systemImage: "envelope.badge.fill")
                             }
-                            
-                            Text("Connect your email to automatically import and analyze your emails. All data stays on your device.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+
+                            Text(
+                                "Connect your email to automatically import and analyze your emails. Google stores the source mailbox; imported copies and retrieval stay local. Cloud AI mode sends selected personal context to OpenAI."
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         }
                     } else {
                         ForEach(emailAccounts) { account in
@@ -402,7 +455,7 @@ struct SettingsView: View {
                                 showEmailList = true
                             }
                         }
-                        
+
                         Button {
                             showEmailConnection = true
                         } label: {
@@ -410,13 +463,15 @@ struct SettingsView: View {
                         }
                     }
                 }
-                
+
                 Section {
                     Picker("AI Mode", selection: $llmModeRaw) {
                         ForEach(LLMProviderMode.allCases, id: \.rawValue) { mode in
                             Text(mode.displayName).tag(mode.rawValue)
                         }
                     }
+
+                    .disabled(strictLocal)
 
                     if llmMode == .localLLM {
                         NavigationLink("Browse Models") {
@@ -440,6 +495,7 @@ struct SettingsView: View {
                     Text(llmMode.description)
                 }
                 .onAppear {
+                    if strictLocal { llmModeRaw = LLMProviderMode.localLLM.rawValue }
                     openAIKeyInput = (try? KeychainService.shared.retrieveAPIKey(for: "openai")) ?? ""
                     openAIKeySaved = !openAIKeyInput.isEmpty
                 }
@@ -455,7 +511,8 @@ struct SettingsView: View {
                                 emails: allEmails,
                                 documents: allDocuments
                             )
-                            indexStatus = result.failed == 0
+                            indexStatus =
+                                result.failed == 0
                                 ? "Indexed \(result.success) new item\(result.success == 1 ? "" : "s")"
                                 : "Indexed \(result.success), \(result.failed) failed"
                         }
@@ -494,20 +551,16 @@ struct SettingsView: View {
                 } header: {
                     Text("AI Index")
                 } footer: {
-                    Text("Rebuilding works offline from the copies saved on this device. "
-                         + "Search keeps working while it runs, and anything that fails keeps its previous version.")
+                    Text(
+                        "Rebuilding works offline from the copies saved on this device. "
+                            + "Search keeps working while it runs, and anything that fails keeps its previous version."
+                    )
                 }
-                
+
                 Section("Data") {
-                    Button("Export All Data") {
-                        // Export
-                    }
-                    
-                    Button("Import Data") {
-                        // Import
-                    }
+                    NavigationLink("Encrypted backup and restore") { BackupView() }
                 }
-                
+
                 Section("About") {
                     HStack {
                         Text("Version")
@@ -515,7 +568,7 @@ struct SettingsView: View {
                         Text("1.0.0")
                             .foregroundStyle(.secondary)
                     }
-                    
+
                     Link("Privacy Policy", destination: URL(string: "https://fibo.app/privacy")!)
                     Link("Terms of Service", destination: URL(string: "https://fibo.app/terms")!)
                 }
@@ -535,11 +588,21 @@ struct SettingsView: View {
             .sheet(isPresented: $showEmailList) {
                 EmailListView()
             }
+            .alert("Enable connected services?", isPresented: $confirmConnected) {
+                Button("Enable") { strictLocal = false }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(
+                    "Google connections use the network. If you separately select OpenAI mode, your question, retrieved personal text, and recent chat history are sent to OpenAI. On-device generation remains available."
+                )
+            }
             .alert("Clear AI Index?", isPresented: $showClearConfirm) {
                 Button("Clear", role: .destructive) { clearIndex() }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This deletes all on-device embeddings. Your journal, profile, emails, and documents stay — you can re-index them anytime.")
+                Text(
+                    "This deletes all on-device embeddings. Your journal, profile, emails, and documents stay — you can re-index them anytime."
+                )
             }
         }
     }
@@ -548,14 +611,18 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var modelStatusRow: some View {
-        if rag.isReady {
+        if rag.isReady && ModelReadiness.shared.checkedPath == Configuration.BYOK.localModelPath {
             Label("Ready · running on device", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
                 .font(.caption)
         } else {
-            Label("No model selected yet — Browse Models above", systemImage: "circle")
-                .foregroundStyle(.secondary)
-                .font(.caption)
+            Label(
+                rag.isReady
+                    ? "Model files available — run generation check in Browse Models"
+                    : "No complete model selected — Browse Models above", systemImage: "circle"
+            )
+            .foregroundStyle(.secondary)
+            .font(.caption)
         }
     }
 
@@ -590,7 +657,7 @@ struct SettingsView: View {
 struct EmailAccountRow: View {
     let account: EmailAccount
     let action: () -> Void
-    
+
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
@@ -598,17 +665,17 @@ struct EmailAccountRow: View {
                     .font(.title2)
                     .foregroundColor(providerColor)
                     .frame(width: 32)
-                
+
                 VStack(alignment: .leading, spacing: 4) {
                     Text(account.email)
                         .font(.subheadline)
                         .foregroundColor(.primary)
-                    
+
                     HStack(spacing: 8) {
                         Text(account.provider.rawValue)
                             .font(.caption2)
                             .foregroundColor(.secondary)
-                        
+
                         if account.isConnected {
                             HStack(spacing: 2) {
                                 Image(systemName: "checkmark.circle.fill")
@@ -627,23 +694,23 @@ struct EmailAccountRow: View {
                             .foregroundColor(.orange)
                         }
                     }
-                    
+
                     if let lastSync = account.lastSyncDate {
                         Text("Last synced: \(lastSync.formatted(date: .abbreviated, time: .shortened))")
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
                 }
-                
+
                 Spacer()
-                
+
                 Image(systemName: "chevron.right")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
         }
     }
-    
+
     private var providerColor: Color {
         switch account.provider {
         case .gmail: return .red

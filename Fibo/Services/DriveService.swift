@@ -10,6 +10,7 @@ import SwiftData
 import AuthenticationServices
 import CommonCrypto
 import PDFKit
+import CryptoKit
 
 @MainActor
 class DriveService: NSObject, ObservableObject {
@@ -75,6 +76,7 @@ class DriveService: NSObject, ObservableObject {
     // MARK: - Authentication
     
     func authenticate() async throws {
+        try PrivacyPolicy.requireConnection()
         guard !clientId.isEmpty else {
             throw DriveError.configurationMissing("Google OAuth Client ID not configured")
         }
@@ -102,7 +104,7 @@ class DriveService: NSObject, ObservableObject {
         
         // Present authentication session
         // The callback URL scheme should be the reversed client ID
-        let callbackURLScheme = "com.googleusercontent.apps.139218014357-3viojsk9bvbrqo96lbesscifdjitdlf"
+        let callbackURLScheme = Configuration.GoogleOAuth.reversedClientID
         
         let code = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
             let session = ASWebAuthenticationSession(
@@ -159,12 +161,8 @@ class DriveService: NSObject, ObservableObject {
             .joined(separator: "&")
             .data(using: .utf8)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkAccess.shared.data(for: request)
         
-        // Debug response
-        if let jsonString = String(data: data, encoding: .utf8) {
-            print("🔐 Token response: \(jsonString)")
-        }
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw DriveError.authenticationFailed("Invalid response")
@@ -234,7 +232,7 @@ class DriveService: NSObject, ObservableObject {
             .joined(separator: "&")
             .data(using: .utf8)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkAccess.shared.data(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse,
               httpResponse.statusCode == 200 else {
@@ -272,15 +270,11 @@ class DriveService: NSObject, ObservableObject {
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await NetworkAccess.shared.data(for: request)
             
             // Debug: Print the response
-            if let jsonString = String(data: data, encoding: .utf8) {
-                print("📁 Drive API Response: \(jsonString.prefix(500))")
-            }
             
             if let httpResponse = response as? HTTPURLResponse {
-                print("📁 Drive API Status: \(httpResponse.statusCode)")
                 
                 if httpResponse.statusCode == 401 {
                     // Token expired, try refresh
@@ -317,7 +311,6 @@ class DriveService: NSObject, ObservableObject {
             return items
             
         } catch let decodingError as DecodingError {
-            print("❌ Decoding error: \(decodingError)")
             lastError = "Failed to parse Drive response"
             throw DriveError.processingFailed("JSON decoding failed: \(decodingError.localizedDescription)")
         } catch {
@@ -336,7 +329,7 @@ class DriveService: NSObject, ObservableObject {
         var metadataRequest = URLRequest(url: metadataURL)
         metadataRequest.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         
-        let (metadataData, _) = try await URLSession.shared.data(for: metadataRequest)
+        let (metadataData, _) = try await NetworkAccess.shared.data(for: metadataRequest)
         let metadata = try JSONDecoder().decode(DriveFileMetadata.self, from: metadataData)
         
         // Determine download URL based on file type
@@ -367,7 +360,7 @@ class DriveService: NSObject, ObservableObject {
         var request = URLRequest(url: downloadURL)
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkAccess.shared.data(for: request)
         
         if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 401 {
             try await refreshAccessToken()
@@ -440,26 +433,32 @@ class DriveService: NSObject, ObservableObject {
             let data = try await downloadFile(fileId: file.id)
 
             syncStatus = "Reading \(file.name)…"
-            let text = Self.extractText(from: data, mimeType: Self.exportedMimeType(for: file.mimeType))
+            let text = try await DocumentCapture.extract(data: data, mimeType: Self.exportedMimeType(for: file.mimeType))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
 
             record.processedAt = Date()
             guard !text.isEmpty else {
-                // Nothing to search. Drop any chunks from an earlier version.
-                RAGService.shared.removeSource(file.id)
-                record.extractedText = nil
-                record.isProcessedForAI = false
-                record.chunksCount = 0
-                record.lastError = nil
-                try? context.save()
-                syncStatus = "\(file.name) has no readable text (scanned PDFs aren't supported yet)"
+                // A new empty scan must not destroy a previously searchable local copy.
+                record.lastError = "No readable text in this version; previous local text and index were kept."
+                try context.save()
+                syncStatus = record.lastError ?? "No readable text"
                 return .noText
             }
 
+            let originalName = "drive-" + SHA256.hash(data: Data(file.id.utf8) + data).map { String(format: "%02x", $0) }.joined()
+            try FileManager.default.createDirectory(at: DataProtection.sourceDirectory, withIntermediateDirectories: true)
+            try DataProtection.write(data, to: DataProtection.sourceDirectory.appendingPathComponent(originalName))
+            let oldOriginal = record.localOriginalName
+            record.localOriginalName = originalName
+            record.origin = "Google Drive"
             // Save the text first: if indexing fails, it can be retried offline.
+
             record.extractedText = text
             record.isProcessedForAI = false
-            try? context.save()
+            try context.save()
+            if let oldOriginal, oldOriginal != originalName {
+                try? FileManager.default.removeItem(at: DataProtection.sourceDirectory.appendingPathComponent(oldOriginal))
+            }
 
             syncStatus = "Indexing \(file.name)…"
             guard let source = IndexSource(document: record) else { return .noText }

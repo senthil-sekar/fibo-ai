@@ -19,6 +19,7 @@ struct RetrievedChunk: Identifiable {
     let subtitle: String
     let sourceDate: Date?
     let score: Float
+    let sourceVersion: String?
 }
 
 @MainActor
@@ -44,7 +45,7 @@ class VectorDBService: ObservableObject {
         subtitle: String = "",
         sourceDate: Date? = nil
     ) throws -> LocalVectorStore.VectorDocument {
-        let vector = try EmbeddingService.embedLocally(content)
+        let vector = (try? EmbeddingService.embedLocally(content)) ?? []
         var metadata: [String: String] = [:]
         if !subtitle.isEmpty { metadata[Self.subtitleKey] = subtitle }
         if let sourceDate {
@@ -66,8 +67,9 @@ class VectorDBService: ObservableObject {
         subtitle: String = "",
         sourceDate: Date? = nil
     ) async throws {
-        let doc = try makeDocument(id: id, content: content, type: type, title: title,
-                                   subtitle: subtitle, sourceDate: sourceDate)
+        let doc = try makeDocument(
+            id: id, content: content, type: type, title: title,
+            subtitle: subtitle, sourceDate: sourceDate)
         LocalVectorStore.shared.upsert(doc)
         lastError = nil
     }
@@ -104,12 +106,32 @@ class VectorDBService: ObservableObject {
     func search(
         query: String,
         type: String? = nil,
-        topK: Int = Configuration.RAG.topK
+        topK: Int = Configuration.RAG.topK,
+        since: Date? = nil, until: Date? = nil, excludedIDs: Set<String> = []
     ) async throws -> [RetrievedChunk] {
-        let queryVector = try EmbeddingService.embedLocally(query)
-        let matches = LocalVectorStore.shared.search(
-            queryVector: queryVector, topK: topK, typeFilter: type
-        )
+        let queryVector = (try? EmbeddingService.embedLocally(query)) ?? []
+        let semantic = LocalVectorStore.shared.search(
+            queryVector: queryVector, topK: Int.max, typeFilter: type)
+        let scores = Dictionary(semantic.map { ($0.id, $0.score) }, uniquingKeysWith: max)
+        var ranked: [LocalVectorStore.SearchMatch] = []
+        for doc in LocalVectorStore.shared.allDocuments {
+            if let type, doc.type != type { continue }
+            if excludedIDs.contains(Self.sourceId(ofChunk: doc.id)) { continue }
+            let date = doc.metadata[Self.sourceDateKey].flatMap { ISO8601DateFormatter().date(from: $0) }
+            if let since { guard let date, date >= since else { continue } }
+            if let until { guard let date, date < until else { continue } }
+            let lexical = AssistantRules.lexicalScore(query: query, text: doc.title + " " + doc.content)
+            let semanticScore: Float = scores[doc.id] ?? 0
+            let score: Float = max(lexical, semanticScore * 0.8 + lexical * 0.2)
+            if score >= Configuration.RAG.minRelevanceScore {
+                ranked.append(
+                    .init(
+                        id: doc.id, type: doc.type, title: doc.title, content: doc.content, score: score,
+                        metadata: doc.metadata))
+            }
+        }
+        ranked.sort { $0.score == $1.score ? $0.id < $1.id : $0.score > $1.score }
+        let matches = Array(ranked.prefix(topK))
         lastError = nil
         return matches.map { match in
             let sourceDate = match.metadata[Self.sourceDateKey]
@@ -123,7 +145,7 @@ class VectorDBService: ObservableObject {
                 text: match.content,
                 subtitle: match.metadata[Self.subtitleKey] ?? "",
                 sourceDate: sourceDate,
-                score: match.score
+                score: match.score, sourceVersion: match.metadata["sourceVersion"]
             )
         }
     }

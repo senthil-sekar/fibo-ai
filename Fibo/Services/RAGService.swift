@@ -41,7 +41,8 @@ final class RAGService: ObservableObject {
 
     /// No-op: retrieval (VectorDBService/LocalVectorStore) needs no SwiftData
     /// context. Kept so ContentView's launch-time call site doesn't need to change.
-    func configure(modelContext: ModelContext) {}
+    private var modelContext: ModelContext?
+    func configure(modelContext: ModelContext) { self.modelContext = modelContext }
 
     // MARK: - Readiness
 
@@ -54,8 +55,7 @@ final class RAGService: ObservableObject {
         case .localLLM:
             let path = Configuration.BYOK.localModelPath
             guard !path.isEmpty else { return false }
-            return FileManager.default.fileExists(
-                atPath: URL(fileURLWithPath: path).appendingPathComponent("config.json").path)
+            return ModelFiles.validate(at: URL(fileURLWithPath: path))
         }
     }
 
@@ -116,12 +116,18 @@ final class RAGService: ObservableObject {
         subtitle: String = "",
         sourceDate: Date? = nil
     ) async throws -> Int {
-        try await index(IndexSource(sourceId: sourceId, type: type, title: title,
-                                    fullText: fullText, subtitle: subtitle, sourceDate: sourceDate))
+        try await index(
+            IndexSource(
+                sourceId: sourceId, type: type, title: title,
+                fullText: fullText, subtitle: subtitle, sourceDate: sourceDate))
     }
 
     @discardableResult
     func index(_ source: IndexSource) async throws -> Int {
+        if let modelContext, AssistantStore.excludedIDs(in: modelContext).contains(source.sourceId) {
+            vectorDB.deleteSource(source.sourceId)
+            return 0
+        }
         let docs = try embedChunks(of: source)
         vectorDB.replaceSource(source.sourceId, with: docs)
         return docs.count
@@ -130,7 +136,7 @@ final class RAGService: ObservableObject {
     /// Chunk and embed a source without touching the store.
     private func embedChunks(of source: IndexSource) throws -> [LocalVectorStore.VectorDocument] {
         try TextChunker.chunk(source.fullText).enumerated().map { i, chunkText in
-            try vectorDB.makeDocument(
+            var doc = try vectorDB.makeDocument(
                 id: "\(VectorDBService.prefix(for: source.sourceId))\(i)",
                 content: chunkText,
                 type: source.type,
@@ -138,6 +144,8 @@ final class RAGService: ObservableObject {
                 subtitle: source.subtitle,
                 sourceDate: source.sourceDate
             )
+            doc.metadata["sourceVersion"] = DataProtection.fingerprint(source.fullText)
+            return doc
         }
     }
 
@@ -162,12 +170,15 @@ final class RAGService: ObservableObject {
     /// instructions to say what isn't saved rather than invent personal facts.
     func streamResponse(
         to query: String,
-        history: [(role: String, content: String)] = []
+        history: [(role: String, content: String)] = [],
+        sourceType: String? = nil, since: Date? = nil, until: Date? = nil
     ) -> AsyncThrowingStream<RAGEvent, Error> {
         AsyncThrowingStream { continuation in
-            Task {
+            let recallRevision = AssistantStore.recallRevision
+            let task = Task {
                 guard isReady else {
-                    continuation.finish(throwing: RAGError.modelsNotReady); return
+                    continuation.finish(throwing: RAGError.modelsNotReady)
+                    return
                 }
                 do {
                     let route = ConversationRouter.route(query)
@@ -175,12 +186,15 @@ final class RAGService: ObservableObject {
                     var retrievalFailed = false
 
                     if route == .retrieve {
-                        let previousUserMessage = history
+                        let previousUserMessage =
+                            history
                             .last(where: { $0.role == MessageRole.user.rawValue })?.content
                         let searchText = ConversationRouter.retrievalQuery(
                             for: query, previousUserMessage: previousUserMessage)
                         do {
-                            hits = try await vectorDB.search(query: searchText)
+                            hits = try await vectorDB.search(
+                                query: searchText, type: sourceType, since: since, until: until,
+                                excludedIDs: modelContext.map { AssistantStore.excludedIDs(in: $0) } ?? [])
                         } catch {
                             // Don't block ordinary conversation on a search failure.
                             retrievalFailed = true
@@ -188,6 +202,10 @@ final class RAGService: ObservableObject {
                         }
                     }
 
+                    if let modelContext {
+                        let excluded = AssistantStore.excludedIDs(in: modelContext)
+                        hits.removeAll { excluded.contains($0.sourceId) }
+                    }
                     let usedHits = Array(hits.prefix(Configuration.RAG.maxContextChunks))
                     let contexts = usedHits.map { hit in
                         ChatContext(
@@ -198,7 +216,7 @@ final class RAGService: ObservableObject {
                                 ? String(hit.text.prefix(300)) + "…"
                                 : hit.text,
                             relevanceScore: hit.score,
-                            date: hit.sourceDate
+                            date: hit.sourceDate, sourceVersion: hit.sourceVersion, chunkID: hit.id
                         )
                     }
                     continuation.yield(.sources(contexts))
@@ -216,7 +234,9 @@ final class RAGService: ObservableObject {
                         case (.retrieve, false): systemPrompt = Configuration.LLM.noContextPrompt
                         }
                     }
-                    let providerHistory = history.map { ["role": $0.role, "content": $0.content] }
+                    let providerHistory = history.suffix(10).map {
+                        ["role": $0.role, "content": String($0.content.prefix(800))]
+                    }
 
                     let stream = LLMService.activeProvider.streamComplete(
                         systemPrompt: systemPrompt,
@@ -224,6 +244,7 @@ final class RAGService: ObservableObject {
                         history: providerHistory
                     )
                     for try await delta in stream {
+                        guard recallRevision == AssistantStore.recallRevision else { throw CancellationError() }
                         continuation.yield(.token(delta))
                     }
                     continuation.finish()
@@ -231,6 +252,7 @@ final class RAGService: ObservableObject {
                     continuation.finish(throwing: error)
                 }
             }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 
@@ -266,10 +288,12 @@ final class RAGService: ObservableObject {
         documents: [DriveDocument] = []
     ) async -> (success: Int, failed: Int) {
         isProcessing = true
-        var success = 0, failed = 0
+        var success = 0
+        var failed = 0
         let pendingEmails = emails.filter { !$0.isProcessedForAI }
         let pendingDocs = documents.filter { !$0.isProcessedForAI && $0.extractedText != nil }
-        let total = entries.filter { !$0.isEmbedded }.count
+        let total =
+            entries.filter { !$0.isEmbedded }.count
             + items.filter { !$0.isEmbedded }.count
             + pendingEmails.count + pendingDocs.count
         var index = 0
@@ -311,7 +335,18 @@ final class RAGService: ObservableObject {
             }
         }
 
-        processingStatus = failed == 0
+        if let modelContext {
+            for record in (try? AssistantStore.records(in: modelContext)) ?? [] where record.isRecallSource {
+                do {
+                    try await self.index(
+                        sourceId: record.sourceID, type: record.kind, title: record.title,
+                        fullText: record.recallText, sourceDate: record.updatedAt)
+                    success += 1
+                } catch { failed += 1 }
+            }
+        }
+        processingStatus =
+            failed == 0
             ? "Index up to date"
             : "Indexed \(success), \(failed) failed — try again later"
         isProcessing = false
@@ -352,7 +387,8 @@ final class RAGService: ObservableObject {
         documents: [DriveDocument]
     ) async -> RebuildReport {
         guard !isProcessing else {
-            return RebuildReport(abortedReason: "Indexing is already running. Try again when it finishes.")
+            return RebuildReport(
+                abortedReason: "Indexing is already running. Try again when it finishes.")
         }
         isProcessing = true
         defer { isProcessing = false }
@@ -363,6 +399,17 @@ final class RAGService: ObservableObject {
         sources += emails.map(IndexSource.init(email:))
         sources += documents.compactMap(IndexSource.init(document:))
 
+        if let modelContext {
+            let excluded = AssistantStore.excludedIDs(in: modelContext)
+            sources += ((try? AssistantStore.records(in: modelContext)) ?? [])
+                .filter { $0.isRecallSource }
+                .map {
+                    IndexSource(
+                        sourceId: $0.sourceID, type: $0.kind, title: $0.title,
+                        fullText: $0.recallText, sourceDate: $0.updatedAt)
+                }
+            sources.removeAll { excluded.contains($0.sourceId) }
+        }
         var report = RebuildReport()
         var rebuiltChunks: [String: [LocalVectorStore.VectorDocument]] = [:]
         for (i, source) in sources.enumerated() {
@@ -373,11 +420,12 @@ final class RAGService: ObservableObject {
             } catch {
                 report.failed += 1
             }
-            await Task.yield()   // keep the UI responsive between sources
+            await Task.yield()  // keep the UI responsive between sources
         }
 
         if !sources.isEmpty && report.rebuilt == 0 {
-            report.abortedReason = "Couldn't rebuild the index (on-device embedding unavailable). "
+            report.abortedReason =
+                "Couldn't rebuild the index (on-device embedding unavailable). "
                 + "Your existing index was kept."
             processingStatus = report.abortedReason ?? ""
             return report
@@ -385,11 +433,16 @@ final class RAGService: ObservableObject {
 
         // Start from the index as it is *now* (it may have changed while we
         // were embedding), then overlay every successfully rebuilt source.
-        var merged = Dictionary(grouping: LocalVectorStore.shared.allDocuments,
-                                by: { VectorDBService.sourceId(ofChunk: $0.id) })
+        var merged = Dictionary(
+            grouping: LocalVectorStore.shared.allDocuments,
+            by: { VectorDBService.sourceId(ofChunk: $0.id) })
         let rebuildable = Set(sources.map(\.sourceId))
         report.carriedOver = merged.keys.filter { !rebuildable.contains($0) }.count
         for (sourceId, docs) in rebuiltChunks { merged[sourceId] = docs }
+        if let modelContext {
+            let excluded = AssistantStore.excludedIDs(in: modelContext)
+            for id in excluded { merged.removeValue(forKey: id) }
+        }
         LocalVectorStore.shared.replaceAll(with: merged.values.flatMap { $0 })
 
         // Bring per-source flags in line with what is now in the index.
@@ -426,12 +479,12 @@ final class RAGService: ObservableObject {
 
         let recent = entries.prefix(20).map { $0.fullText }.joined(separator: "\n\n---\n\n")
         let prompt = """
-        Based on these recent journal entries, share 3–5 specific, actionable \
-        insights about patterns, growth, or recurring themes.
+            Based on these recent journal entries, share 3–5 specific, actionable \
+            insights about patterns, growth, or recurring themes.
 
-        Entries:
-        \(recent)
-        """
+            Entries:
+            \(recent)
+            """
         do {
             return try await LLMService.activeProvider.complete(
                 systemPrompt: Configuration.LLM.persona,
@@ -457,12 +510,13 @@ final class RAGService: ObservableObject {
             let label: String
             switch hit.type {
             case "email":
-                label = "Email — \"\(hit.title)\""
+                label =
+                    "Email — \"\(hit.title)\""
                     + (hit.subtitle.isEmpty ? "" : " from \(hit.subtitle)")
-            case "journal":   label = "Journal — \"\(hit.title)\""
-            case "profile":   label = "Profile — \(hit.title)"
-            case "document":  label = "Document — \(hit.title)"
-            default:          label = hit.title
+            case "journal": label = "Journal — \"\(hit.title)\""
+            case "profile": label = "Profile — \(hit.title)"
+            case "document": label = "Document — \(hit.title)"
+            default: label = hit.title
             }
             let dateStr = hit.sourceDate.map { " [\(dateFormatter.string(from: $0))]" } ?? ""
             return "[\(index + 1)] \(label)\(dateStr)\n\(hit.text)"
@@ -486,30 +540,34 @@ struct IndexSource {
 
 extension IndexSource {
     init(journal entry: JournalEntry) {
-        self.init(sourceId: entry.id.uuidString, type: "journal",
-                  title: entry.title.isEmpty ? "Journal Entry" : entry.title,
-                  fullText: entry.fullText, subtitle: entry.category,
-                  sourceDate: entry.createdAt)
+        self.init(
+            sourceId: entry.id.uuidString, type: "journal",
+            title: entry.title.isEmpty ? "Journal Entry" : entry.title,
+            fullText: entry.fullText, subtitle: entry.category,
+            sourceDate: entry.createdAt)
     }
 
     init(profile item: ProfileItem) {
-        self.init(sourceId: item.id.uuidString, type: "profile",
-                  title: item.title.isEmpty ? item.type : item.title,
-                  fullText: item.fullText, subtitle: item.subtitle ?? item.type,
-                  sourceDate: item.startDate)
+        self.init(
+            sourceId: item.id.uuidString, type: "profile",
+            title: item.title.isEmpty ? item.type : item.title,
+            fullText: item.fullText, subtitle: item.subtitle ?? item.type,
+            sourceDate: item.startDate)
     }
 
     init(email: EmailMessage) {
-        self.init(sourceId: email.id.uuidString, type: "email",
-                  title: email.subject, fullText: email.indexText,
-                  subtitle: email.from, sourceDate: email.date)
+        self.init(
+            sourceId: email.id.uuidString, type: "email",
+            title: email.subject, fullText: email.indexText,
+            subtitle: email.from, sourceDate: email.date)
     }
 
     /// `nil` when no local copy of the document's text was kept.
     init?(document: DriveDocument) {
         guard let text = document.extractedText, !text.isEmpty else { return nil }
-        self.init(sourceId: document.fileId, type: "document",
-                  title: document.name, fullText: text,
-                  subtitle: "Google Drive", sourceDate: document.modifiedTime)
+        self.init(
+            sourceId: document.fileId, type: "document",
+            title: document.name, fullText: text,
+            subtitle: document.origin ?? "Google Drive", sourceDate: document.modifiedTime)
     }
 }

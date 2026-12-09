@@ -1,0 +1,92 @@
+import Foundation
+import LocalAuthentication
+import SwiftUI
+
+/// Network access is denied at the service boundary, including direct provider calls.
+enum PrivacyPolicy {
+    static var isStrict: Bool {
+        (UserDefaults.standard.object(forKey: "strictLocalMode") as? Bool) ?? true
+    }
+    static func requireConnection() throws {
+        if isStrict { throw PolicyError.localOnly }
+    }
+    enum PolicyError: LocalizedError {
+        case localOnly
+        var errorDescription: String? {
+            "Strict Local mode blocks network connections. Enable connected services in Settings to continue. AI can still run on this device."
+        }
+    }
+}
+
+/// Separate ephemeral sessions let switching to Strict Local cancel remote work.
+/// Model downloads use a distinct session and only start from an explicit user action.
+final class NetworkAccess: @unchecked Sendable {
+    static let shared = NetworkAccess()
+    private let lock = NSLock()
+    private var remote = URLSession(configuration: .ephemeral)
+    private init() {}
+    private func connectedSession() throws -> URLSession {
+        lock.lock()
+        defer { lock.unlock() }
+        try PrivacyPolicy.requireConnection()
+        return remote
+    }
+    func cancelRemoteRequests() {
+        lock.lock()
+        defer { lock.unlock() }
+        remote.invalidateAndCancel()
+        remote = URLSession(configuration: .ephemeral)
+    }
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await connectedSession().data(for: request)
+    }
+    func data(from url: URL) async throws -> (Data, URLResponse) {
+        try await data(for: URLRequest(url: url))
+    }
+}
+
+@MainActor
+final class AppLock: ObservableObject {
+    static let shared = AppLock()
+    @Published var unlocked = false
+    @Published var error: String?
+    func unlock() async {
+        let context = LAContext()
+        do {
+            unlocked = try await context.evaluatePolicy(
+                .deviceOwnerAuthentication,
+                localizedReason: "Unlock your private Fibo library")
+            error = nil
+        } catch {
+            self.error = "Could not unlock. Try again with Face ID, Touch ID, or your device passcode."
+        }
+    }
+}
+
+struct PrivacyShield: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("appLockEnabled") private var enabled = false
+    @ObservedObject private var lock = AppLock.shared
+    func body(content: Content) -> some View {
+        ZStack {
+            content
+                .disabled(enabled && !lock.unlocked)
+                .accessibilityHidden(scenePhase != .active || (enabled && !lock.unlocked))
+            if scenePhase != .active || (enabled && !lock.unlocked) {
+                Color(.systemBackground).ignoresSafeArea()
+                VStack(spacing: 20) {
+                    Image(systemName: "lock.shield").font(.largeTitle).foregroundStyle(.indigo)
+                    Text("Your private Fibo").font(.title2)
+                    if scenePhase == .active {
+                        Button("Unlock") { Task { await lock.unlock() } }.buttonStyle(.borderedProminent)
+                        if let error = lock.error { Text(error).font(.caption) }
+                    }
+                }.padding()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { lock.unlocked = false }
+        }
+        .task { if enabled && !lock.unlocked { await lock.unlock() } }
+    }
+}

@@ -1,0 +1,454 @@
+import SwiftData
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct TodayView: View {
+    @Environment(\.modelContext) private var context
+    @Query(sort: \AssistantRecord.updatedAt, order: .reverse) private var records: [AssistantRecord]
+    @State private var refreshed = Date()
+    @State private var newKind: RecordKind?
+    @State private var showingSettings = false
+    @State private var showingWorkflow = false
+    @State private var error: String?
+    private var tasks: [AssistantRecord] { records.filter { $0.kind == "task" && !$0.isCompleted } }
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Label(
+                        PrivacyPolicy.isStrict
+                            ? "Strict Local · AI on this device" : Configuration.llmMode.privacyLabel,
+                        systemImage: PrivacyPolicy.isStrict ? "lock.shield" : "network")
+                    Text("Updated \(refreshed.formatted(date: .abbreviated, time: .shortened))").font(
+                        .caption
+                    ).foregroundStyle(.secondary)
+                    if Configuration.llmMode == .localLLM && !RAGService.shared.isReady {
+                        NavigationLink("Set up an on-device model") { ModelBrowserView() }
+                    }
+                }
+                Section("Due and overdue") {
+                    let due = tasks.filter { AssistantRules.isDue($0.dueDate, now: refreshed) }
+                    if due.isEmpty { Text("No confirmed deadlines due today.").foregroundStyle(.secondary) }
+                    ForEach(due) { record in taskRow(record) }
+                }
+                Section("Next steps") {
+                    ForEach(tasks.filter { !AssistantRules.isDue($0.dueDate, now: refreshed) }.prefix(10)) {
+                        record in taskRow(record)
+                    }
+                    Button("Add a task", systemImage: "plus") { newKind = .task }
+                }
+                Section("Goals") {
+                    ForEach(records.filter { $0.kind == "goal" && !$0.isCompleted }) { goal in
+                        NavigationLink {
+                            RecordDetailView(record: goal)
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(goal.title).font(.headline)
+                                let steps = records.filter { $0.kind == "task" && $0.parentID == goal.id }
+                                Text("\(steps.filter(\.isCompleted).count) of \(steps.count) steps complete").font(
+                                    .caption
+                                ).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    Button("Add a goal", systemImage: "target") { newKind = .goal }
+                }
+                Section("Reflect and prepare") {
+                    Button("Create a review or brief", systemImage: "sparkles") { showingWorkflow = true }
+                    NavigationLink("Workflows and saved outputs") { AssistantLibraryView() }
+                }
+                if let error { Section { Text(error).foregroundStyle(.red) } }
+            }
+            .navigationTitle("Today")
+            .refreshable { refreshed = Date() }
+            .onAppear { refreshed = Date() }
+            .toolbar { Button("Settings", systemImage: "gear") { showingSettings = true } }
+            .sheet(item: $newKind) { RecordEditorView(kind: $0) }
+            .sheet(isPresented: $showingSettings) { SettingsView() }
+            .sheet(isPresented: $showingWorkflow) { WorkflowComposerView() }
+        }
+    }
+    private func taskRow(_ record: AssistantRecord) -> some View {
+        HStack {
+            Button {
+                record.isCompleted = true
+                record.updatedAt = Date()
+                Task {
+                    do { try await AssistantStore.save(record, in: context) } catch {
+                        self.error = error.localizedDescription
+                    }
+                }
+            } label: {
+                Image(systemName: "circle").font(.title2)
+            }.buttonStyle(.borderless).accessibilityLabel("Complete \(record.title)")
+            NavigationLink {
+                RecordDetailView(record: record)
+            } label: {
+                VStack(alignment: .leading) {
+                    Text(record.title)
+                    if let due = record.dueDate {
+                        Text(due.formatted()).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct AssistantLibraryView: View {
+    @Environment(\.modelContext) private var context
+    @Query(sort: \AssistantRecord.updatedAt, order: .reverse) private var records: [AssistantRecord]
+    @Query(sort: \DriveDocument.modifiedTime, order: .reverse) private var documents: [DriveDocument]
+    @State private var query = ""
+    @State private var filter = "All"
+    @State private var editorKind: RecordKind?
+    @State private var showCapture = false
+    @State private var showImport = false
+    @State private var showWorkflow = false
+    @State private var importing = false
+    @State private var error: String?
+    private let filters = [
+        "All", "Memories", "Goals", "Tasks", "Saved outputs", "Workflows", "Documents", "Activity",
+    ]
+    var body: some View {
+        NavigationStack {
+            List {
+                Section { NavigationLink("Review shared captures") { SharedInboxView() } }
+                Section("Connected sources") {
+                    NavigationLink {
+                        EmailListView()
+                    } label: {
+                        Label("Email", systemImage: "envelope")
+                    }
+                    NavigationLink {
+                        DriveView()
+                    } label: {
+                        Label("Google Drive", systemImage: "externaldrive")
+                    }
+                }
+                Section {
+                    Picker("Show", selection: $filter) { ForEach(filters, id: \.self) { Text($0) } }
+                    if importing { ProgressView("Saving and reading on this device…") }
+                    if let error { Text(error).foregroundStyle(.red) }
+                    ForEach(records.filter(matches)) { record in
+                        NavigationLink {
+                            RecordDetailView(record: record)
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(record.title).strikethrough(record.isCompleted)
+                                    Text(
+                                        record.recordKind.title + (record.isConfirmed ? "" : " · needs confirmation")
+                                    )
+                                    .font(.caption).foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                Image(systemName: record.recordKind.icon)
+                            }
+                        }
+                    }
+                    if filter == "All" || filter == "Documents" {
+                        ForEach(
+                            documents.filter {
+                                query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
+                                    || ($0.extractedText ?? "").localizedCaseInsensitiveContains(query)
+                            }
+                        ) { doc in
+                            NavigationLink {
+                                DocumentDetailView(document: doc)
+                            } label: {
+                                Label {
+                                    VStack(alignment: .leading) {
+                                        Text(doc.name)
+                                        Text(doc.origin ?? "Google Drive").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                } icon: {
+                                    Image(systemName: doc.iconName)
+                                }
+                            }
+                        }
+                    }
+                    if records.filter(matches).isEmpty && documents.isEmpty {
+                        Text("Capture a note, save a memory, or import a document to get started.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Library")
+            .searchable(text: $query, prompt: "Search titles and saved text")
+            .toolbar {
+                Menu {
+                    Button("Capture note or voice", systemImage: "square.and.pencil") { showCapture = true }
+                    Button("Import file or scan", systemImage: "square.and.arrow.down") { showImport = true }
+                    ForEach([RecordKind.memory, .goal, .task, .output, .workflow]) { kind in
+                        Button("Add \(kind.rawValue)", systemImage: kind.icon) { editorKind = kind }
+                    }
+                    Button("Run a workflow", systemImage: "sparkles") { showWorkflow = true }
+                } label: {
+                    Label("Add", systemImage: "plus")
+                }
+            }
+            .sheet(item: $editorKind) { RecordEditorView(kind: $0) }
+            .sheet(isPresented: $showCapture) { QuickCaptureView() }
+            .sheet(isPresented: $showWorkflow) { WorkflowComposerView() }
+            .fileImporter(
+                isPresented: $showImport, allowedContentTypes: DocumentCapture.supportedTypes,
+                allowsMultipleSelection: true
+            ) { result in
+                Task {
+                    importing = true
+                    defer { importing = false }
+                    do {
+                        let urls = try result.get()
+                        var failures: [String] = []
+                        for url in urls {
+                            do { _ = try await DocumentCapture.importFile(url, in: context) } catch {
+                                failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                            }
+                        }
+                        error = failures.isEmpty ? nil : failures.joined(separator: "\n")
+                    } catch { self.error = error.localizedDescription }
+                }
+            }
+        }
+    }
+    private func matches(_ record: AssistantRecord) -> Bool {
+        guard record.kind != "excluded" else { return false }
+        return (filter == "All" || record.recordKind.title == filter)
+            && (query.isEmpty
+                || (record.title + " " + record.content).localizedCaseInsensitiveContains(query))
+    }
+}
+
+struct RecordEditorView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var context
+    @Query private var allRecords: [AssistantRecord]
+    let kind: RecordKind
+    var record: AssistantRecord?
+    @State private var title: String
+    @State private var content: String
+    @State private var hasDate: Bool
+    @State private var date: Date
+    @State private var parentID: UUID?
+    @State private var confirmed: Bool
+    @State private var references: [ChatContext]
+    @State private var showSources = false
+    @State private var error: String?
+    @State private var saving = false
+    init(
+        kind: RecordKind, record: AssistantRecord? = nil, title: String = "", content: String = "",
+        references: [ChatContext] = [], parentID: UUID? = nil
+    ) {
+        self.kind = kind
+        self.record = record
+        _title = State(initialValue: record?.title ?? title)
+        _content = State(initialValue: record?.content ?? content)
+        _hasDate = State(initialValue: record?.dueDate != nil)
+        _date = State(initialValue: record?.dueDate ?? Date())
+        _parentID = State(initialValue: record?.parentID ?? parentID)
+        _confirmed = State(initialValue: record?.isConfirmed ?? true)
+        _references = State(initialValue: record?.references ?? references)
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Title", text: $title)
+                Section(kind == .workflow ? "Instructions for a draft" : "Details") {
+                    TextEditor(text: $content).frame(minHeight: 160)
+                }
+                if kind == .memory {
+                    Toggle("Confirmed by me", isOn: $confirmed)
+                    Text(
+                        "Only confirmed memories are used for AI recall. Saving a confirmed memory makes older memories with the same title unconfirmed."
+                    )
+                    .font(.caption)
+                }
+                if kind == .task || kind == .goal {
+                    Toggle("Confirmed deadline", isOn: $hasDate)
+                    if hasDate { DatePicker("Due", selection: $date) }
+                    if kind == .task {
+                        Picker("Goal", selection: $parentID) {
+                            Text("No goal").tag(nil as UUID?)
+                            ForEach(allRecords.filter { $0.kind == "goal" }) {
+                                Text($0.title).tag(Optional($0.id))
+                            }
+                        }
+                    }
+                }
+                Section("Sources") {
+                    Button("Choose sources (\(references.count))") { showSources = true }
+                    ForEach(Array(references.enumerated()), id: \.offset) { _, ref in
+                        Text(ref.title).font(.caption)
+                    }
+                }
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .navigationTitle(record == nil ? "New \(kind.rawValue)" : "Edit \(kind.rawValue)")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }.disabled(
+                        title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
+                }
+            }
+            .sheet(isPresented: $showSources) { SourcePickerView(selection: $references) }
+            .interactiveDismissDisabled(saving)
+        }
+    }
+    private func save() {
+        saving = true
+        Task {
+            let item = record ?? AssistantRecord(kind: kind, title: title)
+            let wasNew = record == nil
+            let previous = (
+                item.title, item.content, item.dueDate, item.parentID, item.isConfirmed, item.references, item.updatedAt
+            )
+            if wasNew { context.insert(item) }
+            item.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            item.content = content
+            item.dueDate = hasDate ? date : nil
+            item.parentID = parentID
+            item.isConfirmed = confirmed
+            item.references = references
+            do {
+                try await AssistantStore.save(item, in: context)
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+                if wasNew {
+                    context.delete(item)
+                } else {
+                    item.title = previous.0
+                    item.content = previous.1
+                    item.dueDate = previous.2
+                    item.parentID = previous.3
+                    item.isConfirmed = previous.4
+                    item.references = previous.5
+                    item.updatedAt = previous.6
+                }
+            }
+            saving = false
+        }
+    }
+}
+
+struct RecordDetailView: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @Query private var records: [AssistantRecord]
+    @Bindable var record: AssistantRecord
+    @State private var editing = false
+    @State private var deleting = false
+    @State private var showAction = false
+    @State private var showWorkflow = false
+    @State private var addStep = false
+    @State private var showPlan = false
+    @State private var error: String?
+    var body: some View {
+        Form {
+            Section {
+                Text(record.title).font(.title2.bold())
+                Text(record.content).textSelection(.enabled)
+                Text("Updated \(record.updatedAt.formatted())").font(.caption).foregroundStyle(.secondary)
+                if record.kind == "memory" {
+                    Label(
+                        record.isConfirmed ? "Confirmed memory" : "Needs confirmation", systemImage: "brain")
+                }
+                if let date = record.dueDate { Text("Confirmed deadline: \(date.formatted())") }
+            }
+            if record.kind == "goal" || record.kind == "task" {
+                Toggle("Completed", isOn: $record.isCompleted).onChange(of: record.isCompleted) { _, _ in
+                    save()
+                }
+                if record.kind == "goal" {
+                    Section("Next steps") {
+                        ForEach(records.filter { $0.parentID == record.id && $0.kind == "task" }) { step in
+                            NavigationLink(step.title) { RecordDetailView(record: step) }
+                        }
+                        Button("Add next step") { addStep = true }
+                        Button("Draft next steps with AI") { showPlan = true }
+                    }
+                } else {
+                    Button("Review calendar or reminder action") { showAction = true }
+                    if record.externalID != nil {
+                        Label(
+                            "Already exported as \(record.externalKind ?? "an action")",
+                            systemImage: "checkmark.circle")
+                    }
+                }
+            }
+            if record.kind == "output" {
+                NavigationLink("Create a task from this draft") {
+                    RecordEditorView(
+                        kind: .task, title: record.title, content: record.content, references: record.references)
+                }
+            }
+            if record.kind == "workflow" { Button("Review sources and run") { showWorkflow = true } }
+            if !record.references.isEmpty {
+                Section("Sources") {
+                    ForEach(Array(record.references.enumerated()), id: \.offset) { _, ref in
+                        NavigationLink(ref.title) { SourceDetailView(reference: ref) }
+                    }
+                }
+            }
+            ShareLink(item: record.title + "\n\n" + record.content) {
+                Label("Share text", systemImage: "square.and.arrow.up")
+            }
+            Section {
+                Button(record.kind == "memory" ? "Forget memory" : "Delete", role: .destructive) {
+                    deleting = true
+                }
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+        }
+        .navigationTitle(record.recordKind.title)
+        .toolbar { Button("Edit") { editing = true } }
+        .sheet(isPresented: $editing) { RecordEditorView(kind: record.recordKind, record: record) }
+        .sheet(isPresented: $showAction) { NativeActionReviewView(task: record) }
+        .sheet(isPresented: $showWorkflow) { WorkflowComposerView(workflow: record) }
+        .sheet(isPresented: $showPlan) {
+            let ref = ChatContext(
+                documentId: record.sourceID, documentType: "goal", title: record.title,
+                snippet: record.content, relevanceScore: 1, date: record.updatedAt)
+            let plan = AssistantRecord(
+                kind: .workflow, title: "Plan: " + record.title,
+                content:
+                    "Suggest a short numbered plan for this goal. Separate proposals from confirmed commitments. Never invent deadlines. The user will review each step before creating tasks.",
+                references: [ref])
+            WorkflowComposerView(workflow: plan)
+        }
+        .sheet(isPresented: $addStep) { RecordEditorView(kind: .task, parentID: record.id) }
+        .confirmationDialog(
+            record.kind == "memory" ? "Forget this memory?" : "Delete this record?",
+            isPresented: $deleting, titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                do {
+                    if record.isRecallSource {
+                        try AssistantStore.forget(record, in: context)
+                    } else {
+                        context.delete(record)
+                        try context.save()
+                    }
+                    dismiss()
+                } catch { self.error = error.localizedDescription }
+            }
+        } message: {
+            Text(
+                record.kind == "memory"
+                    ? "This removes the memory, excludes its linked originals from AI search, and clears chat history and generated outputs that may repeat it. Original journals and imported files are kept."
+                    : (record.isRecallSource
+                        ? "This removes the record from the library and AI search, and clears chat history and generated outputs that may repeat it."
+                        : "This removes the local record."))
+        }
+    }
+    private func save() {
+        record.updatedAt = Date()
+        Task {
+            do { try await AssistantStore.save(record, in: context) } catch { self.error = error.localizedDescription }
+        }
+    }
+}
