@@ -5,13 +5,13 @@
 //  AI Chat interface with RAG
 //
 
-import SwiftUI
 import SwiftData
+import SwiftUI
 
 struct ChatView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
-    
+
     @State private var currentConversation: Conversation?
     @State private var messages: [ChatMessage] = []
     @State private var inputText = ""
@@ -19,14 +19,17 @@ struct ChatView: View {
     @State private var showingConversationList = false
     @State private var showingContext = false
     @State private var currentContext: [ChatContext] = []
-    
+
     @StateObject private var ragService = RAGService.shared
     @StateObject private var speechRecognition = SpeechRecognitionService.shared
     @StateObject private var textToSpeech = TextToSpeechService.shared
     @FocusState private var isInputFocused: Bool
     @State private var showingVoicePermissionAlert = false
     @State private var streamingText = ""
-    
+    @State private var responseTask: Task<Void, Never>?
+    @State private var sourceType = "all"
+    @State private var dateScope = "Any time"
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -40,7 +43,27 @@ struct ChatView: View {
                     modelStatusBanner
                 }
 
+                DisclosureGroup("Search filters") {
+                    HStack {
+                        Picker("Source", selection: $sourceType) {
+                            Text("All sources").tag("all")
+                            ForEach(["journal", "profile", "email", "document", "memory", "goal", "task"], id: \.self) {
+                                Text($0.capitalized).tag($0)
+                            }
+                        }
+                        Picker("Date", selection: $dateScope) {
+                            ForEach(["Any time", "Past 7 days", "Past 30 days"], id: \.self) { Text($0) }
+                        }
+                    }
+                }.padding(.horizontal).padding(.vertical, 6)
+                if Configuration.llmMode == .openAI {
+                    Text(
+                        "Cloud mode sends your question, retrieved sources, and recent chat history to OpenAI."
+                    )
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+                }
                 inputBarView
+
             }
             .navigationTitle("AI Assistant")
             .navigationBarTitleDisplayMode(.inline)
@@ -50,16 +73,25 @@ struct ChatView: View {
                         showingConversationList = true
                     } label: {
                         Image(systemName: "clock.arrow.circlepath")
-                    }
+                    }.disabled(isLoading)
                 }
-                
+
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         startNewConversation()
                     } label: {
                         Image(systemName: "square.and.pencil")
-                    }
+                    }.disabled(isLoading)
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fiboRecallInvalidated)) { _ in
+                responseTask?.cancel()
+                currentConversation = nil
+                messages = []
+                streamingText = ""
+                currentContext = []
+                showingContext = false
+                isLoading = false
             }
             .sheet(isPresented: $showingConversationList) {
                 ConversationListView(
@@ -78,39 +110,43 @@ struct ChatView: View {
             }
         }
     }
-    
+
     // MARK: - Empty State
     private var emptyStateView: some View {
         ScrollView {
             VStack(spacing: 30) {
                 Spacer(minLength: 40)
-                
+
                 Image(systemName: "brain.head.profile")
                     .font(.system(size: 60))
                     .foregroundStyle(.indigo.gradient)
-                
+
                 VStack(spacing: 8) {
                     Text("Your Personal AI")
                         .font(.title2)
                         .fontWeight(.bold)
-                    
-                    Text("I know everything you've shared in your journal. Ask me anything about your life, skills, or experiences!")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 40)
+
+                    Text(
+                        "Ask about what you have saved, inspect the sources, or just chat. You can correct or forget personal memories in Library."
+                    )
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 40)
                 }
-                
+
                 // Suggested Questions
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Try asking:")
                         .font(.headline)
                         .padding(.horizontal)
-                    
-                    LazyVGrid(columns: [
-                        GridItem(.flexible()),
-                        GridItem(.flexible())
-                    ], spacing: 12) {
+
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible()),
+                            GridItem(.flexible()),
+                        ], spacing: 12
+                    ) {
                         ForEach(SuggestedQuestion.defaults.prefix(6)) { question in
                             SuggestedQuestionCard(question: question) {
                                 inputText = question.question
@@ -120,12 +156,12 @@ struct ChatView: View {
                     }
                     .padding(.horizontal)
                 }
-                
+
                 Spacer(minLength: 100)
             }
         }
     }
-    
+
     // MARK: - Message List
     private var messageListView: some View {
         ScrollViewReader { proxy in
@@ -135,25 +171,8 @@ struct ChatView: View {
                         MessageBubble(
                             message: message,
                             onShowContext: {
-                                if let ids = message.contextIds,
-                                   let snippets = message.contextSnippets,
-                                   !ids.isEmpty {
-                                    let titles = message.contextTitles ?? Array(repeating: "Source", count: ids.count)
-                                    let types = message.contextTypes ?? Array(repeating: "document", count: ids.count)
-                                    let scores = message.contextScores ?? Array(repeating: Float(0), count: ids.count)
-                                    
-                                    currentContext = (0..<ids.count).map { i in
-                                        ChatContext(
-                                            documentId: ids[i],
-                                            documentType: types[i],
-                                            title: titles[i],
-                                            snippet: snippets[i],
-                                            relevanceScore: scores[i],
-                                            date: nil
-                                        )
-                                    }
-                                    showingContext = true
-                                }
+                                currentContext = AssistantStore.references(for: message)
+                                showingContext = !currentContext.isEmpty
                             },
                             onFeedback: { isHelpful in
                                 provideFeedback(message: message, isHelpful: isHelpful)
@@ -161,7 +180,7 @@ struct ChatView: View {
                         )
                         .id(message.id)
                     }
-                    
+
                     if !streamingText.isEmpty {
                         // Live, in-flight assistant response (tokens streaming in).
                         MessageBubble(
@@ -204,12 +223,12 @@ struct ChatView: View {
             }
         }
     }
-    
+
     // MARK: - Input Bar
     private var inputBarView: some View {
         VStack(spacing: 0) {
             Divider()
-            
+
             HStack(alignment: .bottom, spacing: 12) {
                 // Microphone button for voice input
                 Button {
@@ -219,7 +238,9 @@ struct ChatView: View {
                         .font(.system(size: 24))
                         .foregroundStyle(speechRecognition.isRecording ? .red : .indigo)
                         .frame(width: 44, height: 44)
-                        .background(speechRecognition.isRecording ? Color.red.opacity(0.1) : Color.indigo.opacity(0.1))
+                        .background(
+                            speechRecognition.isRecording ? Color.red.opacity(0.1) : Color.indigo.opacity(0.1)
+                        )
                         .clipShape(Circle())
                 }
                 .disabled(isLoading || !ragService.isReady)
@@ -236,7 +257,7 @@ struct ChatView: View {
                             inputText = newText
                         }
                     }
-                
+
                 Button {
                     sendMessage()
                 } label: {
@@ -260,7 +281,7 @@ struct ChatView: View {
             Text("Please enable microphone access in Settings to use voice input.")
         }
     }
-    
+
     // MARK: - Functions
     private func sendMessage() {
         guard !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -271,7 +292,8 @@ struct ChatView: View {
         isInputFocused = false
 
         // Conversation history (prior turns) before we append the new message.
-        let history: [(role: String, content: String)] = messages
+        let history: [(role: String, content: String)] =
+            messages
             .suffix(10)
             .map { (role: $0.role, content: $0.content) }
 
@@ -291,22 +313,29 @@ struct ChatView: View {
         modelContext.insert(userChatMessage)
         messages.append(userChatMessage)
 
+        let conversationID = currentConversation!.id
+        let days = dateScope == "Past 7 days" ? 7 : (dateScope == "Past 30 days" ? 30 : 0)
+        let since = days > 0 ? Calendar.current.date(byAdding: .day, value: -days, to: Date()) : nil
         // Stream the assistant response.
         isLoading = true
         streamingText = ""
 
-        Task {
+        let recallRevision = AssistantStore.recallRevision
+        responseTask = Task {
             var collected: [ChatContext] = []
             var accumulated = ""
             do {
-                for try await event in ragService.streamResponse(to: userMessage, history: history) {
+                for try await event in ragService.streamResponse(
+                    to: userMessage, history: history, sourceType: sourceType == "all" ? nil : sourceType,
+                    since: since)
+                {
                     switch event {
                     case .sources(let contexts):
                         collected = contexts
                     case .token(let delta):
                         accumulated += delta
                         streamingText = accumulated
-                        isLoading = false   // first token arrived; drop typing indicator
+                    // Keep busy until the entire stream finishes.
                     }
                 }
             } catch {
@@ -315,16 +344,19 @@ struct ChatView: View {
                 }
             }
 
+            guard !Task.isCancelled, recallRevision == AssistantStore.recallRevision else { return }
             let assistantMessage = ChatMessage(
                 content: accumulated,
                 role: MessageRole.assistant.rawValue,
-                conversationId: currentConversation!.id,
+                conversationId: conversationID,
                 contextIds: collected.map { $0.documentId },
                 contextSnippets: collected.map { $0.snippet },
                 contextTitles: collected.map { $0.title },
                 contextTypes: collected.map { $0.documentType },
                 contextScores: collected.map { $0.relevanceScore }
             )
+            assistantMessage.contextData = try? JSONEncoder().encode(collected)
+            assistantMessage.contextDates = collected.map(\.date)
             modelContext.insert(assistantMessage)
             messages.append(assistantMessage)
 
@@ -358,39 +390,39 @@ struct ChatView: View {
             return "Download and select a model in Profile → Settings → AI Mode → Browse Models."
         }
     }
-    
+
     private func startNewConversation() {
         currentConversation = nil
         messages = []
     }
-    
+
     private func loadConversation(_ conversation: Conversation) {
         currentConversation = conversation
-        
+
         // Fetch messages for this conversation
         let conversationId = conversation.id
         let descriptor = FetchDescriptor<ChatMessage>(
             predicate: #Predicate { $0.conversationId == conversationId },
             sortBy: [SortDescriptor(\.timestamp)]
         )
-        
+
         do {
             messages = try modelContext.fetch(descriptor)
         } catch {
             print("Error loading messages: \(error)")
             messages = []
         }
-        
+
         showingConversationList = false
     }
-    
+
     private func deleteConversation(_ conversation: Conversation) {
         // Delete messages
         let conversationId = conversation.id
         let descriptor = FetchDescriptor<ChatMessage>(
             predicate: #Predicate { $0.conversationId == conversationId }
         )
-        
+
         do {
             let messagesToDelete = try modelContext.fetch(descriptor)
             for message in messagesToDelete {
@@ -399,18 +431,18 @@ struct ChatView: View {
         } catch {
             print("Error deleting messages: \(error)")
         }
-        
+
         modelContext.delete(conversation)
-        
+
         if currentConversation?.id == conversation.id {
             startNewConversation()
         }
     }
-    
+
     private func provideFeedback(message: ChatMessage, isHelpful: Bool) {
         message.isHelpful = isHelpful
     }
-    
+
     private func toggleVoiceInput() {
         if speechRecognition.isRecording {
             speechRecognition.stopRecording()
@@ -427,12 +459,12 @@ struct ChatView: View {
                     showingVoicePermissionAlert = true
                     return
                 }
-                
+
                 // Start recording
                 do {
                     try speechRecognition.startRecording()
                 } catch {
-                    print("Failed to start recording: \(error)")
+                    speechRecognition.errorMessage = error.localizedDescription
                 }
             }
         }
@@ -444,9 +476,10 @@ struct MessageBubble: View {
     let message: ChatMessage
     let onShowContext: () -> Void
     let onFeedback: (Bool) -> Void
-    
+
+    @State private var saveKind: RecordKind?
     @StateObject private var textToSpeech = TextToSpeechService.shared
-    
+
     var body: some View {
         HStack(alignment: .top) {
             if message.isUser {
@@ -459,14 +492,14 @@ struct MessageBubble: View {
                     .background(.indigo.opacity(0.1))
                     .clipShape(Circle())
             }
-            
+
             VStack(alignment: message.isUser ? .trailing : .leading, spacing: 8) {
                 Text(message.content)
                     .padding(12)
                     .background(message.isUser ? Color.indigo : Color(.systemGray6))
                     .foregroundStyle(message.isUser ? .white : .primary)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
-                
+
                 if message.isAssistant {
                     HStack(spacing: 12) {
                         // Speaker button for AI responses
@@ -481,7 +514,7 @@ struct MessageBubble: View {
                                 .font(.caption)
                         }
                         .foregroundStyle(textToSpeech.isSpeaking ? .indigo : .secondary)
-                        
+
                         if message.contextSnippets?.isEmpty == false {
                             Button {
                                 onShowContext()
@@ -492,39 +525,54 @@ struct MessageBubble: View {
                             .buttonStyle(.bordered)
                             .buttonBorderShape(.capsule)
                         }
-                        
+
                         HStack(spacing: 8) {
                             Button {
                                 onFeedback(true)
                             } label: {
-                                Image(systemName: message.isHelpful == true ? "hand.thumbsup.fill" : "hand.thumbsup")
-                                    .font(.caption)
+                                Image(
+                                    systemName: message.isHelpful == true ? "hand.thumbsup.fill" : "hand.thumbsup"
+                                )
+                                .font(.caption)
                             }
                             .foregroundStyle(message.isHelpful == true ? .green : .secondary)
-                            
+
                             Button {
                                 onFeedback(false)
                             } label: {
-                                Image(systemName: message.isHelpful == false ? "hand.thumbsdown.fill" : "hand.thumbsdown")
-                                    .font(.caption)
+                                Image(
+                                    systemName: message.isHelpful == false
+                                        ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                                )
+                                .font(.caption)
                             }
                             .foregroundStyle(message.isHelpful == false ? .red : .secondary)
                         }
                     }
                 }
             }
-            
+
             if !message.isUser {
                 Spacer(minLength: 60)
             }
+        }.contextMenu {
+            Button("Save as output", systemImage: "doc.badge.plus") { saveKind = .output }
+            Button("Review as memory", systemImage: "brain") { saveKind = .memory }
+            Button("Create a task", systemImage: "checklist") { saveKind = .task }
         }
+        .sheet(item: $saveKind) { kind in
+            RecordEditorView(
+                kind: kind, title: String(message.content.prefix(60)), content: message.content,
+                references: AssistantStore.references(for: message))
+        }
+
     }
 }
 
 // MARK: - Typing Indicator
 struct TypingIndicator: View {
     @State private var animationOffset: CGFloat = 0
-    
+
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: "brain.head.profile")
@@ -533,7 +581,7 @@ struct TypingIndicator: View {
                 .frame(width: 32, height: 32)
                 .background(.indigo.opacity(0.1))
                 .clipShape(Circle())
-            
+
             HStack(spacing: 4) {
                 ForEach(0..<3, id: \.self) { index in
                     Circle()
@@ -563,14 +611,14 @@ struct TypingIndicator: View {
 struct SuggestedQuestionCard: View {
     let question: SuggestedQuestion
     let action: () -> Void
-    
+
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 8) {
                 Image(systemName: question.icon)
                     .font(.title3)
                     .foregroundStyle(.indigo)
-                
+
                 Text(question.question)
                     .font(.subheadline)
                     .foregroundStyle(.primary)
@@ -591,7 +639,7 @@ struct ConversationListView: View {
     let conversations: [Conversation]
     let onSelect: (Conversation) -> Void
     let onDelete: (Conversation) -> Void
-    
+
     var body: some View {
         NavigationStack {
             List {
@@ -610,7 +658,7 @@ struct ConversationListView: View {
                                 Text(conversation.title)
                                     .font(.headline)
                                     .foregroundStyle(.primary)
-                                
+
                                 Text(conversation.updatedAt, style: .relative)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -643,7 +691,7 @@ struct ConversationListView: View {
 struct ContextView: View {
     @Environment(\.dismiss) private var dismiss
     let contexts: [ChatContext]
-    
+
     var body: some View {
         NavigationStack {
             Group {
@@ -664,7 +712,7 @@ struct ContextView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List {
-                        ForEach(contexts, id: \.documentId) { context in
+                        ForEach(Array(contexts.enumerated()), id: \.offset) { index, context in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
                                     Image(systemName: iconForType(context.documentType))
@@ -673,26 +721,27 @@ struct ContextView: View {
                                         .font(.headline)
                                         .lineLimit(2)
                                     Spacer()
-                                    Text(String(format: "%.0f%%", context.relevanceScore * 100))
+                                    Text("[\(index + 1)]")
                                         .font(.caption)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 4)
                                         .background(Color.indigo.opacity(0.2))
                                         .cornerRadius(8)
                                 }
-                                
+
+                                NavigationLink("Read saved original") { SourceDetailView(reference: context) }
                                 if !context.snippet.isEmpty {
                                     Text(context.snippet)
                                         .font(.body)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(4)
                                 }
-                                
+
                                 HStack {
                                     Label(context.documentType.capitalized, systemImage: "tag")
                                         .font(.caption)
                                         .foregroundStyle(.tertiary)
-                                    
+
                                     if let date = context.date {
                                         Spacer()
                                         Text(date, style: .date)
@@ -717,7 +766,7 @@ struct ContextView: View {
             }
         }
     }
-    
+
     private func iconForType(_ type: String) -> String {
         switch type.lowercased() {
         case "email": return "envelope"

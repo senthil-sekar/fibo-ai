@@ -23,6 +23,9 @@ final class ChatMessage {
     var contextTypes: [String]?  // Types (email, journal, etc.)
     var contextScores: [Float]?  // Relevance scores
     
+    var contextDates: [Date?]?
+    var contextData: Data?
+
     // Feedback
     var isHelpful: Bool?
     var feedback: String?
@@ -156,4 +159,6 @@ struct ChatContext: Codable {
     let snippet: String
     let relevanceScore: Float
     let date: Date?
+    var sourceVersion: String? = nil
+    var chunkID: String? = nil
 }

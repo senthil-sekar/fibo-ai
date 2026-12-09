@@ -3,13 +3,13 @@
 //  Fibo
 //
 
-import SwiftUI
 import SwiftData
+import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.modelContext) private var modelContext
-    
+
     var body: some View {
         Group {
             if appState.isOnboarded {
@@ -27,33 +27,27 @@ struct ContentView: View {
 // MARK: - Main Tab View
 struct MainTabView: View {
     @EnvironmentObject var appState: AppState
-    
+
     var body: some View {
         TabView(selection: $appState.selectedTab) {
+            TodayView()
+                .tabItem { Label(AppState.Tab.today.rawValue, systemImage: AppState.Tab.today.icon) }
+                .tag(AppState.Tab.today)
+            AssistantLibraryView()
+                .tabItem { Label(AppState.Tab.library.rawValue, systemImage: AppState.Tab.library.icon) }
+                .tag(AppState.Tab.library)
             JournalView()
                 .tabItem {
                     Label(AppState.Tab.journal.rawValue, systemImage: AppState.Tab.journal.icon)
                 }
                 .tag(AppState.Tab.journal)
-            
+
             ChatView()
                 .tabItem {
                     Label(AppState.Tab.chat.rawValue, systemImage: AppState.Tab.chat.icon)
                 }
                 .tag(AppState.Tab.chat)
-            
-            EmailListView()
-                .tabItem {
-                    Label(AppState.Tab.email.rawValue, systemImage: AppState.Tab.email.icon)
-                }
-                .tag(AppState.Tab.email)
-            
-            DriveView()
-                .tabItem {
-                    Label(AppState.Tab.drive.rawValue, systemImage: AppState.Tab.drive.icon)
-                }
-                .tag(AppState.Tab.drive)
-            
+
             ProfileView()
                 .tabItem {
                     Label(AppState.Tab.profile.rawValue, systemImage: AppState.Tab.profile.icon)
@@ -68,29 +62,40 @@ struct MainTabView: View {
 struct OnboardingView: View {
     @EnvironmentObject var appState: AppState
     @State private var currentPage = 0
-    
+
     let pages: [(title: String, description: String, icon: String)] = [
-        ("Welcome to Fibo", "Your 100% private, local AI journal assistant — running entirely on your phone with zero server calls or cloud storage.", "brain.head.profile"),
-        ("Capture Your Life", "Write about your experiences, skills, education, and personal growth.", "pencil.and.outline"),
-        ("Ask Anything", "Your AI assistant knows your entire history and can answer any question about you.", "sparkles")
+        (
+            "Welcome to Fibo",
+            "Your personal memory and AI run on this device. Strict Local mode blocks cloud AI and connected services. Download a model once to use AI offline.",
+            "brain.head.profile"
+        ),
+        (
+            "Capture Your Life", "Write about your experiences, skills, education, and personal growth.",
+            "pencil.and.outline"
+        ),
+        (
+            "Ask Anything",
+            "Ask about saved information, inspect its sources, and correct what Fibo remembers. Set up a model from Today when you are ready.",
+            "sparkles"
+        ),
     ]
-    
+
     var body: some View {
         VStack(spacing: 30) {
             Spacer()
-            
+
             TabView(selection: $currentPage) {
                 ForEach(0..<pages.count, id: \.self) { index in
                     VStack(spacing: 20) {
                         Image(systemName: pages[index].icon)
                             .font(.system(size: 80))
                             .foregroundStyle(.indigo.gradient)
-                        
+
                         Text(pages[index].title)
                             .font(.title)
                             .fontWeight(.bold)
                             .multilineTextAlignment(.center)
-                        
+
                         Text(pages[index].description)
                             .font(.body)
                             .foregroundStyle(.secondary)
@@ -102,9 +107,9 @@ struct OnboardingView: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .always))
             .frame(height: 350)
-            
+
             Spacer()
-            
+
             Button {
                 if currentPage < pages.count - 1 {
                     withAnimation {

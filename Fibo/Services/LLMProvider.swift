@@ -12,33 +12,37 @@ import Foundation
 // MARK: - Provider Mode
 
 enum LLMProviderMode: String, CaseIterable {
-    case openAI   = "openai"
+    case openAI = "openai"
     case localLLM = "local"
 
     var displayName: String {
         switch self {
-        case .openAI:   return "OpenAI (BYOK)"
+        case .openAI: return "OpenAI (BYOK)"
         case .localLLM: return "On-Device Model"
         }
     }
 
     var description: String {
         switch self {
-        case .openAI:   return "Your own OpenAI API key — faster and more capable, at the cost of sending your questions to OpenAI"
-        case .localLLM: return "100% on-device — nothing ever leaves your phone, works offline"
+        case .openAI:
+            return
+                "Sends your question, retrieved personal context, and recent chat history directly to OpenAI with your key. Requires connected services."
+        case .localLLM:
+            return
+                "AI runs on this device. Strict Local blocks connectors and cloud AI; model downloads and chosen export destinations are separate."
         }
     }
 
     var privacyLabel: String {
         switch self {
-        case .openAI:   return "Cloud (OpenAI)"
+        case .openAI: return "Cloud (OpenAI)"
         case .localLLM: return "On-Device"
         }
     }
 
     var privacyIcon: String {
         switch self {
-        case .openAI:   return "cloud"
+        case .openAI: return "cloud"
         case .localLLM: return "iphone.and.arrow.forward"
         }
     }
@@ -70,7 +74,10 @@ struct OpenAIDirectProvider: LLMProvider {
 
     // Minimal Codable types — no SDK needed
     private struct RequestBody: Encodable {
-        struct Message: Encodable { let role: String; let content: String }
+        struct Message: Encodable {
+            let role: String
+            let content: String
+        }
         let model: String
         let messages: [Message]
         let max_tokens: Int
@@ -86,6 +93,7 @@ struct OpenAIDirectProvider: LLMProvider {
     }
 
     func complete(systemPrompt: String, userMessage: String, history: [[String: String]]) async throws -> String {
+        try PrivacyPolicy.requireConnection()
         guard !apiKey.isEmpty else { throw LLMError.missingAPIKey }
 
         var messages: [RequestBody.Message] = [.init(role: "system", content: systemPrompt)]
@@ -110,7 +118,7 @@ struct OpenAIDirectProvider: LLMProvider {
         req.httpBody = try JSONEncoder().encode(body)
         req.timeoutInterval = 60
 
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await NetworkAccess.shared.data(for: req)
         guard let http = response as? HTTPURLResponse else { throw LLMError.networkError }
 
         switch http.statusCode {
@@ -133,7 +141,7 @@ struct OpenAIDirectProvider: LLMProvider {
         systemPrompt: String, userMessage: String, history: [[String: String]]
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
-            Task {
+            let task = Task {
                 do {
                     let text = try await complete(
                         systemPrompt: systemPrompt, userMessage: userMessage, history: history)
@@ -143,6 +151,7 @@ struct OpenAIDirectProvider: LLMProvider {
                     continuation.finish(throwing: error)
                 }
             }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 }
@@ -184,46 +193,56 @@ struct OpenAIDirectProvider: LLMProvider {
 // Models are downloaded in-app via Settings → AI Mode → Browse Models.
 
 #if canImport(MLXLMCommon)
-import MLXLLM
-import MLXLMCommon
-import MLXHuggingFace
-import Tokenizers
+    import MLXLLM
+    import MLXLMCommon
+    import MLXHuggingFace
+    import Tokenizers
 
-/// Keeps one model resident between messages — weights are multi-gigabyte,
-/// so reloading per request would make chat unusable.
-actor MLXModelCache {
-    static let shared = MLXModelCache()
+    /// Keeps one model resident between messages — weights are multi-gigabyte,
+    /// so reloading per request would make chat unusable.
+    actor MLXModelCache {
+        static let shared = MLXModelCache()
 
-    private var loadedPath: String?
-    private var loaded: ModelContainer?
+        private var loadedPath: String?
+        private var loaded: ModelContainer?
 
-    func container(forModelAt path: String) async throws -> ModelContainer {
-        if let loaded, loadedPath == path { return loaded }
-        let fresh = try await loadModelContainer(
-            from: URL(fileURLWithPath: path),
-            using: #huggingFaceTokenizerLoader()
-        )
-        loaded = fresh
-        loadedPath = path
-        return fresh
+        func container(forModelAt path: String) async throws -> ModelContainer {
+            if let loaded, loadedPath == path { return loaded }
+            let fresh = try await loadModelContainer(
+                from: URL(fileURLWithPath: path),
+                using: #huggingFaceTokenizerLoader()
+            )
+            loaded = fresh
+            loadedPath = path
+            return fresh
+        }
+
+        /// Free the weights, e.g. when the user switches or deletes a model.
+        func evict() {
+            loaded = nil
+            loadedPath = nil
+        }
     }
-
-    /// Free the weights, e.g. when the user switches or deletes a model.
-    func evict() {
-        loaded = nil
-        loadedPath = nil
-    }
-}
 #endif
 
 /// Always-available entry point for controlling on-device model residency,
 /// so callers don't need their own `#if canImport` guards.
+actor LocalGenerationGate {
+    static let shared = LocalGenerationGate()
+    private var busy = false
+    func begin() throws {
+        guard !busy else { throw LLMError.generationBusy }
+        busy = true
+    }
+    func end() { busy = false }
+}
+
 enum LocalModelRuntime {
     /// Releases resident model weights (gigabytes of RAM). Call when the user
     /// switches to a different model or deletes the loaded one.
     static func unloadModel() async {
         #if canImport(MLXLMCommon)
-        await MLXModelCache.shared.evict()
+            await MLXModelCache.shared.evict()
         #endif
     }
 }
@@ -247,43 +266,52 @@ struct LocalLLMProvider: LLMProvider {
         systemPrompt: String, userMessage: String, history: [[String: String]]
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
-            Task {
+            let task = Task {
                 guard !modelPath.isEmpty else {
                     continuation.finish(throwing: LLMError.noModelSelected)
                     return
                 }
                 let dir = URL(fileURLWithPath: modelPath)
-                guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("config.json").path) else {
+                guard ModelFiles.validate(at: dir) else {
                     continuation.finish(throwing: LLMError.modelFilesMissing)
                     return
                 }
 
                 #if canImport(MLXLMCommon)
-                do {
-                    let container = try await MLXModelCache.shared.container(forModelAt: modelPath)
+                    do {
+                        try await LocalGenerationGate.shared.begin()
+                        defer { Task { await LocalGenerationGate.shared.end() } }
+                        try Task.checkCancellation()
+                        let container = try await MLXModelCache.shared.container(forModelAt: modelPath)
 
-                    let prior: [Chat.Message] = history.compactMap { entry in
-                        guard let role = entry["role"],
-                              let content = entry["content"], !content.isEmpty else { return nil }
-                        switch role {
-                        case "assistant": return .assistant(content)
-                        case "system":    return .system(content)
-                        default:          return .user(content)
+                        let prior: [Chat.Message] = history.compactMap { entry in
+                            guard let role = entry["role"],
+                                let content = entry["content"], !content.isEmpty
+                            else { return nil }
+                            switch role {
+                            case "assistant": return .assistant(content)
+                            case "system": return .system(content)
+                            default: return .user(content)
+                            }
                         }
-                    }
 
-                    let session = ChatSession(container, instructions: systemPrompt, history: prior)
-                    for try await chunk in session.streamResponse(to: userMessage) {
-                        continuation.yield(chunk)
+                        let session = ChatSession(
+                            container, instructions: systemPrompt, history: prior,
+                            generateParameters: GenerateParameters(
+                                maxTokens: Configuration.LLM.maxTokens, maxKVSize: 4096,
+                                temperature: Float(Configuration.LLM.temperature)))
+                        for try await chunk in session.streamResponse(to: userMessage) {
+                            continuation.yield(chunk)
+                        }
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: error)
                     }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
                 #else
-                continuation.finish(throwing: LLMError.mlxPackageNotInstalled)
+                    continuation.finish(throwing: LLMError.mlxPackageNotInstalled)
                 #endif
             }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 }
@@ -291,6 +319,7 @@ struct LocalLLMProvider: LLMProvider {
 // MARK: - LLM Errors
 
 enum LLMError: LocalizedError {
+    case generationBusy
     case missingAPIKey
     case invalidAPIKey
     case rateLimited
@@ -303,6 +332,8 @@ enum LLMError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .generationBusy:
+            return "Another on-device response is running. Wait for it to finish before starting a new one."
         case .missingAPIKey:
             return "No API key configured. Add your OpenAI key in Settings → AI Mode."
         case .invalidAPIKey:
@@ -318,9 +349,11 @@ enum LLMError: LocalizedError {
         case .noModelSelected:
             return "No local model selected. Choose a model in Settings → AI Mode."
         case .modelFilesMissing:
-            return "The selected model's files are missing or incomplete. Re-download it in Settings → AI Mode → Browse Models."
+            return
+                "The selected model's files are missing or incomplete. Re-download it in Settings → AI Mode → Browse Models."
         case .mlxPackageNotInstalled:
-            return "On-device inference isn't linked yet. In Xcode → Add Package Dependencies, add mlx-swift-lm (MLXLLM, MLXLMCommon, MLXHuggingFace) and swift-transformers (Tokenizers)."
+            return
+                "On-device inference isn't linked yet. In Xcode → Add Package Dependencies, add mlx-swift-lm (MLXLLM, MLXLMCommon, MLXHuggingFace) and swift-transformers (Tokenizers)."
         }
     }
 }

@@ -253,6 +253,7 @@ struct EmailListView: View {
     
     private var messagesList: some View {
         List {
+            syncStatusRow
             ForEach(messages) { message in
                 EmailMessageRow(message: message)
                     .contentShape(Rectangle())
@@ -272,6 +273,29 @@ struct EmailListView: View {
         }
     }
     
+    /// What the last sync did, and how many saved emails aren't searchable yet.
+    @ViewBuilder
+    private var syncStatusRow: some View {
+        let unindexed = messages.filter { !$0.isProcessedForAI }.count
+        if emailService.lastSyncSummary != nil || unindexed > 0 {
+            VStack(alignment: .leading, spacing: 4) {
+                if let summary = emailService.lastSyncSummary {
+                    Label(summary, systemImage: emailService.lastError == nil
+                          ? "checkmark.circle" : "exclamationmark.triangle")
+                        .foregroundStyle(emailService.lastError == nil ? Color.secondary : Color.orange)
+                }
+                if unindexed > 0 {
+                    Label("\(messages.count) saved · \(unindexed) not yet searchable "
+                          + "(Settings → AI Index → Index new items)",
+                          systemImage: "clock")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.caption)
+            .listRowSeparator(.hidden)
+        }
+    }
+
     private var syncProgressView: some View {
         ZStack {
             Color.black.opacity(0.3)

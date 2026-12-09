@@ -11,20 +11,33 @@ struct ModelBrowserView: View {
     @AppStorage("localModelPath") private var localModelPath = ""
     @ObservedObject private var downloadManager = ModelDownloadManager.shared
 
+    @ObservedObject private var readiness = ModelReadiness.shared
+    @State private var showAdvanced = false
     @State private var tierFilter: CatalogModel.Tier? = nil
     @State private var modelToDelete: CatalogModel? = nil
-    @State private var refreshToken = UUID()   // forces isInstalled re-evaluation
+    @State private var refreshToken = UUID()  // forces isInstalled re-evaluation
 
     private var visibleModels: [CatalogModel] {
-        guard let filter = tierFilter else { return ModelCatalog.models }
-        return ModelCatalog.models.filter { $0.tier == filter }
+        let models = ModelCatalog.models.filter { showAdvanced || $0.tier == .fast || $0.isRecommended }
+        guard let filter = tierFilter else { return models }
+        return models.filter { $0.tier == filter }
     }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
                 deviceNote
+                Toggle("Show advanced models", isOn: $showAdvanced).padding(.horizontal)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(readiness.status).font(.caption).foregroundStyle(.secondary)
+                    Button("Run generation readiness check") {
+                        Task { await readiness.check(path: localModelPath) }
+                    }
+                    .disabled(localModelPath.isEmpty || readiness.checking)
+                    if readiness.checking { ProgressView("Testing generation…") }
+                }.padding()
                 tierPicker
+
                     .padding(.bottom, 8)
 
                 LazyVStack(spacing: 12) {
@@ -34,8 +47,8 @@ struct ModelBrowserView: View {
                             isActive: localModelPath == model.localDirectory.path,
                             downloadProgress: downloadManager.activeDownloads[model.id],
                             downloadError: downloadManager.downloadErrors[model.id],
-                            onDownload:  { downloadManager.startDownload(for: model) },
-                            onCancel:    { downloadManager.cancelDownload(for: model) },
+                            onDownload: { downloadManager.startDownload(for: model) },
+                            onCancel: { downloadManager.cancelDownload(for: model) },
                             onSelect: {
                                 // Unload the previous model *before* switching, so an
                                 // in-flight request can't load the new one and have it
@@ -43,9 +56,10 @@ struct ModelBrowserView: View {
                                 Task {
                                     await LocalModelRuntime.unloadModel()
                                     localModelPath = model.localDirectory.path
+                                    await readiness.check(path: localModelPath)
                                 }
                             },
-                            onDelete:    { modelToDelete = model }
+                            onDelete: { modelToDelete = model }
                         )
                         .id(refreshToken)
                     }
@@ -90,9 +104,11 @@ struct ModelBrowserView: View {
         HStack(spacing: 8) {
             Image(systemName: "iphone.gen3")
                 .foregroundStyle(.secondary)
-            Text("All models run on-device via MLX · iPhone 15 Pro or newer required")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text(
+                "Model downloads need internet. Start with a small model; larger models require more memory. Verify generation on your physical device."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
@@ -102,7 +118,7 @@ struct ModelBrowserView: View {
     private var tierPicker: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                TierChip(label: "All", tint: .primary, isSelected: tierFilter == nil) {
+                TierChip(label: "All", tint: .indigo, isSelected: tierFilter == nil) {
                     tierFilter = nil
                 }
                 ForEach(CatalogModel.Tier.allCases, id: \.self) { tier in
@@ -123,10 +139,10 @@ private struct ModelCard: View {
     let isActive: Bool
     let downloadProgress: ModelDownloadManager.DownloadProgress?
     let downloadError: String?
-    let onDownload:  () -> Void
-    let onCancel:    () -> Void
-    let onSelect:    () -> Void
-    let onDelete:    () -> Void
+    let onDownload: () -> Void
+    let onCancel: () -> Void
+    let onSelect: () -> Void
+    let onDelete: () -> Void
 
     private var isDownloading: Bool { downloadProgress != nil }
     private var isInstalled: Bool { model.isInstalled }
@@ -261,7 +277,7 @@ private struct TierChip: View {
         Button(action: action) {
             Text(label)
                 .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? .white : tint)
+                .foregroundStyle(isSelected ? Color.white : tint)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
                 .background(

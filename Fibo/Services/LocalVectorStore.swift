@@ -6,8 +6,8 @@
 //  Used when llmMode == .localLLM to avoid any backend calls.
 //
 
-import Foundation
 import Accelerate
+import Foundation
 
 @MainActor
 final class LocalVectorStore: ObservableObject {
@@ -17,7 +17,7 @@ final class LocalVectorStore: ObservableObject {
         let id: String
         let type: String
         let title: String
-        let content: String      // full text for context snippets
+        let content: String  // full text for context snippets
         let vector: [Float]
         let indexedAt: Date
         /// Source-specific fields (thread_id, file_id, chunk, from, date…).
@@ -25,8 +25,10 @@ final class LocalVectorStore: ObservableObject {
         var metadata: [String: String] = [:]
 
         // Explicit decoder so stores written before `metadata` existed still load.
-        init(id: String, type: String, title: String, content: String,
-             vector: [Float], indexedAt: Date, metadata: [String: String] = [:]) {
+        init(
+            id: String, type: String, title: String, content: String,
+            vector: [Float], indexedAt: Date, metadata: [String: String] = [:]
+        ) {
             self.id = id
             self.type = type
             self.title = title
@@ -49,6 +51,8 @@ final class LocalVectorStore: ObservableObject {
     }
 
     @Published private(set) var documentCount: Int = 0
+    /// Set when the last write to disk failed; cleared by the next successful write.
+    @Published private(set) var lastPersistError: String?
 
     private var documents: [String: VectorDocument] = [:]
     private let storageURL: URL
@@ -91,6 +95,29 @@ final class LocalVectorStore: ObservableObject {
         persistAsync()
     }
 
+    /// Atomically swap every chunk under `prefix` for `newDocs`. Callers embed
+    /// the new chunks first, so a failed re-index never leaves a source
+    /// missing or half-indexed.
+    func replace(prefix: String, with newDocs: [VectorDocument]) {
+        for key in documents.keys where key.hasPrefix(prefix) {
+            documents.removeValue(forKey: key)
+        }
+        for doc in newDocs { documents[doc.id] = doc }
+        documentCount = documents.count
+        persistAsync()
+    }
+
+    /// Swap the whole index in one step (used by a full rebuild, which builds
+    /// its replacement off to the side so the old index stays usable until then).
+    func replaceAll(with newDocs: [VectorDocument]) {
+        documents = Dictionary(newDocs.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        documentCount = documents.count
+        persistAsync()
+    }
+
+    /// Snapshot of every stored chunk.
+    var allDocuments: [VectorDocument] { Array(documents.values) }
+
     // MARK: - Search
 
     struct SearchMatch {
@@ -103,10 +130,12 @@ final class LocalVectorStore: ObservableObject {
     }
 
     func search(queryVector: [Float], topK: Int, typeFilter: String? = nil) -> [SearchMatch] {
-        let candidates = typeFilter.map { t in documents.values.filter { $0.type == t } }
+        let candidates =
+            typeFilter.map { t in documents.values.filter { $0.type == t } }
             ?? Array(documents.values)
 
-        return candidates
+        return
+            candidates
             .map { doc in
                 SearchMatch(
                     id: doc.id,
@@ -126,10 +155,20 @@ final class LocalVectorStore: ObservableObject {
     // MARK: - Persistence
 
     private func loadFromDisk() {
-        guard let data = try? Data(contentsOf: storageURL),
-              let docs = try? JSONDecoder().decode([VectorDocument].self, from: data) else { return }
-        documents = Dictionary(uniqueKeysWithValues: docs.map { ($0.id, $0) })
-        documentCount = documents.count
+        guard FileManager.default.fileExists(atPath: storageURL.path) else { return }
+        do {
+            let bytes = try Data(contentsOf: storageURL)
+            let legacy = bytes.first == UInt8(ascii: "[")
+            let data = try legacy ? bytes : DataProtection.open(bytes)
+            let docs = try JSONDecoder().decode([VectorDocument].self, from: data)
+            documents = Dictionary(docs.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            documentCount = documents.count
+            if legacy { lastPersistError = Self.write(docs, to: storageURL) }
+        } catch {
+            lastPersistError =
+                "The search index could not be opened. Unlock your device or rebuild it from saved sources."
+        }
+
     }
 
     /// Coalesces bursts of upserts into a single write.
@@ -146,7 +185,8 @@ final class LocalVectorStore: ObservableObject {
         pendingSave = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 500_000_000)
             guard !Task.isCancelled else { return }
-            await Self.write(docs, to: url)
+            let error = Self.write(docs, to: url)
+            self?.lastPersistError = error
             self?.pendingSave = nil
         }
     }
@@ -156,12 +196,19 @@ final class LocalVectorStore: ObservableObject {
     func flush() async {
         pendingSave?.cancel()
         pendingSave = nil
-        await Self.write(Array(documents.values), to: storageURL)
+        lastPersistError = Self.write(Array(documents.values), to: storageURL)
     }
 
-    private nonisolated static func write(_ docs: [VectorDocument], to url: URL) async {
-        if let data = try? JSONEncoder().encode(docs) {
-            try? data.write(to: url, options: .atomic)
+    /// Returns a user-readable error instead of silently dropping it, so the
+    /// UI can say the index wasn't saved. The write is atomic: a failure
+    /// leaves the previous file intact.
+    private static func write(_ docs: [VectorDocument], to url: URL) -> String? {
+        do {
+            let data = try JSONEncoder().encode(docs)
+            try DataProtection.write(DataProtection.seal(data), to: url)
+            return nil
+        } catch {
+            return "The search index couldn't be saved: \(error.localizedDescription)"
         }
     }
 

@@ -83,3 +83,17 @@ final class EmailMessage {
         self.isProcessedForAI = isProcessedForAI
     }
 }
+
+extension EmailMessage {
+    /// The text embedded for search. Built from the stored message, so it can
+    /// be re-indexed offline.
+    var indexText: String {
+        """
+        From: \(from)
+        Subject: \(subject)
+        Date: \(date.formatted())
+
+        \(body)
+        """
+    }
+}

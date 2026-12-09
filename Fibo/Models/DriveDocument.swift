@@ -24,6 +24,11 @@ final class DriveDocument {
     var processedAt: Date?
     var chunksCount: Int
     var lastError: String?
+    /// Text extracted on-device at import. Kept so the search index can be
+    /// rebuilt offline without downloading the file again.
+    var extractedText: String?
+    var origin: String?
+    var localOriginalName: String?
     
     // Parent folder info
     var parentFolderId: String?
@@ -111,14 +116,50 @@ final class DriveDocument {
     }
     
     var isSupported: Bool {
-        let supportedTypes = [
-            "application/pdf",
-            "application/vnd.google-apps.document",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "text/plain",
-            "text/markdown"
-        ]
-        return supportedTypes.contains(mimeType)
+        DriveFormats.isSupported(mimeType)
+    }
+
+    // MARK: - Import status
+
+    enum ImportStatus: Equatable {
+        case pending
+        case indexed(chunks: Int)
+        case noText
+        case failed(String)
+    }
+
+    var importStatus: ImportStatus {
+        if let lastError { return .failed(lastError) }
+        if isProcessedForAI { return .indexed(chunks: chunksCount) }
+        if processedAt != nil && extractedText == nil { return .noText }
+        return .pending
+    }
+
+    func markIndexed() {
+        isProcessedForAI = true
+        processedAt = Date()
+        lastError = nil
+    }
+}
+
+// MARK: - Supported formats
+
+/// The formats Fibo can actually extract text from on-device. DOCX is not
+/// listed: there is no DOCX extractor yet, so offering it would only produce
+/// files that silently import nothing.
+enum DriveFormats {
+    static let supportedMimeTypes: Set<String> = [
+        "application/pdf",
+        "application/vnd.google-apps.document",      // exported as PDF
+        "application/vnd.google-apps.presentation",  // exported as PDF
+        "application/vnd.google-apps.spreadsheet",   // exported as CSV
+        "text/plain",
+        "text/markdown",
+        "text/csv",
+    ]
+
+    static func isSupported(_ mimeType: String) -> Bool {
+        supportedMimeTypes.contains(mimeType)
     }
 }
 

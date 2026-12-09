@@ -6,9 +6,11 @@
 //
 
 import Foundation
+import SwiftData
 import AuthenticationServices
 import CommonCrypto
 import PDFKit
+import CryptoKit
 
 @MainActor
 class DriveService: NSObject, ObservableObject {
@@ -19,6 +21,11 @@ class DriveService: NSObject, ObservableObject {
     @Published var isLoading = false
     @Published var lastError: String?
     @Published var syncStatus: String = ""
+    /// True while an import batch runs; a second batch is refused rather than
+    /// racing the first and double-indexing files.
+    @Published private(set) var isImporting = false
+    @Published private(set) var importProgress: (current: Int, total: Int) = (0, 0)
+    @Published private(set) var lastImportHadFailures = false
     @Published var currentFolder: DriveFolder = .root
     @Published var files: [DriveFileItem] = []
     
@@ -69,6 +76,7 @@ class DriveService: NSObject, ObservableObject {
     // MARK: - Authentication
     
     func authenticate() async throws {
+        try PrivacyPolicy.requireConnection()
         guard !clientId.isEmpty else {
             throw DriveError.configurationMissing("Google OAuth Client ID not configured")
         }
@@ -96,7 +104,7 @@ class DriveService: NSObject, ObservableObject {
         
         // Present authentication session
         // The callback URL scheme should be the reversed client ID
-        let callbackURLScheme = "com.googleusercontent.apps.139218014357-3viojsk9bvbrqo96lbesscifdjitdlf"
+        let callbackURLScheme = Configuration.GoogleOAuth.reversedClientID
         
         let code = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
             let session = ASWebAuthenticationSession(
@@ -153,12 +161,8 @@ class DriveService: NSObject, ObservableObject {
             .joined(separator: "&")
             .data(using: .utf8)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkAccess.shared.data(for: request)
         
-        // Debug response
-        if let jsonString = String(data: data, encoding: .utf8) {
-            print("🔐 Token response: \(jsonString)")
-        }
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw DriveError.authenticationFailed("Invalid response")
@@ -228,7 +232,7 @@ class DriveService: NSObject, ObservableObject {
             .joined(separator: "&")
             .data(using: .utf8)
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkAccess.shared.data(for: request)
         
         guard let httpResponse = response as? HTTPURLResponse,
               httpResponse.statusCode == 200 else {
@@ -266,15 +270,11 @@ class DriveService: NSObject, ObservableObject {
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await NetworkAccess.shared.data(for: request)
             
             // Debug: Print the response
-            if let jsonString = String(data: data, encoding: .utf8) {
-                print("📁 Drive API Response: \(jsonString.prefix(500))")
-            }
             
             if let httpResponse = response as? HTTPURLResponse {
-                print("📁 Drive API Status: \(httpResponse.statusCode)")
                 
                 if httpResponse.statusCode == 401 {
                     // Token expired, try refresh
@@ -311,7 +311,6 @@ class DriveService: NSObject, ObservableObject {
             return items
             
         } catch let decodingError as DecodingError {
-            print("❌ Decoding error: \(decodingError)")
             lastError = "Failed to parse Drive response"
             throw DriveError.processingFailed("JSON decoding failed: \(decodingError.localizedDescription)")
         } catch {
@@ -330,7 +329,7 @@ class DriveService: NSObject, ObservableObject {
         var metadataRequest = URLRequest(url: metadataURL)
         metadataRequest.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         
-        let (metadataData, _) = try await URLSession.shared.data(for: metadataRequest)
+        let (metadataData, _) = try await NetworkAccess.shared.data(for: metadataRequest)
         let metadata = try JSONDecoder().decode(DriveFileMetadata.self, from: metadataData)
         
         // Determine download URL based on file type
@@ -361,55 +360,152 @@ class DriveService: NSObject, ObservableObject {
         var request = URLRequest(url: downloadURL)
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkAccess.shared.data(for: request)
         
         if let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 401 {
             try await refreshAccessToken()
             return try await downloadFile(fileId: fileId)
         }
-        
+
+        // Never treat an error body (e.g. a 403/404 JSON payload) as file contents.
+        if let httpResponse = response as? HTTPURLResponse,
+           !(200...299).contains(httpResponse.statusCode) {
+            throw DriveError.downloadFailed("HTTP \(httpResponse.statusCode)")
+        }
+
         return data
     }
     
-    // MARK: - Process for RAG
-    
-    func processDocumentForRAG(fileId: String, filename: String, mimeType: String) async throws -> Int {
-        syncStatus = "Downloading \(filename)..."
+    // MARK: - Import into the local library
 
-        // Download the file (Google-native types are exported to PDF/CSV in downloadFile).
-        let data = try await downloadFile(fileId: fileId)
+    enum ImportOutcome {
+        case indexed(chunks: Int)
+        case noText
+        case failed(String)
+    }
 
-        syncStatus = "Processing \(filename)..."
+    struct ImportSummary {
+        var indexed = 0
+        var noText = 0
+        var failed = 0
 
-        // Map Google-native mime types to the exported format we requested.
-        let effectiveMimeType: String
-        if mimeType.starts(with: "application/vnd.google-apps.document")
-            || mimeType.starts(with: "application/vnd.google-apps.presentation") {
-            effectiveMimeType = "application/pdf"
-        } else if mimeType.starts(with: "application/vnd.google-apps.spreadsheet") {
-            effectiveMimeType = "text/csv"
+        var text: String {
+            var parts = ["Indexed \(indexed)"]
+            if noText > 0 { parts.append("\(noText) with no readable text") }
+            if failed > 0 { parts.append("\(failed) failed") }
+            return parts.joined(separator: " · ")
+        }
+    }
+
+    /// Import several files one after another, with progress and a summary.
+    /// Returns `nil` (and does nothing) if an import is already running.
+    @discardableResult
+    func importDocuments(_ files: [DriveFileItem], into context: ModelContext) async -> ImportSummary? {
+        guard !isImporting else { return nil }
+        isImporting = true
+        defer { isImporting = false }
+
+        let candidates = files.filter { !$0.isFolder && $0.isSupported }
+        importProgress = (0, candidates.count)
+        var summary = ImportSummary()
+        for file in candidates {
+            switch await importDocument(file, into: context) {
+            case .indexed: summary.indexed += 1
+            case .noText: summary.noText += 1
+            case .failed: summary.failed += 1
+            }
+            importProgress.current += 1
+        }
+        lastImportHadFailures = summary.failed > 0
+        syncStatus = summary.text
+        return summary
+    }
+
+    /// Download one file, extract its text on-device, index it, and keep a
+    /// durable local record. Re-importing a file updates its existing record
+    /// (keyed by Drive file ID) instead of creating a duplicate, and its search
+    /// chunks are replaced, not appended.
+    func importDocument(_ file: DriveFileItem, into context: ModelContext) async -> ImportOutcome {
+        let record = Self.record(for: file, in: context)
+
+        do {
+            syncStatus = "Downloading \(file.name)…"
+            let data = try await downloadFile(fileId: file.id)
+
+            syncStatus = "Reading \(file.name)…"
+            let text = try await DocumentCapture.extract(data: data, mimeType: Self.exportedMimeType(for: file.mimeType))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            record.processedAt = Date()
+            guard !text.isEmpty else {
+                // A new empty scan must not destroy a previously searchable local copy.
+                record.lastError = "No readable text in this version; previous local text and index were kept."
+                try context.save()
+                syncStatus = record.lastError ?? "No readable text"
+                return .noText
+            }
+
+            let originalName = "drive-" + SHA256.hash(data: Data(file.id.utf8) + data).map { String(format: "%02x", $0) }.joined()
+            try FileManager.default.createDirectory(at: DataProtection.sourceDirectory, withIntermediateDirectories: true)
+            try DataProtection.write(data, to: DataProtection.sourceDirectory.appendingPathComponent(originalName))
+            let oldOriginal = record.localOriginalName
+            record.localOriginalName = originalName
+            record.origin = "Google Drive"
+            // Save the text first: if indexing fails, it can be retried offline.
+
+            record.extractedText = text
+            record.isProcessedForAI = false
+            try context.save()
+            if let oldOriginal, oldOriginal != originalName {
+                try? FileManager.default.removeItem(at: DataProtection.sourceDirectory.appendingPathComponent(oldOriginal))
+            }
+
+            syncStatus = "Indexing \(file.name)…"
+            guard let source = IndexSource(document: record) else { return .noText }
+            record.chunksCount = try await RAGService.shared.index(source)
+            record.markIndexed()
+            try? context.save()
+            syncStatus = "Indexed \(file.name)"
+            return .indexed(chunks: record.chunksCount)
+        } catch {
+            // Any chunks from an earlier successful import stay searchable.
+            record.lastError = error.localizedDescription
+            try? context.save()
+            syncStatus = "Couldn't import \(file.name): \(error.localizedDescription)"
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    /// The existing record for a Drive file, refreshed from its metadata, or a new one.
+    private static func record(for file: DriveFileItem, in context: ModelContext) -> DriveDocument {
+        let fileId = file.id
+        let descriptor = FetchDescriptor<DriveDocument>(predicate: #Predicate { $0.fileId == fileId })
+        let record: DriveDocument
+        if let existing = try? context.fetch(descriptor).first {
+            record = existing
         } else {
-            effectiveMimeType = mimeType
+            record = DriveDocument(fileId: file.id, name: file.name, mimeType: file.mimeType)
+            context.insert(record)
         }
+        record.name = file.name
+        record.mimeType = file.mimeType
+        record.size = file.size
+        record.modifiedTime = file.modifiedTime
+        record.webViewLink = file.webViewLink
+        return record
+    }
 
-        // Extract plain text on-device, then embed + store locally.
-        let text = Self.extractText(from: data, mimeType: effectiveMimeType)
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            syncStatus = "Skipped \(filename) (no extractable text)"
-            return 0
+    /// Google-native files are exported (see `downloadFile`); map them to the
+    /// format we actually receive.
+    private static func exportedMimeType(for mimeType: String) -> String {
+        switch mimeType {
+        case "application/vnd.google-apps.document", "application/vnd.google-apps.presentation":
+            return "application/pdf"
+        case "application/vnd.google-apps.spreadsheet":
+            return "text/csv"
+        default:
+            return mimeType
         }
-
-        let chunks = try await RAGService.shared.index(
-            sourceId: fileId,
-            type: "document",
-            title: filename,
-            fullText: text,
-            subtitle: "Google Drive",
-            sourceDate: nil
-        )
-
-        syncStatus = "Indexed \(filename) (\(chunks) chunks)"
-        return chunks
     }
 
     /// Extract plain text from a downloaded document. PDFs (incl. exported Google
@@ -434,40 +530,6 @@ class DriveService: NSObject, ObservableObject {
         return ""
     }
     
-    func syncFolder(folderId: String, recursive: Bool = false) async throws -> (processed: Int, failed: Int) {
-        isLoading = true
-        defer { isLoading = false }
-        
-        let files = try await listFiles(folderId: folderId)
-        
-        var processed = 0
-        var failed = 0
-        
-        for file in files {
-            if file.isFolder {
-                if recursive {
-                    let (subProcessed, subFailed) = try await syncFolder(folderId: file.id, recursive: true)
-                    processed += subProcessed
-                    failed += subFailed
-                }
-            } else if file.isSupported {
-                do {
-                    _ = try await processDocumentForRAG(
-                        fileId: file.id,
-                        filename: file.name,
-                        mimeType: file.mimeType
-                    )
-                    processed += 1
-                } catch {
-                    print("❌ Failed to process \(file.name): \(error)")
-                    failed += 1
-                }
-            }
-        }
-        
-        syncStatus = "Synced \(processed) documents, \(failed) failed"
-        return (processed, failed)
-    }
 }
 
 // MARK: - ASWebAuthenticationPresentationContextProviding
@@ -533,14 +595,7 @@ struct DriveFileItem: Identifiable {
     }
     
     var isSupported: Bool {
-        let supportedTypes = [
-            "application/pdf",
-            "application/vnd.google-apps.document",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "text/plain",
-            "text/markdown"
-        ]
-        return supportedTypes.contains(mimeType)
+        DriveFormats.isSupported(mimeType)
     }
     
     var iconName: String {

@@ -1,32 +1,42 @@
 # Fibo 🧠
 
-A 100% local, AI-powered iOS journal assistant that remembers everything about you with complete privacy. Write journal entries, record your skills, education, and experiences, and let your AI assistant answer questions about your life — running entirely on-device with zero server calls and zero external storage, ensuring complete privacy for your personal data.
+A local-first iOS personal assistant for journal entries, personal memory, documents, goals, and tasks. AI inference and retrieval can run entirely on your device. Strict Local mode is enabled by default and blocks cloud inference and connected-service requests; model downloads and user-selected export destinations are separate explicit actions.
 
 ## Features
 
+- **Today**: Confirmed deadlines, next steps, goal progress, and a freshness timestamp
+- **Personal memory**: Confirm, edit, and forget source-linked facts and preferences
+- **Library and capture**: Quick text/voice notes, Files import, protected share inbox, PDF/image OCR
+- **Saved outputs and workflows**: Editable summaries, checklists, reply drafts, and reusable source-based prompts
+- **Reviewed actions**: Confirm exact fields and destination before creating a calendar event or reminder
+- **Recovery**: Authenticated encrypted backup/restore with a portable recovery key; credentials are excluded
 - 📝 **Personal Journal**: Write daily entries with categories, tags, and mood tracking
 - 👤 **Profile Builder**: Record your skills, education, work experience, certifications, and more
 - 🤖 **AI Chat**: Ask questions about your life, and get answers based on your journal
 - 🎤 **Voice Support**: Speak your thoughts and have AI responses read aloud — dictation is always on-device, in both AI modes
 - 📧 **Email Integration**: Connect Gmail, sync messages, and ask the AI about them in Chat (configurable in-app)
 - 🔍 **RAG-Powered**: Retrieval-Augmented Generation — on-device embedding and vector search surface relevant context before the model answers
-- 🔒 **Privacy by design**: No self-hosted backend, no server Fibo operates. Retrieval always runs on your phone; the only thing that ever leaves it is your question, and only if you choose BYOK
+- 🔒 **Privacy controls**: Strict Local defaults on; optional connected services and cloud AI require explicit choices. Cloud AI sends questions, retrieved text, and recent conversation history. App lock and notification previews protect local access.
 - 📱 **Runs standalone**: No Mac, no Docker, no server — the whole pipeline fits on the iPhone itself
 
 ## Screenshots
 
+Captured from the running app in an isolated iOS Simulator using sample data. AI Chat shows the model-setup state; on-device generation requires a supported physical device. Click a screenshot to view it at full resolution.
+
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/journal.png" width="200"/><br/>Journal</td>
-    <td align="center"><img src="docs/screenshots/ai-chat.png" width="200"/><br/>AI Chat</td>
-    <td align="center"><img src="docs/screenshots/profile.png" width="200"/><br/>Profile</td>
-    <td align="center"><img src="docs/screenshots/drive-connect.jpeg" width="200"/><br/>Google Drive</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/01-today.png"><img src="docs/screenshots/sandbox-2026-12-09/01-today.png" alt="Fibo Today screen" width="160"/></a><br/>Today</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/02-library.png"><img src="docs/screenshots/sandbox-2026-12-09/02-library.png" alt="Fibo Library screen" width="160"/></a><br/>Library</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/03-memory.png"><img src="docs/screenshots/sandbox-2026-12-09/03-memory.png" alt="Fibo Personal memory screen" width="160"/></a><br/>Personal memory</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/04-goal.png"><img src="docs/screenshots/sandbox-2026-12-09/04-goal.png" alt="Fibo Goals and tasks screen" width="160"/></a><br/>Goals and tasks</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/05-saved-output.png"><img src="docs/screenshots/sandbox-2026-12-09/05-saved-output.png" alt="Fibo Saved outputs screen" width="160"/></a><br/>Saved outputs</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/settings.jpeg" width="200"/><br/>Settings — AI Mode</td>
-    <td align="center"><img src="docs/screenshots/model-browser-downloading.jpeg" width="200"/><br/>Browse Models — downloading</td>
-    <td align="center"><img src="docs/screenshots/model-browser-active.png" width="200"/><br/>Browse Models — active</td>
-    <td></td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/06-journal.png"><img src="docs/screenshots/sandbox-2026-12-09/06-journal.png" alt="Fibo Journal screen" width="160"/></a><br/>Journal</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/07-ai-chat.png"><img src="docs/screenshots/sandbox-2026-12-09/07-ai-chat.png" alt="Fibo AI Chat screen" width="160"/></a><br/>AI Chat</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/08-profile.png"><img src="docs/screenshots/sandbox-2026-12-09/08-profile.png" alt="Fibo Profile screen" width="160"/></a><br/>Profile</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/09-settings.png"><img src="docs/screenshots/sandbox-2026-12-09/09-settings.png" alt="Fibo Privacy settings screen" width="160"/></a><br/>Privacy settings</td>
+    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/10-models.png"><img src="docs/screenshots/sandbox-2026-12-09/10-models.png" alt="Fibo On-device models screen" width="160"/></a><br/>On-device models</td>
   </tr>
 </table>
 
@@ -38,12 +48,12 @@ always happens on-device in both modes; only generation differs:
 
 | Mode | Retrieval | Generation | Leaves the device? |
 |---|---|---|---|
-| **On-Device** | `NLEmbedding` + `LocalVectorStore`, on-device | MLX running on the iPhone's GPU | **Never** |
-| **OpenAI (BYOK)** | `NLEmbedding` + `LocalVectorStore`, on-device | OpenAI API, called directly from the phone with your key | Only your question + retrieved context, to OpenAI |
+| **Strict Local (default)** | On-device hybrid keyword/vector search | On-device MLX | No connector/cloud-AI requests; explicit model downloads and chosen exports are separate |
+| **Connected services + On-Device AI** | On-device hybrid search | On-device MLX | Authorized Google source traffic and user-confirmed synced-account actions |
+| **OpenAI (BYOK)** | `NLEmbedding` + `LocalVectorStore`, on-device | OpenAI API, called directly from the phone with your key | Question, retrieved personal text, and recent chat history to OpenAI |
 
 BYOK exists for people who want faster or more capable responses and are comfortable trading
-some privacy for it — that's a choice you make per-query-session, not something the app decides
-for you.
+some privacy for it. Disable Strict Local in Settings and separately select OpenAI mode. The app never silently switches to cloud inference.
 
 ### On-Device mode
 
@@ -55,7 +65,7 @@ Everything runs on the phone:
 - **Dictation** — forced to on-device speech recognition, so audio is never uploaded.
 
 Download models in-app from **Settings → AI Mode → Browse Models**. Curated options,
-all verified to fit an iPhone 16 Plus (A18, 8 GB RAM):
+shown below. Device support and model quality require physical-device verification; start with a small model and run the generation readiness check:
 
 | Model | Size | Tier |
 |---|---|---|
@@ -83,17 +93,16 @@ a package dependency — Xcode won't pull it in for you.
 MLX requires a Metal `MTLGPUFamily` the Simulator doesn't provide; trying anyway fails
 with `failed assertion 'Dispatch Threads with Non-Uniform Threadgroup Size is not
 supported on this device'`. Separately, `NLEmbedding.sentenceEmbedding` — the retrieval
-embedding used in *both* AI modes — reliably returns `nil` in the Simulator even though
-the exact same code works on real hardware; Fibo surfaces this as "On-device
-sentence embedding model is not available on this device." Both are platform
-limitations, not bugs in this code. Options:
+embedding used in *both* AI modes — can return `nil` in the Simulator even though
+the exact same code works on real hardware; Fibo falls back to keyword retrieval when embeddings are unavailable;
+MLX generation still needs supported hardware. Options:
 - Run on a physical iPhone (A17 Pro or newer for good MLX performance; any iOS 17+
   device works for NLEmbedding/BYOK)
 - Add the **"Mac (Designed for iPad)"** destination in Xcode and run there instead —
   Apple Silicon Macs have a full Metal GPU and NLEmbedding works there too
 - Everything that doesn't touch embedding or MLX generation (journal/profile editing,
-  email/Drive account management, BYOK key entry) works fine in the Simulator; anything
-  that indexes or searches content, or generates on-device, needs real hardware
+  email/Drive account management, BYOK key entry, and keyword retrieval) works in the Simulator;
+  verify semantic embeddings and on-device generation on real hardware
 
 **Memory:** iOS kills apps that use too much RAM ([jetsam](https://developer.apple.com/documentation/xcode/identifying-high-memory-use-with-jetsam-event-reports)).
 The larger catalog models (Gemma 3 4B, Mistral 7B) may need the
@@ -153,9 +162,7 @@ graph TB
 ```
 
 There is no backend and no server Fibo hosts for you. Everything under "iOS App" runs
-inside the app process on the phone. The only network calls the app ever makes are: (1) OpenAI's
-API, only in BYOK mode, only with your own key; (2) Hugging Face, only when you tap Download on a
-model in Browse Models; (3) Google OAuth/Gmail/Drive, only if you connect those integrations.
+inside the app process on the phone. Network access is explicit: (1) OpenAI's API requires connected services and BYOK mode, and receives your question, retrieved personal text, and recent chat history; (2) Hugging Face model downloads start only when you tap Download and are also available in Strict Local mode; (3) Google OAuth/Gmail/Drive requires connected services and an account you authorize.
 
 ### RAG Pipeline Flow
 
@@ -260,10 +267,10 @@ Then in Xcode: select a device or simulator, and build & run (⌘R).
 **First launch:** the app defaults to **On-Device** mode. Go to **Profile → Settings → AI Mode
 → Browse Models** to download a model (Llama 3.2 3B is the recommended default) — see
 [On-Device mode](#on-device-mode) above for the one-time Xcode package setup that enables
-generation. Prefer **OpenAI (BYOK)** instead? Switch AI Mode and paste your API key; no
+generation. Prefer **OpenAI (BYOK)** instead? Disable Strict Local, switch AI Mode, and paste your API key; no
 Xcode setup needed for that path.
 
-**Optional — Gmail/Drive integration:**
+**Optional — Gmail/Drive integration:** Enable connected services by disabling Strict Local in Settings, then connect an account. Developer configuration:
 ```bash
 cp Config.local.xcconfig.example Config.local.xcconfig
 # then set GOOGLE_OAUTH_CLIENT_ID_PREFIX — see docs/ENABLING_EMAIL_FEATURES.md
@@ -364,10 +371,19 @@ Add comprehensive profile items:
 ### Running Tests
 
 ```bash
-# iOS: no test target exists yet (Fibo.xcodeproj has a single
-# PBXNativeTarget, the app itself). Verify iOS changes by building and
-# running in Xcode.
+./scripts/test-logic.sh
+xcrun simctl list devices available
+xcodebuild -project Fibo.xcodeproj -scheme Fibo \
+  -destination 'platform=iOS Simulator,id=<simulator-UUID>' test
 ```
+
+The shared scheme includes integration tests and UI scenarios for memory/capture, task persistence across restart, and privacy/backup controls. Integration coverage includes strict-local network rejection, encrypted recovery, idempotent restore, forgetting across old archives, retrieval filters, OCR, capture deduplication, and duplicate-action prevention. Simulator checks do not certify MLX performance, dictation, Face ID, real account access, or thermal behavior.
+
+If `xcode-select` points at CommandLineTools, prefix development commands with `env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
+
+### Share extension setup
+
+The app embeds `FiboShare`. Enable the `group.com.fibo.personalai` App Group for **both** targets in your signing team's capabilities/provisioning profiles. Share a PDF, image, text, or link into the protected inbox, then open **Library → Review shared captures** to import it. Links are saved as text; pages are not fetched. Files are limited to 25 MB; the pending inbox holds at most 20 items / 100 MB. Device-local file protection applies; no network service is used by the extension.
 
 ### Running the MCP Server
 
@@ -386,14 +402,14 @@ npm start        # or: npm run dev  (tsx watch)
 - No self-hosted backend, no server Fibo operates — there's nothing to trust beyond
   the app itself, Apple's frameworks, and whichever cloud API you explicitly opt into
 - API keys are stored securely in iOS Keychain and never logged
-- Email OAuth tokens are hardware-encrypted in Keychain
+- Email OAuth tokens use device-bound, when-unlocked Keychain accessibility
 - Dictation always uses on-device speech recognition, in both AI modes — Fibo refuses
   to fall back to Apple's servers rather than silently uploading audio
 
 What leaves the device depends on the AI mode:
 
-- **On-Device** — nothing. Embedding, search, and generation all run on the phone.
-- **OpenAI (BYOK)** — your question and the retrieved context are sent to OpenAI to generate
+- **Strict Local** — connector and cloud-inference requests are rejected, and synced-account calendar/reminder writes are blocked. Model setup and deliberate export/share destinations are separate. OS backup exclusion is requested but is not an absolute guarantee about every device backup.
+- **OpenAI (BYOK)** — your question, retrieved context, and recent chat history are sent to OpenAI to generate
   each answer. Retrieval itself (embedding, search) still runs on-device — only that one
   generation call leaves the phone, and only because you chose BYOK.
 
@@ -407,25 +423,7 @@ For detailed guides, see the `docs/` folder:
 
 ## Roadmap
 
-### Completed ✅
-- [x] Voice input and output (Speech-to-text & Text-to-speech)
-- [x] Email integration (Gmail OAuth, in-app configuration)
-- [x] Secure credential storage (iOS Keychain)
-- [x] BYOK mode (bring your own OpenAI key)
-- [x] On-device embeddings (`NLEmbedding`)
-- [x] On-device vector store (vDSP cosine similarity)
-- [x] On-device LLM generation (MLX) with in-app model downloads
-- [x] Fully standalone — no backend, no server, no Mac required
-
-### Coming Soon
-- [ ] iCloud sync for journal entries
-- [ ] Apple Watch companion app
-- [ ] Siri integration
-- [ ] Export/import functionality
-- [ ] Multiple AI personas
-- [ ] Advanced analytics and insights
-- [ ] Email auto-summarization
-- [ ] Background email sync
+The current implementation connects Today, Library, memory, capture, saved outputs, planning, approved actions, local privacy controls, and backup/restore. Remaining validation includes physical-device model performance, voice and Face ID behavior, live account actions, share-extension provisioning, and beta feedback.
 
 ## License
 
