@@ -16,6 +16,7 @@ struct ProfileView: View {
     @State private var showingEditor = false
     @State private var selectedItem: ProfileItem?
     @State private var showingSettings = false
+    @State private var deletionError: String?
 
     var filteredItems: [ProfileItem] {
         profileItems.filter { $0.type == selectedType.rawValue }
@@ -53,6 +54,9 @@ struct ProfileView: View {
                 }
             }
             .navigationTitle("Profile")
+            .safeAreaInset(edge: .bottom) {
+                if let deletionError { Text(deletionError).foregroundStyle(.red).padding() }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -201,7 +205,13 @@ struct ProfileView: View {
     }
 
     private func deleteItem(_ item: ProfileItem) {
+        let sourceID = item.id.uuidString
         modelContext.delete(item)
+        do {
+            try modelContext.save()
+            RAGService.shared.removeSource(sourceID)
+            deletionError = nil
+        } catch { deletionError = "Could not delete this profile item. \(error.localizedDescription)" }
     }
 }
 
@@ -589,7 +599,7 @@ struct SettingsView: View {
                 EmailAccountConnectionView(modelContext: modelContext)
             }
             .sheet(isPresented: $showEmailList) {
-                EmailListView()
+                NavigationStack { EmailListView() }
             }
             .alert("Enable connected services?", isPresented: $confirmConnected) {
                 Button("Enable") { strictLocal = false }

@@ -23,7 +23,7 @@ struct EmailListView: View {
     @State private var errorMessage = ""
     
     var body: some View {
-        NavigationStack {
+        Group {
             Group {
                 if accounts.isEmpty {
                     emptyStateView
@@ -496,7 +496,7 @@ struct EmailMessageRow: View {
 
 #Preview {
     let container = try! ModelContainer(for: EmailAccount.self, EmailMessage.self)
-    return EmailListView()
+    return NavigationStack { EmailListView() }
         .modelContainer(container)
 }
 

@@ -254,6 +254,7 @@ struct WorkflowComposerView: View {
     @State private var showSources = false
     @State private var output: AssistantRecord?
     @State private var error: String?
+    private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
     init(workflow: AssistantRecord? = nil) {
         self.workflow = workflow
         _title = State(initialValue: workflow?.title ?? "Journal review")
@@ -292,17 +293,18 @@ struct WorkflowComposerView: View {
                                 title: title, instruction: instruction, references: references, in: context)
                         } catch { self.error = error.localizedDescription }
                     }
-                }.disabled(references.isEmpty || title.isEmpty || service.isRunning)
+                }.disabled(references.isEmpty || trimmedTitle.isEmpty || service.isRunning)
                 if workflow == nil {
                     Button("Save as reusable workflow") {
+                        guard !trimmedTitle.isEmpty else { return }
                         let item = AssistantRecord(
-                            kind: .workflow, title: title, content: instruction, references: references)
+                            kind: .workflow, title: trimmedTitle, content: instruction, references: references)
                         context.insert(item)
                         do {
                             try context.save()
                             dismiss()
                         } catch { self.error = error.localizedDescription }
-                    }.disabled(title.isEmpty || service.isRunning)
+                    }.disabled(trimmedTitle.isEmpty || service.isRunning)
                 }
                 if service.isRunning { ProgressView("Creating draft…") }
                 if let error { Text(error).foregroundStyle(.red) }

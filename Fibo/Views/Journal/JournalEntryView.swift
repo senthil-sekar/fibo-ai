@@ -16,12 +16,14 @@ struct JournalEntryView: View {
     
     @State private var showingEditor = false
     @State private var showingDeleteAlert = false
+    @State private var deletionError: String?
     @StateObject private var ragService = RAGService.shared
     
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    if let deletionError { Text(deletionError).foregroundStyle(.red) }
                     // Header
                     headerSection
                     
@@ -291,10 +293,13 @@ struct JournalEntryView: View {
     }
     
     private func deleteEntry() {
-        // Drop the embedding first, or the assistant keeps citing deleted entries.
-        Task { await RAGService.shared.deleteEntry(entry) }
+        let sourceID = entry.id.uuidString
         modelContext.delete(entry)
-        dismiss()
+        do {
+            try modelContext.save()
+            RAGService.shared.removeSource(sourceID)
+            dismiss()
+        } catch { deletionError = "Could not delete this entry. \(error.localizedDescription)" }
     }
 }
 

@@ -16,7 +16,6 @@ struct DriveView: View {
     @State private var selectedFiles: Set<String> = []
     @State private var showingError = false
     @State private var errorMessage = ""
-    @State private var navigationPath: [DriveFolder] = []
 
     private var isProcessing: Bool { driveService.isImporting }
     private var processingProgress: (current: Int, total: Int) { driveService.importProgress }
@@ -27,7 +26,7 @@ struct DriveView: View {
     }
     
     var body: some View {
-        NavigationStack(path: $navigationPath) {
+        Group {
             Group {
                 if !driveService.isAuthenticated {
                     notConnectedView
@@ -459,6 +458,6 @@ struct DriveSubfolderView: View {
 }
 
 #Preview {
-    DriveView()
+    NavigationStack { DriveView() }
         .modelContainer(for: DriveDocument.self, inMemory: true)
 }

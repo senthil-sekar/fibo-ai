@@ -341,12 +341,20 @@ enum BackupService {
             }
             // Restore must honor forgotten-source exclusions even if the archive contains older answers.
             let excluded = AssistantStore.excludedIDs(in: context)
-            if !excluded.isEmpty {
+            // Pending memories are excluded from recall until confirmed, but they are
+            // still user data. Only explicit forgetting tombstones justify purging
+            // restored memories and derived content.
+            let forgotten = Set(
+                try AssistantStore.records(in: context).filter { $0.kind == "excluded" }.map(\.content))
+            if !forgotten.isEmpty {
                 for m in try context.fetch(FetchDescriptor<ChatMessage>()) {
                     context.delete(m)
                 }
+                for conversation in try context.fetch(FetchDescriptor<Conversation>()) {
+                    context.delete(conversation)
+                }
                 for r in try AssistantStore.records(in: context)
-                where r.kind == "output" || (r.kind == "memory" && excluded.contains(r.sourceID)) {
+                where r.kind == "output" || (r.kind == "memory" && forgotten.contains(r.sourceID)) {
                     context.delete(r)
                 }
             }

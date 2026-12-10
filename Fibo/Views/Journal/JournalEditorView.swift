@@ -30,6 +30,7 @@ struct JournalEditorView: View {
     @State private var audioEngine = AVAudioEngine()
     
     @State private var isSaving = false
+    @State private var saveError: String?
     @StateObject private var ragService = RAGService.shared
     
     var isNewEntry: Bool { entry == nil }
@@ -37,6 +38,9 @@ struct JournalEditorView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let saveError {
+                    Section { Text(saveError).foregroundStyle(.red) }
+                }
                 // Title Section
                 Section {
                     TextField("Entry Title", text: $title)
@@ -262,8 +266,11 @@ struct JournalEditorView: View {
     
     private func saveEntry() {
         isSaving = true
+        saveError = nil
+        let savedEntry: JournalEntry
         
         if let entry = entry {
+            savedEntry = entry
             // Update existing entry
             entry.title = title
             entry.content = content
@@ -286,15 +293,23 @@ struct JournalEditorView: View {
                 moodScore: mood?.score
             )
             modelContext.insert(newEntry)
-            
-            // Trigger embedding
-            Task {
-                await ragService.embedJournalEntry(newEntry)
-            }
+            savedEntry = newEntry
         }
-        
+
+        do {
+            // Commit the original before dismissing; autosave may not run before
+            // the app is terminated. Indexing is optional and follows persistence.
+            try modelContext.save()
+            Task {
+                await ragService.embedJournalEntry(savedEntry)
+                try? modelContext.save()
+            }
+            dismiss()
+        } catch {
+            if entry == nil { modelContext.delete(savedEntry) }
+            saveError = "Could not save this entry. Please try again. \(error.localizedDescription)"
+        }
         isSaving = false
-        dismiss()
     }
 }
 
