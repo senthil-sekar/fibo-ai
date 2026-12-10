@@ -1,4 +1,8 @@
-# Fibo 🧠
+<p align="center">
+  <img src="Fibo/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="Fibo Loop app icon" width="128" height="128"/>
+</p>
+
+<h1 align="center">Fibo</h1>
 
 A local-first iOS personal assistant for journal entries, personal memory, documents, goals, and tasks. AI inference and retrieval can run entirely on your device. Strict Local mode is enabled by default and blocks cloud inference and connected-service requests; model downloads and user-selected export destinations are separate explicit actions.
 
