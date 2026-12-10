@@ -1,4 +1,8 @@
-# Fibo 🧠
+<p align="center">
+  <img src="Fibo/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="Fibo Loop app icon" width="128" height="128"/>
+</p>
+
+<h1 align="center">Fibo</h1>
 
 A local-first iOS personal assistant for journal entries, personal memory, documents, goals, and tasks. AI inference and retrieval can run entirely on your device. Strict Local mode is enabled by default and blocks cloud inference and connected-service requests; model downloads and user-selected export destinations are separate explicit actions.
 
@@ -427,7 +431,22 @@ The current implementation connects Today, Library, memory, capture, saved outpu
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
+Fibo uses the custom **[Fibo Attribution License 1.0](LICENSE)**. You may use,
+modify, and distribute it for personal or commercial purposes without a license
+fee, including in paid apps, provided you:
+
+- Preserve the copyright notice and full license in source and binary distributions.
+- Display **“Based on Fibo by Senthil Sekar”** in derivative apps' About, Credits,
+  or equivalent screen, accessible through the normal app interface. Software
+  without a graphical interface must include the credit in help or credits output
+  and accompanying documentation.
+
+Publishing derivative source code is not required. This is a custom license,
+not standard MIT or an OSI-approved license. Dependencies and model weights keep
+their own licenses. Versions and material previously released under MIT retain
+those permissions; the original text is preserved in
+[LICENSES/MIT-legacy.txt](LICENSES/MIT-legacy.txt). See [LICENSE](LICENSE) for the
+full terms and scope.
 
 ## Contributing
 

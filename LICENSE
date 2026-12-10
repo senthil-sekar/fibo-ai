@@ -1,4 +1,4 @@
-MIT License
+Fibo Attribution License 1.0
 
 Copyright (c) 2026 Senthil Sekar
 
@@ -9,8 +9,55 @@ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Preservation of notices
+
+The above copyright notice and this entire license, including the attribution
+requirements and warranty disclaimer, shall be included in all copies or
+substantial portions of the Software. Source distributions shall retain these
+notices in the source package. Binary distributions shall include them in
+accompanying legal notices, documentation, or an accessible license screen.
+
+2. Visible attribution
+
+If you distribute an application that incorporates the Software or substantial
+portions of it, whether modified or unmodified, you must display the following
+credit in that application's About, Credits, or equivalent screen:
+
+    Based on Fibo by Senthil Sekar
+
+The credit must be legible and accessible through the application's normal
+user interface. A credit only in source code, an app-store listing, or external
+documentation does not satisfy this requirement for an application with a
+graphical user interface. No launch-screen credit or advertising is required.
+For software without a graphical user interface, include the credit in its
+normal help or credits output and in accompanying documentation.
+
+You may license your own additions under other terms, provided recipients can
+continue to comply with these conditions for the Software. You do not have to
+publish your source code. Personal and commercial use, including selling
+applications, is permitted without a license fee under these conditions.
+
+3. Scope and existing permissions
+
+This license applies only to material that its copyright holder has made
+available under these terms. Third-party components, dependencies, and model
+weights remain subject to their own licenses; their notices must be preserved
+as those licenses require. This license does not relicense another contributor's
+work without permission.
+
+Versions and material previously released under the MIT License remain
+available under that license. This license does not withdraw those permissions
+or retroactively impose visible attribution on use permitted by those grants.
+The prior MIT license text is preserved in LICENSES/MIT-legacy.txt. Recipients
+relying on that grant must retain its required notices for the covered material.
+
+Attribution does not imply endorsement by Senthil Sekar. No trademark rights
+are granted beyond the use of names necessary to provide the required credit.
+
+This is a custom license. It is not the MIT License and has not been approved
+by the Open Source Initiative.
+
+4. Disclaimer
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

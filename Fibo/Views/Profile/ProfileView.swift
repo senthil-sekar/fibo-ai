@@ -571,6 +571,9 @@ struct SettingsView: View {
 
                     Link("Privacy Policy", destination: URL(string: "https://fibo.app/privacy")!)
                     Link("Terms of Service", destination: URL(string: "https://fibo.app/terms")!)
+                    Text("Based on Fibo by Senthil Sekar")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Settings")
