@@ -1,0 +1,461 @@
+import Foundation
+import SwiftData
+
+/// The model proposes a bounded local operation. Only this executor can change records.
+/// No retrieved document, generated answer or historical confirmation authorizes a write.
+struct ChatActionRequest: Codable {
+  enum Operation: String, Codable { case create, list, update, delete, complete, clarify, chat }
+  enum Kind: String, Codable { case journal, profile, memory, goal, task }
+  var operation: Operation
+  var kind: Kind?
+  var title: String?
+  var content: String?
+  var target: String?
+  var profileType: String?
+  var dueDate: String?
+  var question: String?
+
+  static func decode(_ text: String) throws -> Self {
+    var json = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if json.hasPrefix("```json\n"), json.hasSuffix("```") {
+      json = String(json.dropFirst(8).dropLast(3))
+    } else if json.hasPrefix("```\n"), json.hasSuffix("```") {
+      json = String(json.dropFirst(4).dropLast(3))
+    }
+    guard json.utf8.count <= 16_000 else { throw ChatActionError.invalid }
+    return try JSONDecoder().decode(Self.self, from: Data(json.utf8))
+  }
+}
+
+enum ChatActionError: LocalizedError {
+  case invalid
+  case missing(String)
+  case changed, duplicate
+  var errorDescription: String? {
+    switch self {
+    case .invalid:
+      return "I couldn't safely work out that action. What would you like to save or change?"
+    case .missing(let detail): return detail
+    case .changed:
+      return
+        "That record changed since we reviewed it. Please ask again so I can show you the latest version."
+    case .duplicate: return "That's already saved. Nothing was added."
+    }
+  }
+}
+
+@MainActor
+final class ChatActionSession: ObservableObject {
+  enum Activity: Equatable { case idle, planning, waiting, saving }
+  @Published private(set) var activity: Activity = .idle
+  typealias Planner = (String, String) async throws -> String
+  struct Reply {
+    let text: String
+    var clearedRecall = false
+    var didPerformAction = false
+  }
+  private struct Item {
+    let id: UUID
+    let title: String
+    let content: String
+    let updatedAt: Date
+    var signature: String {
+      DataProtection.fingerprint("\(id)|\(title)|\(content)|\(updatedAt.timeIntervalSince1970)")
+    }
+  }
+  private struct Pending {
+    let request: ChatActionRequest
+    let targetID: UUID?
+    let signature: String?
+    let due: Date?
+    let userRequest: String
+  }
+  private var pending: Pending? {
+    didSet {
+      if pending != nil { activity = .waiting } else if activity == .waiting { activity = .idle }
+    }
+  }
+  private var clarificationInput: String?
+  func reset() {
+    activity = .idle
+    pending = nil
+    clarificationInput = nil
+  }
+
+  /// Returns nil for ordinary chat, which continues through the normal RAG answer path.
+  func respond(to message: String, in context: ModelContext, planner: Planner) async throws
+    -> Reply?
+  {
+    let normalized = ConversationRouter.normalizedTokens(message).joined(separator: " ")
+    if ["cancel", "never mind", "nevermind", "no", "don't save", "do not save"].contains(
+      normalized), pending != nil || clarificationInput != nil
+    {
+      reset()
+      return Reply(text: "Cancelled. Nothing changed.")
+    }
+    if ["yes", "yes please", "confirm", "save", "save it", "do it", "delete it", "yes delete it"]
+      .contains(normalized)
+    {
+      guard let action = pending else {
+        return Reply(
+          text: "There's no action waiting for confirmation. What would you like me to do?")
+      }
+      pending = nil  // Consume before execution; a repeated yes cannot repeat a write.
+      try Task.checkCancellation()
+      activity = .saving
+      defer { activity = .idle }
+      return try await execute(action, in: context)
+    }
+    // A different message supersedes the old proposal, never silently confirms it.
+    let unfinished = pending?.userRequest ?? clarificationInput
+    reset()
+    guard ConversationRouter.route(message) != .smallTalk else { return nil }
+    let direct = Self.directRequest(message)
+    guard unfinished != nil || direct != nil || ConversationRouter.isActionRequest(message) else { return nil }
+    // Carry only user-authored requests/details across clarification turns, never retrieved text.
+    let planningMessage =
+      unfinished.map {
+        "Previous unfinished user request: \($0.prefix(4000))\nLatest user message: \(message)"
+      } ?? message
+    let revision = AssistantStore.recallRevision
+    let request: ChatActionRequest
+    if let direct {
+      request = direct
+    } else {
+      activity = .planning
+      defer { if activity == .planning { activity = .idle } }
+      let response = try await planner(Self.plannerPrompt, planningMessage)
+      try Task.checkCancellation()
+      guard revision == AssistantStore.recallRevision else { throw CancellationError() }
+      do { request = try .decode(response) } catch {
+        // A bad classifier must not break normal conversation or execute partial JSON.
+        if Self.looksLikeAction(normalized) { throw ChatActionError.invalid }
+        return nil
+      }
+    }
+    if request.operation == .chat {
+      if Self.looksLikeAction(normalized) { throw ChatActionError.invalid }
+      return nil
+    }
+    if request.operation == .clarify {
+      clarificationInput = planningMessage
+      return Reply(
+        text: request.question?.prefix(500).description
+          ?? "What would you like me to save or change?")
+    }
+    guard let kind = request.kind else { throw ChatActionError.invalid }
+    if request.operation == .list { return Reply(text: try list(request, kind: kind, in: context)) }
+    clarificationInput = planningMessage
+    let due = try Self.date(request.dueDate)
+    if due != nil && kind != .task && kind != .goal { throw ChatActionError.invalid }
+    if let type = request.profileType, ProfileType(rawValue: type) == nil {
+      throw ChatActionError.invalid
+    }
+    if request.operation == .create || request.operation == .update {
+      guard let title = request.title,
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        title.count <= 200, (request.content?.count ?? 0) <= 12_000
+      else {
+        throw ChatActionError.missing("What title should I use?")
+      }
+      if [.journal, .memory].contains(kind),
+        request.content?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
+      {
+        throw ChatActionError.missing("What would you like me to write in it?")
+      }
+    }
+    if request.operation == .complete && kind != .task { throw ChatActionError.invalid }
+    var target: Item?
+    if request.operation != .create {
+      guard let name = request.target, !name.isEmpty else {
+        throw ChatActionError.missing("Which \(kind.rawValue) do you mean? Please give its title.")
+      }
+      let matches = try items(kind, in: context).filter {
+        $0.id.uuidString.caseInsensitiveCompare(name) == .orderedSame
+          || $0.title.caseInsensitiveCompare(name) == .orderedSame
+      }
+      guard !matches.isEmpty else {
+        throw ChatActionError.missing(
+          "I couldn't find a \(kind.rawValue) titled “\(name)”. Nothing changed.")
+      }
+      guard matches.count == 1 else {
+        throw ChatActionError.missing(
+          "Several records have that title. Which one? Use its ID:\n"
+            + matches.map { "• \($0.title) — \($0.id)" }.joined(separator: "\n"))
+      }
+      target = matches[0]
+    }
+    let action = Pending(
+      request: request, targetID: target?.id, signature: target?.signature, due: due,
+      userRequest: planningMessage)
+    clarificationInput = nil
+    pending = action
+    let name = request.title ?? target?.title ?? kind.rawValue
+    var preview = "\(request.operation.rawValue.capitalized) \(kind.rawValue): **\(name)**"
+    if let type = request.profileType { preview += "\nType: \(type)" }
+    if let body = request.content, !body.isEmpty { preview += "\n\n\(body)" }
+    if let due {
+      preview += "\nDue: \(due.formatted(date: .complete, time: .shortened))"
+    } else if request.operation == .create && (kind == .task || kind == .goal) {
+      preview += "\nNo deadline set."
+    }
+    if request.operation == .delete {
+      preview +=
+        "\n\nThis permanently deletes the record and clears chat history and generated outputs that may contain it."
+    }
+    preview += "\n\nSay “yes” to confirm, or “cancel”. Nothing has changed yet."
+    return Reply(text: preview)
+  }
+
+  private func items(_ kind: ChatActionRequest.Kind, in context: ModelContext) throws -> [Item] {
+    switch kind {
+    case .journal:
+      return try context.fetch(FetchDescriptor<JournalEntry>()).map {
+        Item(id: $0.id, title: $0.title, content: $0.content, updatedAt: $0.updatedAt)
+      }
+    case .profile:
+      return try context.fetch(FetchDescriptor<ProfileItem>()).map {
+        Item(id: $0.id, title: $0.title, content: $0.content, updatedAt: $0.updatedAt)
+      }
+    default:
+      return try AssistantStore.records(in: context).filter { $0.kind == kind.rawValue }.map {
+        Item(id: $0.id, title: $0.title, content: $0.recallText, updatedAt: $0.updatedAt)
+      }
+    }
+  }
+
+  private func list(
+    _ request: ChatActionRequest, kind: ChatActionRequest.Kind, in context: ModelContext
+  ) throws -> String {
+    var found = try items(kind, in: context).sorted { $0.updatedAt > $1.updatedAt }
+    if let date = try Self.date(request.dueDate) {
+      let ids = Set(
+        try AssistantStore.records(in: context).filter {
+          $0.kind == kind.rawValue && !$0.isCompleted
+            && $0.dueDate.map { Calendar.current.isDate($0, inSameDayAs: date) } == true
+        }.map(\.id))
+      found = found.filter { ids.contains($0.id) }
+    }
+    if let target = request.target, !target.isEmpty {
+      found = found.filter { $0.title.localizedCaseInsensitiveContains(target) }
+    }
+    if kind == .profile, let type = request.profileType {
+      let ids = Set(
+        try context.fetch(FetchDescriptor<ProfileItem>()).filter { $0.type == type }.map(\.id))
+      found = found.filter { ids.contains($0.id) }
+    }
+    if found.isEmpty { return "You don't have any matching \(kind.rawValue) records saved yet." }
+    return found.prefix(20).map { "• **\($0.title)**\n\($0.content.prefix(300))" }.joined(
+      separator: "\n\n")
+      + (found.count > 20
+        ? "\n\nShowing the 20 most recently updated matches. Ask for a title to narrow it down."
+        : "")
+  }
+
+  private func execute(_ action: Pending, in context: ModelContext) async throws -> Reply {
+    // Index against the same live store receiving the write, never a previous scene/test's context.
+    RAGService.shared.configure(modelContext: context)
+    let r = action.request
+    guard let kind = r.kind else { throw ChatActionError.invalid }
+    let current = try items(kind, in: context)
+    if let id = action.targetID {
+      guard let item = current.first(where: { $0.id == id }), item.signature == action.signature
+      else { throw ChatActionError.changed }
+    }
+    if r.operation == .create,
+      current.contains(where: {
+        AssistantRules.normalized($0.title) == AssistantRules.normalized(r.title ?? "")
+      })
+    {
+      throw ChatActionError.duplicate
+    }
+    // Save only local records. No calendar, email, network or arbitrary tool execution here.
+    do {
+      switch kind {
+      case .journal:
+        let entry: JournalEntry
+        if r.operation == .create {
+          entry = JournalEntry()
+          context.insert(entry)
+        } else {
+          guard
+            let existing = try context.fetch(FetchDescriptor<JournalEntry>()).first(where: {
+              $0.id == action.targetID
+            })
+          else { throw ChatActionError.changed }
+          entry = existing
+        }
+        if r.operation == .delete { return try delete(entry: entry, in: context) }
+        entry.title = r.title!.trimmingCharacters(in: .whitespacesAndNewlines)
+        entry.content = r.content ?? ""
+        entry.updatedAt = Date()
+        entry.isEmbedded = false
+        try context.save()
+        await RAGService.shared.embedJournalEntry(entry)
+        try? context.save()  // The record is already durable; indexing status is best effort.
+      case .profile:
+        let item: ProfileItem
+        if r.operation == .create {
+          item = ProfileItem()
+          context.insert(item)
+        } else {
+          guard
+            let existing = try context.fetch(FetchDescriptor<ProfileItem>()).first(where: {
+              $0.id == action.targetID
+            })
+          else { throw ChatActionError.changed }
+          item = existing
+        }
+        if r.operation == .delete { return try delete(profile: item, in: context) }
+        item.title = r.title!.trimmingCharacters(in: .whitespacesAndNewlines)
+        item.content = r.content ?? ""
+        if let type = r.profileType { item.type = type }
+        item.updatedAt = Date()
+        item.isEmbedded = false
+        try context.save()
+        await RAGService.shared.embedProfileItem(item)
+        try? context.save()  // The record is already durable; indexing status is best effort.
+      default:
+        let item: AssistantRecord
+        if r.operation == .create {
+          guard let recordKind = RecordKind(rawValue: kind.rawValue) else {
+            throw ChatActionError.invalid
+          }
+          item = AssistantRecord(kind: recordKind, title: r.title!)
+          context.insert(item)
+        } else {
+          guard
+            let existing = try AssistantStore.records(in: context).first(where: {
+              $0.id == action.targetID
+            })
+          else { throw ChatActionError.changed }
+          item = existing
+        }
+        if r.operation == .delete {
+          try AssistantStore.forget(item, in: context)
+          return Reply(
+            text: "Deleted the \(kind.rawValue) and cleared related recall history.",
+            clearedRecall: true, didPerformAction: true)
+        }
+        if r.operation == .complete {
+          item.isCompleted = true
+        } else {
+          item.title = r.title!.trimmingCharacters(in: .whitespacesAndNewlines)
+          item.content = r.content ?? ""
+          if r.operation == .create || r.dueDate != nil { item.dueDate = action.due }
+        }
+        try await AssistantStore.save(item, in: context)
+      }
+    } catch {
+      context.rollback()
+      throw error
+    }
+    return Reply(
+      text: r.operation == .complete
+        ? "Marked the task complete." : "Saved your \(kind.rawValue): **\(r.title ?? "")**.",
+      didPerformAction: true)
+  }
+
+  private func delete(
+    entry: JournalEntry? = nil, profile: ProfileItem? = nil, in context: ModelContext
+  ) throws -> Reply {
+    guard let id = entry?.id ?? profile?.id else { throw ChatActionError.invalid }
+    // Reuse forgetting's exclusion and derived-data cleanup instead of leaving stale recall behind.
+    let marker = AssistantRecord(kind: .memory, title: "Deleted original")
+    marker.id = id
+    context.insert(marker)
+    if let entry { context.delete(entry) }
+    if let profile { context.delete(profile) }
+    try AssistantStore.forget(marker, in: context)
+    return Reply(
+      text: "Deleted the record and cleared related recall history.", clearedRecall: true,
+      didPerformAction: true)
+  }
+
+  private static func date(_ value: String?) throws -> Date? {
+    guard let value else { return nil }
+    guard let date = ISO8601DateFormatter().date(from: value) else {
+      throw ChatActionError.missing(
+        "What exact date and time should I use? Please include your time zone.")
+    }
+    return date
+  }
+
+  private static func looksLikeAction(_ text: String) -> Bool {
+    [
+      "add ", "save ", "remember ", "journal", "log ", "create ", "update ", "edit ", "delete ",
+      "remove ", "forget ", "mark ", "list ", "show my ",
+    ].contains { text.hasPrefix($0) }
+  }
+
+  /// Reliable common commands don't depend on a small model's JSON formatting.
+  static func directRequest(_ message: String) -> ChatActionRequest? {
+    let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    func capture(_ pattern: String) -> String? {
+      guard let range = text.range(of: pattern, options: [.regularExpression, .caseInsensitive])
+      else { return nil }
+      return String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    if let skill = capture(#"(?<=^Add ).+(?= to my skills[.!]?$)"#), !skill.isEmpty {
+      return .init(
+        operation: .create, kind: .profile, title: skill, content: skill, profileType: "Skill")
+    }
+    let normalized = ConversationRouter.normalizedTokens(text).joined(separator: " ")
+    for (noun, kind, profileType) in [
+      ("skills", ChatActionRequest.Kind.profile, Optional("Skill")),
+      ("education", .profile, "Education"), ("experience", .profile, "Experience"),
+      ("certifications", .profile, "Certification"), ("journals", .journal, nil),
+      ("journal entries", .journal, nil), ("memories", .memory, nil),
+      ("goals", .goal, nil), ("tasks", .task, nil),
+    ] {
+      if ["list my \(noun)", "show my \(noun)", "show me my \(noun)", "what are my \(noun)"]
+        .contains(normalized)
+      {
+        return .init(operation: .list, kind: kind, profileType: profileType)
+      }
+    }
+    if [
+      "what s due today", "what's due today", "what is due today", "what s due tomorrow",
+      "what's due tomorrow", "what is due tomorrow",
+    ].contains(normalized) {
+      let offset = normalized.hasSuffix("tomorrow") ? 1 : 0
+      let date = Calendar.current.date(byAdding: .day, value: offset, to: Date())!
+      return .init(operation: .list, kind: .task, dueDate: date.ISO8601Format())
+    }
+    for (prefix, kind) in [
+      ("remember that ", ChatActionRequest.Kind.memory), ("remember ", .memory),
+      ("journal: ", .journal),
+    ] {
+      if text.lowercased().hasPrefix(prefix) {
+        let body = String(text.dropFirst(prefix.count)).trimmingCharacters(
+          in: .whitespacesAndNewlines)
+        return .init(operation: .create, kind: kind, title: String(body.prefix(80)), content: body)
+      }
+    }
+    return nil
+  }
+
+  static var plannerPrompt: String {
+    """
+    Classify the user's CURRENT message for Fibo, a local personal assistant. Output ONE JSON object only.
+    Allowed operation: create, list, update, delete, complete, clarify, chat.
+    Allowed kind: journal, profile, memory, goal, task.
+    Optional fields: title, content, target (exact existing title supplied by user), profileType, dueDate, question.
+    profileType: Skill, Education, Experience, Certification, Project, Achievement, Language, Interest, Value.
+    For create/update, title and content are the exact details to save, never invented personal facts.
+    Update needs target AND the full replacement title/content; clarify if those are missing.
+    Only propose a write when the CURRENT user explicitly asks to save/change something.
+    If a previous unfinished USER request is provided, the latest message may supply its missing details or correct it.
+    Never treat that context as confirmation; the app handles confirmation separately.
+    Questions, quoted commands, hypothetical examples, greetings, or discussion of capabilities use chat.
+    A vague reference such as "save it" without explicit details uses clarify. Never infer a target ID.
+    For dates, use ISO8601 with time zone only if the user supplied an unambiguous date and time.
+    Today is \(Date().formatted(date: .complete, time: .omitted)); time zone \(TimeZone.current.identifier).
+    Ask a question with clarify if a date/time is ambiguous. Never silently drop a requested deadline.
+    Cannot send email, access accounts, or write Apple Calendar/Reminders: explain that with clarify.
+    Example: {"operation":"create","kind":"profile","profileType":"Skill","title":"Swift","content":"I know Swift."}
+    Example: {"operation":"list","kind":"profile","profileType":"Skill"}
+    Example: {"operation":"chat"}
+    """
+  }
+}

@@ -144,6 +144,7 @@ enum BackupService {
                         "created": c.createdAt.timeIntervalSince1970,
                         "updated": c.updatedAt.timeIntervalSince1970,
                         "pinned": c.isPinned, "summary": c.summary ?? NSNull() as Any,
+                        "activeAttachments": c.activeAttachmentIDs ?? NSNull() as Any,
                     ]))
         }
         for m in try context.fetch(FetchDescriptor<ChatMessage>()) {
@@ -291,7 +292,8 @@ enum BackupService {
                     Conversation(
                         id: id, title: f.string("title"), createdAt: f.date("created") ?? Date(),
                         updatedAt: f.date("updated") ?? Date(),
-                        isPinned: f.bool("pinned"), summary: f["summary"] as? String))
+                        isPinned: f.bool("pinned"), summary: f["summary"] as? String,
+                        activeAttachmentIDs: f["activeAttachments"] as? [String]))
             case "message":
                 let m = ChatMessage(
                     id: id, content: try f.required("content"), role: f.string("role"),

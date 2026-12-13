@@ -206,6 +206,8 @@ struct OpenAIDirectProvider: LLMProvider {
         private var loadedPath: String?
         private var loaded: ModelContainer?
 
+        func containsModel(at path: String) -> Bool { loaded != nil && loadedPath == path }
+
         func container(forModelAt path: String) async throws -> ModelContainer {
             if let loaded, loadedPath == path { return loaded }
             let fresh = try await loadModelContainer(
@@ -214,6 +216,7 @@ struct OpenAIDirectProvider: LLMProvider {
             )
             loaded = fresh
             loadedPath = path
+            await RAGService.shared.didLoadLocalModel(at: path)
             return fresh
         }
 
@@ -244,6 +247,7 @@ enum LocalModelRuntime {
         #if canImport(MLXLMCommon)
             await MLXModelCache.shared.evict()
         #endif
+        await RAGService.shared.didUnloadLocalModel()
     }
 }
 
@@ -272,7 +276,13 @@ struct LocalLLMProvider: LLMProvider {
                     return
                 }
                 let dir = URL(fileURLWithPath: modelPath)
-                guard ModelFiles.validate(at: dir) else {
+                #if canImport(MLXLMCommon)
+                    let resident = await MLXModelCache.shared.containsModel(at: modelPath)
+                #else
+                    let resident = false
+                #endif
+                guard resident || ModelFiles.validate(at: dir) else {
+                    await RAGService.shared.refreshReadiness()
                     continuation.finish(throwing: LLMError.modelFilesMissing)
                     return
                 }

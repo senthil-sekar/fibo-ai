@@ -31,7 +31,7 @@ struct ModelBrowserView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(readiness.status).font(.caption).foregroundStyle(.secondary)
                     Button("Run generation readiness check") {
-                        Task { await readiness.check(path: localModelPath) }
+                        Task { await readiness.check(path: Configuration.BYOK.localModelPath) }
                     }
                     .disabled(localModelPath.isEmpty || readiness.checking)
                     if readiness.checking { ProgressView("Testing generation…") }
@@ -44,7 +44,7 @@ struct ModelBrowserView: View {
                     ForEach(visibleModels) { model in
                         ModelCard(
                             model: model,
-                            isActive: localModelPath == model.localDirectory.path,
+                            isActive: Configuration.BYOK.localModelPath == model.localDirectory.path,
                             downloadProgress: downloadManager.activeDownloads[model.id],
                             downloadError: downloadManager.downloadErrors[model.id],
                             onDownload: { downloadManager.startDownload(for: model) },
@@ -81,7 +81,7 @@ struct ModelBrowserView: View {
             Button("Delete", role: .destructive) {
                 if let model = modelToDelete {
                     try? downloadManager.uninstall(model)
-                    if localModelPath == model.localDirectory.path {
+                    if Configuration.BYOK.localModelPath == model.localDirectory.path {
                         localModelPath = ""
                         // Don't keep the deleted model's weights resident.
                         Task { await LocalModelRuntime.unloadModel() }
@@ -105,7 +105,7 @@ struct ModelBrowserView: View {
             Image(systemName: "iphone.gen3")
                 .foregroundStyle(.secondary)
             Text(
-                "Model downloads need internet. Start with a small model; larger models require more memory. Verify generation on your physical device."
+                "Model downloads need internet. Start with a small model; larger models require more memory. Verify generation on your iPhone or Apple silicon Mac."
             )
             .font(.caption)
             .foregroundStyle(.secondary)

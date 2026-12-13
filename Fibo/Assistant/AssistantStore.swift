@@ -122,15 +122,16 @@ extension Array {
 }
 
 enum AssistantError: LocalizedError {
-    case emptyTitle, duplicate, unsupported, emptyDocument, tooLarge, invalidArchive, badPassword,
+    case emptyTitle, duplicate, unsupported, emptyDocument, noImageText, tooLarge, invalidArchive, badPassword,
         invalidDate, permissionDenied, destinationMissing, sourceMissing
     var errorDescription: String? {
         switch self {
         case .emptyTitle: return "Add a title before saving."
         case .duplicate: return "This item is already saved."
         case .unsupported:
-            return "Use a PDF, plain text, Markdown, CSV, or image file. Word files are not supported."
+            return "Use a readable PDF, Word (.docx or Word 97–2003 .doc), RTF, text, Markdown, CSV, or image file. Encrypted, malformed, and older unsupported formats cannot be imported."
         case .emptyDocument: return "No readable text was found. Your existing copy was kept."
+        case .noImageText: return "No text was found in this image. This chat currently reads image text; it cannot describe photos or objects."
         case .tooLarge:
             return "This file is too large. Import files up to 25 MB and PDFs up to 100 pages."
         case .invalidArchive: return "This is not a supported Fibo backup. Nothing was imported."

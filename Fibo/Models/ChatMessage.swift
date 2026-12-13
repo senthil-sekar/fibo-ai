@@ -75,6 +75,7 @@ final class Conversation {
     var updatedAt: Date
     var isPinned: Bool
     var summary: String?
+    var activeAttachmentIDs: [String]? = nil
     
     init(
         id: UUID = UUID(),
@@ -82,7 +83,8 @@ final class Conversation {
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
         isPinned: Bool = false,
-        summary: String? = nil
+        summary: String? = nil,
+        activeAttachmentIDs: [String]? = nil
     ) {
         self.id = id
         self.title = title
@@ -90,6 +92,29 @@ final class Conversation {
         self.updatedAt = updatedAt
         self.isPinned = isPinned
         self.summary = summary
+        self.activeAttachmentIDs = activeAttachmentIDs
+    }
+}
+
+/// Consolidates older sessions without removing any message, feedback or source snapshot.
+/// All future turns use the same conversation ID, including after restoring a backup.
+@MainActor
+enum ContinuousChatStore {
+    static func resume(in context: ModelContext) throws -> (Conversation, [ChatMessage]) {
+        let conversations = try context.fetch(FetchDescriptor<Conversation>(
+            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]))
+        let messages = try context.fetch(FetchDescriptor<ChatMessage>(
+            sortBy: [SortDescriptor(\.timestamp)]))
+        let conversation = conversations.first ?? Conversation(title: "Fibo")
+        if conversations.isEmpty { context.insert(conversation) }
+        for message in messages where message.conversationId != conversation.id {
+            message.conversationId = conversation.id
+        }
+        for previous in conversations where previous.id != conversation.id { context.delete(previous) }
+        if let latest = messages.last { conversation.updatedAt = max(conversation.updatedAt, latest.timestamp) }
+        do { if context.hasChanges { try context.save() } }
+        catch { context.rollback(); throw error }
+        return (conversation, messages)
     }
 }
 

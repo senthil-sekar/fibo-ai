@@ -147,7 +147,7 @@ struct DriveView: View {
                     fileTypeLabel(icon: "doc.plaintext.fill", name: "Text")
                 }
 
-                Text("Text is extracted on your device. Scanned PDFs and Word files aren't supported yet.")
+                Text("PDFs, including scans, are read on your device. You can attach Word files directly in AI Chat.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

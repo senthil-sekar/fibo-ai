@@ -36,9 +36,24 @@ enum DataProtection {
             guard let root = FileManager.default.urls(for: directory, in: .userDomainMask).first,
                 FileManager.default.fileExists(atPath: root.path)
             else { continue }
-            try protect(root)
-            let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
-            while let url = files?.nextObject() as? URL { try protect(url) }
+            try protectContents(of: root)
+        }
+    }
+    static func protectContents(of root: URL) throws {
+        let rootValues = try root.resourceValues(forKeys: [.isSymbolicLinkKey])
+        guard rootValues.isSymbolicLink != true else { return }
+        try protect(root)
+        let files = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: [.isSymbolicLinkKey])
+        while let url = files?.nextObject() as? URL {
+            // iOS apps on Mac receive system-managed links such as SyncServices.
+            // Protect only owned contents, never a link or its external destination.
+            let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey])
+            if values.isSymbolicLink == true {
+                files?.skipDescendants()
+                continue
+            }
+            try protect(url)
         }
     }
     static func deviceKey() throws -> SymmetricKey {

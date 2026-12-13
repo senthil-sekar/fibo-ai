@@ -11,10 +11,18 @@ import Vision
 enum DocumentCapture {
     static let supportedTypes: [UTType] = [
         .pdf, .plainText, .utf8PlainText, .text, .image, .commaSeparatedText,
+        .rtf, UTType(filenameExtension: "docx")!, UTType(filenameExtension: "doc")!,
     ]
     static func extract(data: Data, mimeType: String) async throws -> String {
         guard data.count <= 25 * 1024 * 1024 else { throw AssistantError.tooLarge }
         return try await Task.detached(priority: .userInitiated) {
+            if mimeType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" {
+                return try WordDocumentText.docx(data)
+            }
+            if mimeType == "application/msword" { return try WordDocumentText.doc(data) }
+            if mimeType == "application/rtf" || mimeType == "text/rtf" {
+                return try NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil).string
+            }
             if mimeType.contains("pdf") {
                 guard let pdf = PDFDocument(data: data) else { throw AssistantError.unsupported }
                 guard pdf.pageCount <= 100 else { throw AssistantError.tooLarge }
@@ -77,9 +85,12 @@ enum DocumentCapture {
     static func store(data: Data, name: String, mimeType: String, in context: ModelContext)
         async throws -> DriveDocument
     {
+        RAGService.shared.configure(modelContext: context)
         let text = try await extract(data: data, mimeType: mimeType).trimmingCharacters(
             in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { throw AssistantError.emptyDocument }
+        guard !text.isEmpty else {
+            throw mimeType.hasPrefix("image/") ? AssistantError.noImageText : AssistantError.emptyDocument
+        }
         let id = "local-" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         let all = try context.fetch(FetchDescriptor<DriveDocument>())
         if let existing = all.first(where: { $0.fileId == id }) { return existing }

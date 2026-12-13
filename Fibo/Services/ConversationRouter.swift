@@ -3,8 +3,8 @@
 //  Fibo
 //
 //  Decides how a chat message is answered before any retrieval runs.
-//  Greetings and small talk go straight to the model; everything else
-//  searches the user's saved records first. Foundation-only so it can be
+//  General questions skip personal retrieval; follow-ups retain the latest topic.
+//  Questions about personal records use retrieval. Foundation-only so it can be
 //  unit-tested without the app.
 //
 
@@ -15,7 +15,9 @@ enum ConversationRouter {
     enum Route: Equatable {
         /// Greetings, thanks, "who are you": answer conversationally, no retrieval.
         case smallTalk
-        /// Anything else: search personal records, then answer.
+        case general
+        case followUp
+        /// Questions about the user's saved information.
         case retrieve
     }
 
@@ -33,21 +35,74 @@ enum ConversationRouter {
         "how's it going", "what's up", "whats up", "sup",
         "who are you", "what are you", "what is your name", "what's your name",
         "whats your name", "what can you do", "what do you do", "help",
+        "how can you help", "how can you help me", "can you help me",
+        "thank you for your help", "thanks for your help",
         "what is fibo", "what's fibo", "whats fibo",
         "nice to meet you", "pleased to meet you",
+        "what are you doing", "what are doing you", "what you doing", "are you busy",
     ].map { $0.split(separator: " ").map(String.init) }
     .sorted { $0.count > $1.count }   // longest match first
 
     /// Words that may decorate small talk without changing its meaning.
     private static let fillers: Set<String> = [
         "there", "fibo", "again", "so", "much", "a", "lot", "very", "buddy",
-        "friend", "and", "today", "too", "you", "all", "oh", "well", "um",
+        "friend", "assistant", "and", "today", "too", "you", "all", "oh", "well", "um",
     ]
 
     static func route(_ message: String) -> Route {
         let tokens = normalizedTokens(message)
         guard !tokens.isEmpty else { return .smallTalk }
-        return consumesEntirely(tokens) ? .smallTalk : .retrieve
+        if consumesEntirely(tokens) { return .smallTalk }
+        let text = tokens.joined(separator: " ")
+        if ["continue", "go on", "tell me more", "more", "explain more", "why", "basics"].contains(text)
+            || tokens.contains(where: anaphora.contains) && tokens.count <= 8 {
+            return .followUp
+        }
+        let words = Set(tokens)
+        if words.contains("my") || words.contains("mine") || isActionRequest(message)
+            || ["what did i", "where did i", "when did i", "what have i", "what were the"].contains(where: text.hasPrefix) {
+            return .retrieve
+        }
+        return .general
+    }
+
+    static func directReply(for message: String) -> String? {
+        let text = normalizedTokens(message).filter { !["fibo", "hey", "hi", "now", "right"].contains($0) }.joined(separator: " ")
+        if ["what are you doing", "what are doing you", "what you doing", "are you busy"].contains(text) {
+            return "I'm here with you, ready to help. Want to chat, work through a question, or get something done?"
+        }
+        return nil
+    }
+
+    static func isActionRequest(_ message: String) -> Bool {
+        let text = normalizedTokens(message).joined(separator: " ")
+        let verbs = ["add", "save", "remember", "journal", "log", "create", "update", "edit", "delete", "remove", "forget", "mark", "list", "show"]
+        let words = Set(normalizedTokens(message))
+        let records: Set<String> = ["skill", "skills", "journal", "journals", "entry", "entries", "memory", "memories", "goal", "goals", "task", "tasks", "profile", "education", "experience", "certification", "certifications"]
+        return ["remember ", "journal ", "delete ", "remove ", "forget ", "mark ", "update ", "edit "].contains(where: text.hasPrefix)
+            || (!words.isDisjoint(with: verbs) && (!words.isDisjoint(with: records) || words.contains("my")))
+    }
+
+    static func needsCurrentInformation(_ message: String) -> Bool {
+        let words = Set(normalizedTokens(message))
+        return !words.isDisjoint(with: ["latest", "current", "currently", "news", "weather", "forecast", "today", "tonight", "price", "score", "president", "ceo"])
+            || message.lowercased().contains("search the web") || message.lowercased().contains("search online")
+    }
+
+    /// Self-contained social messages don't need prior task advice in the model's input.
+    /// Keep the stored conversation intact: substantive follow-ups still receive it.
+    static func generationHistory(
+        for route: Route, history: [(role: String, content: String)]
+    ) -> [[String: String]] {
+        guard route != .smallTalk && route != .general else { return [] }
+        let relevant: [(role: String, content: String)]
+        if route == .followUp,
+            let start = history.lastIndex(where: { $0.role == "user" && [.general, .retrieve].contains(Self.route($0.content)) }) {
+            relevant = Array(history[start...].suffix(6))
+        } else { relevant = Array(history.suffix(10)) }
+        return relevant.map {
+            ["role": $0.role, "content": String($0.content.prefix(800))]
+        }
     }
 
     /// True when the tokens are made up only of small-talk phrases and fillers,

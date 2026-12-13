@@ -67,13 +67,13 @@ struct FiboApp: App {
 @MainActor
 class AppState: ObservableObject {
     @Published var isOnboarded: Bool = UserDefaults.standard.bool(forKey: "isOnboarded")
-    @Published var selectedTab: Tab = .today
+    @Published var selectedTab: Tab = .chat
 
     enum Tab: String, CaseIterable {
+        case chat = "AI Chat"
         case today = "Today"
         case library = "Library"
         case journal = "Journal"
-        case chat = "AI Chat"
         case email = "Email"
         case drive = "Drive"
         case profile = "Profile"

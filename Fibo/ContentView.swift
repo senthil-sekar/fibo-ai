@@ -30,27 +30,27 @@ struct MainTabView: View {
 
     var body: some View {
         TabView(selection: $appState.selectedTab) {
-            TodayView()
-                .tabItem { Label(AppState.Tab.today.rawValue, systemImage: AppState.Tab.today.icon) }
-                .tag(AppState.Tab.today)
-            AssistantLibraryView()
-                .tabItem { Label(AppState.Tab.library.rawValue, systemImage: AppState.Tab.library.icon) }
-                .tag(AppState.Tab.library)
-            JournalView()
-                .tabItem {
-                    Label(AppState.Tab.journal.rawValue, systemImage: AppState.Tab.journal.icon)
-                }
-                .tag(AppState.Tab.journal)
-
             ChatView()
                 .tabItem {
-                    Label(AppState.Tab.chat.rawValue, systemImage: AppState.Tab.chat.icon)
+                    Image(systemName: AppState.Tab.chat.icon).accessibilityLabel(AppState.Tab.chat.rawValue)
                 }
                 .tag(AppState.Tab.chat)
 
+            TodayView()
+                .tabItem { Image(systemName: AppState.Tab.today.icon).accessibilityLabel(AppState.Tab.today.rawValue) }
+                .tag(AppState.Tab.today)
+            AssistantLibraryView()
+                .tabItem { Image(systemName: AppState.Tab.library.icon).accessibilityLabel(AppState.Tab.library.rawValue) }
+                .tag(AppState.Tab.library)
+            JournalView()
+                .tabItem {
+                    Image(systemName: AppState.Tab.journal.icon).accessibilityLabel(AppState.Tab.journal.rawValue)
+                }
+                .tag(AppState.Tab.journal)
+
             ProfileView()
                 .tabItem {
-                    Label(AppState.Tab.profile.rawValue, systemImage: AppState.Tab.profile.icon)
+                    Image(systemName: AppState.Tab.profile.icon).accessibilityLabel(AppState.Tab.profile.rawValue)
                 }
                 .tag(AppState.Tab.profile)
         }
