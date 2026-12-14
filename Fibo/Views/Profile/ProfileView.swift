@@ -368,7 +368,6 @@ struct SettingsView: View {
     @ObservedObject private var vectorStore = LocalVectorStore.shared
     @ObservedObject private var readiness = ModelReadiness.shared
     @State private var showEmailConnection = false
-    @State private var showEmailList = false
     @State private var indexStatus: String?
 
     var body: some View {
@@ -383,7 +382,6 @@ struct SettingsView: View {
                                 if value {
                                     strictLocal = true
                                     NetworkAccess.shared.cancelRemoteRequests()
-                                    EmailService.placeholder.stopAutoSync()
                                 } else {
                                     confirmConnected = true
                                 }
@@ -427,8 +425,10 @@ struct SettingsView: View {
                             }
                         } else {
                             ForEach(emailAccounts) { account in
-                                EmailAccountRow(account: account) {
-                                    showEmailList = true
+                                NavigationLink {
+                                    EmailAccountSettingsView(account: account)
+                                } label: {
+                                    EmailAccountRow(account: account)
                                 }
                             }
                             Button {
@@ -512,9 +512,6 @@ struct SettingsView: View {
             .sheet(isPresented: $showEmailConnection) {
                 EmailAccountConnectionView(modelContext: modelContext)
             }
-            .sheet(isPresented: $showEmailList) {
-                NavigationStack { EmailListView() }
-            }
             .alert("Enable connected services?", isPresented: $confirmConnected) {
                 Button("Enable") { strictLocal = false }
                 Button("Cancel", role: .cancel) {}
@@ -546,60 +543,80 @@ struct SettingsView: View {
     }
 }
 
-// MARK: - Email Account Row
-struct EmailAccountRow: View {
+// MARK: - Email account settings
+private struct EmailAccountSettingsView: View {
+    @Environment(\.modelContext) private var modelContext
+    @AppStorage("strictLocalMode") private var strictLocal = true
+    @State private var showConnection = false
+    @State private var errorMessage: String?
     let account: EmailAccount
-    let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: account.provider.iconName)
-                    .font(.title2)
-                    .foregroundColor(providerColor)
-                    .frame(width: 32)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(account.email)
-                        .font(.subheadline)
-                        .foregroundColor(.primary)
-
-                    HStack(spacing: 8) {
-                        Text(account.provider.rawValue)
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-
-                        if account.isConnected {
-                            HStack(spacing: 2) {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.caption2)
-                                Text("Connected")
-                                    .font(.caption2)
-                            }
-                            .foregroundColor(.green)
-                        } else {
-                            HStack(spacing: 2) {
-                                Image(systemName: "exclamationmark.circle.fill")
-                                    .font(.caption2)
-                                Text("Disconnected")
-                                    .font(.caption2)
-                            }
-                            .foregroundColor(.orange)
-                        }
-                    }
-
-                    if let lastSync = account.lastSyncDate {
-                        Text("Last synced: \(lastSync.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
+        Form {
+            Section {
+                LabeledContent("Address", value: account.email)
+                LabeledContent("Status", value: account.isConnected ? "Connected" : "Disconnected")
+                if account.provider == .gmail {
+                    LabeledContent("Access", value: "Read-only")
                 }
+            } footer: {
+                if account.provider == .gmail {
+                    Text("Fibo searches Gmail when you ask about email in Chat. Messages you save manually are in Library → Email.")
+                }
+            }
 
-                Spacer()
+            Section {
+                if account.isConnected {
+                    Button("Disconnect Account", role: .destructive) {
+                        do { try EmailService(modelContext: modelContext).disconnectAccount(account) }
+                        catch { errorMessage = error.localizedDescription }
+                    }
+                } else if account.provider == .gmail {
+                    Button("Reconnect Gmail") { showConnection = true }
+                        .disabled(strictLocal)
+                }
+                if let errorMessage {
+                    Text(errorMessage).foregroundStyle(.red)
+                }
+            } footer: {
+                if account.isConnected {
+                    Text("Disconnecting stops Gmail searches. It doesn’t delete previously saved email.")
+                }
+            }
+        }
+        .navigationTitle(account.provider.rawValue)
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showConnection) {
+            EmailAccountConnectionView(modelContext: modelContext)
+        }
+    }
+}
 
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+struct EmailAccountRow: View {
+    let account: EmailAccount
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: account.provider.iconName)
+                .font(.title2)
+                .foregroundStyle(providerColor)
+                .frame(width: 32)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(account.email)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+
+                HStack(spacing: 8) {
+                    Text(account.provider.rawValue)
+                        .foregroundStyle(.secondary)
+                    Label(
+                        account.isConnected ? "Connected" : "Disconnected",
+                        systemImage: account.isConnected ? "checkmark.circle.fill" : "exclamationmark.circle.fill"
+                    )
+                    .foregroundStyle(account.isConnected ? .green : .orange)
+                }
+                .font(.caption2)
             }
         }
     }

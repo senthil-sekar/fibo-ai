@@ -10,6 +10,105 @@
 
 import Foundation
 
+/// Turns a mailbox question into Gmail search terms without sending the chat,
+/// assistant history, or local records to a query planner.
+struct GmailReadRequest {
+    let query: String
+    let limit: Int
+    let since: Date?
+    let until: Date?
+
+    static func mentionsMailbox(_ message: String) -> Bool {
+        message.range(of: #"\b(?:g-?mail|e-?mails?|inbox|mailbox)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    init?(_ message: String, now: Date = Date(), calendar: Calendar = .current) {
+        let prompt = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = prompt.lowercased()
+        guard Self.mentionsMailbox(text), !ConversationRouter.isExplicitSearchRequest(text),
+            Self.contains(#"\b(my|gmail|inbox|mailbox|last|latest|recent|unread|today|yesterday|received|got)\b"#, in: text)
+                || Self.contains(#"\b(find|search|show|read|check|summari[sz]e)\b"#, in: text),
+            !Self.contains(#"^(?:(?:please|can you|could you|would you|fibo)[ ,:]+)*(?:send|write|compose|draft|reply|respond|forward|delete|remove|forget|archive|trash|label|mark|unsubscribe|connect|disconnect|sync|import)\b"#, in: text),
+            !Self.contains(#"\b(how (?:do|can|does|should)|what is an?|what's an?)\b"#, in: text),
+            !Self.contains(#"\b(?:g-?mail|e-?mail)\s+(?:address|account|settings|password|app|api)\b"#, in: text),
+            !Self.contains(#"\b(saved|offline|local)\s+(?:e-?mails?|inbox|mailbox)\b"#, in: text)
+        else { return nil }
+
+        var start: Date?
+        var end: Date?
+        let today = calendar.startOfDay(for: now)
+        if Self.contains(#"\byesterday\b"#, in: text) {
+            start = calendar.date(byAdding: .day, value: -1, to: today)
+            end = today
+        } else if Self.contains(#"\btoday\b"#, in: text) {
+            start = today
+            end = calendar.date(byAdding: .day, value: 1, to: today)
+        } else if Self.contains(#"\bthis week\b"#, in: text) {
+            start = calendar.dateInterval(of: .weekOfYear, for: now)?.start
+        } else if Self.contains(#"\blast week\b"#, in: text),
+                  let week = calendar.dateInterval(of: .weekOfYear, for: now) {
+            start = calendar.date(byAdding: .weekOfYear, value: -1, to: week.start)
+            end = week.start
+        }
+        since = start
+        until = end
+
+        var filters: [String] = []
+        // Gmail date strings default to Pacific time; seconds apply the user's calendar instead.
+        if let start { filters.append("after:\(Int(start.timeIntervalSince1970))") }
+        if let end { filters.append("before:\(Int(end.timeIntervalSince1970))") }
+        if Self.contains(#"\bunread\b"#, in: text) { filters.append("is:unread") }
+        if Self.contains(#"\bstarred\b"#, in: text) { filters.append("is:starred") }
+        if Self.contains(#"\bsent (?:mail|e-?mails?)\b|\be-?mails? (?:that )?i sent\b"#, in: text) {
+            filters.append("in:sent")
+        } else if Self.contains(#"\binbox\b"#, in: text) {
+            filters.append("in:inbox")
+        }
+
+        // Explicit Gmail syntax is passed through only after an explicit Gmail search command.
+        if let raw = Self.capture(#"\bsearch\s+g-?mail\s*:\s*(.+)$"#, in: prompt) {
+            filters.append(raw)
+        } else {
+            if let sender = Self.capture(#"\bfrom\s+(?!(?:today|yesterday|this week|last week)\b)(.+?)(?=\s+(?:about|regarding|today|yesterday|this week|last week)\b|[?!]|$)"#, in: prompt) {
+                let term = Self.searchTerm(sender)
+                if !term.isEmpty { filters.append("from:\"\(term)\"") }
+            }
+            let topic = Self.capture(#"\b(?:about|regarding|search\s+(?:my\s+)?(?:g-?mail|inbox|mailbox|e-?mails?)\s+for)\s+(.+?)(?=\s+(?:from|today|yesterday|this week|last week)\b|[?!]|$)"#, in: prompt)
+                ?? Self.capture(#"\b(?:find|show|search for)\s+(?:me\s+)?(?:my\s+)?(?!(?:the|last|latest|recent|unread|starred|sent|all|any)\b)(.+?)\s+e-?mails?\b"#, in: prompt)
+            if let topic {
+                let words = Self.searchTerm(topic).split(whereSeparator: \.isWhitespace)
+                filters += words.prefix(8).map { "\"\($0)\"" }
+            }
+            if filters.isEmpty {
+                filters.append("in:inbox")
+            } else if !filters.contains("in:sent") && !filters.contains("in:inbox") {
+                filters += ["-in:sent", "-in:drafts"]
+            }
+        }
+        query = filters.joined(separator: " ")
+
+        let count = Self.capture(#"\b(?:last|latest|recent|first)\s+(\d{1,3})\s+(?:g-?mail|e-?mails?|messages?)\b"#, in: text).flatMap(Int.init)
+        let singular = Self.contains(#"\b(?:last|latest|newest|most recent)\s+(?:e-?mail|message)\b"#, in: text)
+        limit = count.map { min(max($0, 1), 5) } ?? (singular ? 1 : 5)
+    }
+
+    private static func contains(_ pattern: String, in text: String) -> Bool {
+        text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private static func capture(_ pattern: String, in text: String) -> String? {
+        guard let expression = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+              let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[range].prefix(160)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func searchTerm(_ value: String) -> String {
+        value.replacingOccurrences(of: #"[^\p{L}\p{N}@._+\-\s]"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 enum ConversationRouter {
 
     enum Route: Equatable {

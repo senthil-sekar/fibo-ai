@@ -523,6 +523,7 @@ struct ChatView: View {
         streamingText = ""
 
         let recallRevision = AssistantStore.recallRevision
+        let gmailRequest = attachmentIDs.isEmpty ? GmailReadRequest(userMessage) : nil
         responseTask = Task {
             var collected: [ChatContext] = []
             var accumulated = ""
@@ -532,7 +533,7 @@ struct ChatView: View {
                     accumulated = refusal
                 } else if let direct = ConversationRouter.directReply(for: userMessage) {
                     accumulated = direct
-                } else if allowChatActions, attachmentIDs.isEmpty, !ConversationRouter.isExplicitSearchRequest(userMessage),
+                } else if allowChatActions, gmailRequest == nil, attachmentIDs.isEmpty, !ConversationRouter.isExplicitSearchRequest(userMessage),
                           let reply = try await actions.respond(to: userMessage, in: modelContext, planner: { prompt, message in
                     try await LLMService.activeProvider.complete(
                         systemPrompt: prompt, userMessage: message, history: [])
@@ -549,6 +550,8 @@ struct ChatView: View {
                     let explicitSearch = ConversationRouter.isExplicitSearchRequest(userMessage)
                     let needsLive = ConversationRouter.needsCurrentInformation(userMessage)
                     let previousUser = history.last(where: { $0.role == MessageRole.user.rawValue })?.content
+                    let mailTurn = GmailReadRequest.mentionsMailbox(userMessage)
+                        || (route == .followUp && previousUser.map(GmailReadRequest.mentionsMailbox) == true)
                     let personalFollowUp = route == .followUp && previousUser.map { ConversationRouter.route($0) == .retrieve } == true
                     let localFulfilled: Bool
                     if explicitSearch || needsLive || route == .smallTalk || route == .retrieve || personalFollowUp {
@@ -560,7 +563,7 @@ struct ChatView: View {
                             since: nil,
                             minimumScore: 0.65)
                     }
-                    let shouldTryOnlineSearch = !PrivacyPolicy.isStrict && attachmentIDs.isEmpty && !localFulfilled && (
+                    let shouldTryOnlineSearch = !mailTurn && !PrivacyPolicy.isStrict && attachmentIDs.isEmpty && !localFulfilled && (
                         explicitSearch || needsLive || route == .general || (route == .followUp && !personalFollowUp)
                     )
                     if shouldTryOnlineSearch {
@@ -570,7 +573,9 @@ struct ChatView: View {
                         if !(provider == .tavily && key.isEmpty) {
                             isSearchingWeb = true
                             defer { isSearchingWeb = false }
-                            if let builtQuery = await WebSearchService.buildSearchQuery(for: userMessage, history: history, planner: { prompt, input in
+                            let webHistory = history.contains(where: { $0.role == MessageRole.user.rawValue && GmailReadRequest.mentionsMailbox($0.content) })
+                                ? [] : history
+                            if let builtQuery = await WebSearchService.buildSearchQuery(for: userMessage, history: webHistory, planner: { prompt, input in
                                 try await LLMService.activeProvider.complete(
                                     systemPrompt: prompt, userMessage: input, history: [])
                             }) {
@@ -583,11 +588,11 @@ struct ChatView: View {
                             }
                         }
                     }
-                    isReadingSources = !attachmentIDs.isEmpty || (route == .retrieve && !explicitSearch)
+                    isReadingSources = gmailRequest != nil || !attachmentIDs.isEmpty || (route == .retrieve && !explicitSearch)
                     for try await event in ragService.streamResponse(
                         to: userMessage, history: history, sourceType: nil,
                         since: nil, attachmentIDs: attachmentIDs, webResults: webResults,
-                        styleAdjustment: styleAdjustment)
+                        styleAdjustment: styleAdjustment, gmailRequest: gmailRequest)
                     {
                         switch event {
                         case .sources(let contexts):
@@ -1207,7 +1212,9 @@ struct ContextView: View {
                                         .cornerRadius(8)
                                 }
 
-                                NavigationLink("Read saved original") { SourceDetailView(reference: context) }
+                                if context.documentType != "gmail" {
+                                    NavigationLink("Read saved original") { SourceDetailView(reference: context) }
+                                }
                                 if !context.snippet.isEmpty {
                                     Text(context.snippet)
                                         .font(.body)
@@ -1247,7 +1254,7 @@ struct ContextView: View {
 
     private func iconForType(_ type: String) -> String {
         switch type.lowercased() {
-        case "email": return "envelope"
+        case "email", "gmail": return "envelope"
         case "journal": return "book"
         case "profile": return "person"
         default: return "doc.text"

@@ -882,6 +882,117 @@ final class AssistantTests: XCTestCase {
         }
     }
 
+    func testGmailDownloadProgressAdvancesBeforeBatchCompletesAndStopsOnCancellation() async throws {
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        let database = try container()
+        let service = EmailService(modelContext: database.mainContext)
+        var paths: [String] = []
+        let work = Task {
+            try await service.fetchMessages(accessToken: "fixture", limit: 3) { request in
+                let url = try XCTUnwrap(request.url)
+                paths.append(url.lastPathComponent)
+                XCTAssertEqual(request.timeoutInterval, 15)
+                let list = #"{"messages":[{"id":"a","threadId":"t"},{"id":"b","threadId":"t"},{"id":"c","threadId":"t"}]}"#
+                let detail = #"{"id":"a","threadId":"t","labelIds":[],"snippet":"Test","payload":{"headers":[],"body":{}}}"#
+                if url.lastPathComponent == "b" {
+                    XCTAssertGreaterThan(service.syncProgress, 0)
+                    XCTAssertLessThan(service.syncProgress, 0.65)
+                    XCTAssertEqual(service.syncStatus, "Downloading 2 of 3 emails…")
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+                return (Data((url.lastPathComponent == "messages" ? list : detail).utf8),
+                        HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        }
+        do {
+            _ = try await work.value
+            XCTFail("Cancelled download should stop immediately")
+        } catch is CancellationError {}
+        XCTAssertEqual(paths, ["messages", "a", "b"])
+    }
+
+    func testGmailContextKeepsLaterUpdatesWhenAnEarlierEmailIsLong() {
+        let messages = [
+            RetrievedChunk(id: "a", sourceId: "a", type: "gmail", title: "Return received",
+                           text: "Merchant received the return. " + String(repeating: "Details. ", count: 200),
+                           subtitle: "Merchant", sourceDate: nil, score: 1, sourceVersion: nil),
+            RetrievedChunk(id: "b", sourceId: "b", type: "gmail", title: "Refund pending",
+                           text: "The card issuer says the refund has not posted yet.",
+                           subtitle: "Card issuer", sourceDate: nil, score: 1, sourceVersion: nil),
+        ]
+        let context = RAGService.buildContextBlock(messages, maxChars: 300, balanceAcrossSources: true)
+        XCTAssertLessThanOrEqual(context.count, 300)
+        XCTAssertTrue(context.contains("[1] Email — \"Return received\" from Merchant"))
+        XCTAssertTrue(context.contains("[2] Email — \"Refund pending\" from Card issuer"))
+        XCTAssertTrue(context.contains("the refund has not posted yet"))
+    }
+
+    func testGmailReadRequestsUseMailboxSearchTermsAndLocalDates() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 8, hour: 12)))
+        let today = try XCTUnwrap(GmailReadRequest("Summarize emails from today", now: now, calendar: calendar))
+        let start = calendar.startOfDay(for: now)
+        XCTAssertTrue(today.query.contains("after:\(Int(start.timeIntervalSince1970))"))
+        XCTAssertEqual(today.since, start)
+        XCTAssertEqual(today.until, calendar.date(byAdding: .day, value: 1, to: start))
+        XCTAssertFalse(today.query.contains("from:"))
+
+        let latest = try XCTUnwrap(GmailReadRequest("Summarize my last email"))
+        XCTAssertEqual(latest.limit, 1)
+        XCTAssertEqual(latest.query, "in:inbox")
+        let sender = try XCTUnwrap(GmailReadRequest("Find my emails from jo@example.com about boarding"))
+        XCTAssertTrue(sender.query.contains("from:\"jo@example.com\""))
+        XCTAssertTrue(sender.query.contains("\"boarding\""))
+        XCTAssertNil(GmailReadRequest("Send an email to Pat"))
+        XCTAssertNil(GmailReadRequest("How do I connect Gmail?"))
+        XCTAssertNil(GmailReadRequest("What is my email address?"))
+        XCTAssertNil(GmailReadRequest("Search the web for my Gmail password"))
+    }
+
+    func testGmailReadFetchesOnDemandWithoutImportAndHonorsStrictLocal() async throws {
+        let database = try container()
+        let context = database.mainContext
+        let service = EmailService(modelContext: context)
+        let account = EmailAccount(email: "\(UUID().uuidString)@example.com",
+                                   provider: .gmail, displayName: "Fixture", isConnected: true)
+        context.insert(account)
+        try context.save()
+        try account.saveTokens(accessToken: "fixture", refreshToken: nil, idToken: nil)
+        defer { try? account.deleteTokens() }
+        let query = try XCTUnwrap(GmailReadRequest("Summarize my last email"))
+        var paths: [String] = []
+        let transport: (URLRequest) async throws -> (Data, URLResponse) = { request in
+            let url = try XCTUnwrap(request.url)
+            paths.append(url.lastPathComponent)
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(url.host, "gmail.googleapis.com")
+            if url.lastPathComponent == "messages" {
+                let terms = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                XCTAssertEqual(terms?.first(where: { $0.name == "q" })?.value, "in:inbox")
+                XCTAssertEqual(terms?.first(where: { $0.name == "maxResults" })?.value, "1")
+            }
+            let list = #"{"messages":[{"id":"a","threadId":"t"},{"id":"b","threadId":"t"}]}"#
+            let detail = #"{"id":"a","threadId":"t","labelIds":[],"internalDate":"1780920000000","snippet":"Test","payload":{"headers":[],"body":{},"parts":[{"mimeType":"multipart/alternative","parts":[{"mimeType":"text/html","body":{"data":"SHRtbA"}},{"mimeType":"text/plain","body":{"data":"UHJpdmF0ZSBtYWls"}}]}]}}"#
+            let data = url.lastPathComponent == "messages" ? list : detail
+            return (Data(data.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+
+        do {
+            _ = try await service.readGmail(query, transport: transport)
+            XCTFail("Strict Local must block a live mailbox read")
+        } catch is PrivacyPolicy.PolicyError {}
+        XCTAssertTrue(paths.isEmpty)
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        let found = try await service.readGmail(query, transport: transport)
+        XCTAssertEqual(found.map(\.body), ["Private mail"])
+        XCTAssertEqual(paths, ["messages", "a"])
+        XCTAssertTrue(try context.fetch(FetchDescriptor<EmailMessage>()).isEmpty)
+        XCTAssertNil(account.lastSyncDate)
+        XCTAssertFalse(service.isSyncing)
+        XCTAssertEqual(service.syncProgress, 0)
+    }
+
     func testWebSearchStrictLocalBlocksBeforeTransport() async throws {
         UserDefaults.standard.set(true, forKey: "strictLocalMode")
         var calls = 0

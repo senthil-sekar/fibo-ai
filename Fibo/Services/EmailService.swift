@@ -16,19 +16,19 @@ class EmailService: NSObject, ObservableObject {
     @Published var isConnecting: Bool = false
     @Published var isSyncing: Bool = false
     @Published var syncProgress: Double = 0.0
+    @Published private(set) var syncStatus: String?
     @Published var lastError: String?
-    @Published var autoSyncEnabled: Bool = true
-    @Published var lastAutoSync: Date?
     /// Plain-language result of the most recent sync, shown in the email list.
     @Published var lastSyncSummary: String?
 
     private var modelContext: ModelContext
     private var authSession: ASWebAuthenticationSession?
     private var codeVerifier: String?
-    private var autoSyncTimer: Timer?
+    private var syncTask: Task<Void, Error>?
 
-    // Auto-sync interval (5 minutes)
-    private let autoSyncInterval: TimeInterval = 5 * 60
+    var canCancelSync: Bool { syncTask != nil }
+
+    func cancelSync() { syncTask?.cancel() }
 
     // Gmail OAuth Configuration - sourced from Config.local.xcconfig via Configuration.GoogleOAuth
     private let gmailClientId = Configuration.GoogleOAuth.clientID
@@ -56,55 +56,48 @@ class EmailService: NSObject, ObservableObject {
         self.modelContext = context
     }
 
-    // MARK: - Auto Sync
+    // MARK: - On-demand Gmail search
 
-    /// Start auto-sync timer for an account
-    func startAutoSync(for account: EmailAccount) {
-        guard autoSyncEnabled, !PrivacyPolicy.isStrict else { return }
-
-        stopAutoSync()
-
-        // Capture account ID to avoid Sendable issues
-        let accountId = account.id
-
-        autoSyncTimer = Timer.scheduledTimer(withTimeInterval: autoSyncInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self = self, !self.isSyncing else { return }
-
-                // Re-fetch account from database
-                let descriptor = FetchDescriptor<EmailAccount>()
-                guard let accounts = try? self.modelContext.fetch(descriptor),
-                    let currentAccount = accounts.first(where: { $0.id == accountId })
-                else {
-                    return
-                }
-
-                try? await self.syncEmails(for: currentAccount, limit: 100)
-                self.lastAutoSync = Date()
-            }
-        }
-
-        // Run immediately on first start
-        Task {
-            try? await syncEmails(for: account, limit: 100)
-            lastAutoSync = Date()
-        }
+    private func connectedGmailAccounts() throws -> [EmailAccount] {
+        try modelContext.fetch(FetchDescriptor<EmailAccount>(sortBy: [SortDescriptor(\.email)]))
+            .filter { $0.provider == .gmail && $0.isConnected }
     }
 
-    /// Stop auto-sync timer
-    func stopAutoSync() {
-        autoSyncTimer?.invalidate()
-        autoSyncTimer = nil
+    /// Fetch for the current answer only. No message bodies are saved or indexed here.
+    func readGmail(
+        _ request: GmailReadRequest,
+        transport: (URLRequest) async throws -> (Data, URLResponse) = { try await NetworkAccess.shared.data(for: $0) }
+    ) async throws -> [GmailMessage] {
+        try PrivacyPolicy.requireConnection()
+        let accounts = try connectedGmailAccounts()
+        guard !accounts.isEmpty else { throw EmailServiceError.accountNotConnected }
+        let excluded = AssistantStore.excludedIDs(in: modelContext)
+        let blocked = excluded.isEmpty ? [] : try modelContext.fetch(FetchDescriptor<EmailMessage>())
+            .filter { excluded.contains($0.id.uuidString) }
+        var messages: [GmailMessage] = []
+        for account in accounts {
+            try Task.checkCancellation()
+            let token = try await currentAccessToken(for: account)
+            let result = try await fetchMessages(
+                accessToken: token, limit: request.limit, query: request.query, trackProgress: false,
+                excluding: Set(blocked.filter { $0.account?.id == account.id }.map(\.messageId)),
+                transport: transport)
+            guard account.isConnected else { throw EmailServiceError.accountNotConnected }
+            if result.messages.isEmpty, result.failedCount > 0 { throw EmailServiceError.fetchFailed }
+            messages += result.messages
+        }
+        try PrivacyPolicy.requireConnection()
+        return Array(messages.sorted { $0.date > $1.date }.prefix(request.limit))
     }
 
-    /// Toggle auto-sync on/off
-    func toggleAutoSync(for account: EmailAccount) {
-        autoSyncEnabled.toggle()
-        if autoSyncEnabled {
-            startAutoSync(for: account)
-        } else {
-            stopAutoSync()
+    private func currentAccessToken(for account: EmailAccount) async throws -> String {
+        try PrivacyPolicy.requireConnection()
+        if let expiry = account.tokenExpiryDate, expiry <= Date().addingTimeInterval(30) {
+            try await refreshAccessToken(for: account)
         }
+        try Task.checkCancellation()
+        guard account.isConnected else { throw EmailServiceError.accountNotConnected }
+        return try account.getAccessToken()
     }
 
     // MARK: - Configuration Validation
@@ -139,14 +132,10 @@ class EmailService: NSObject, ObservableObject {
             // Step 3: Get user email from ID token or userinfo endpoint
             let userEmail = try await getUserEmail(accessToken: tokens.accessToken, idToken: tokens.idToken)
 
-            // Step 4: Create and save account
-            let account = EmailAccount(
-                email: userEmail,
-                provider: .gmail,
-                displayName: userEmail,
-                isConnected: true,
-                tokenExpiryDate: Date().addingTimeInterval(TimeInterval(tokens.expiresIn))
-            )
+            // Reconnecting should restore the existing account and its offline copies.
+            let accounts = try modelContext.fetch(FetchDescriptor<EmailAccount>())
+            let existing = accounts.first { $0.provider == .gmail && $0.email == userEmail }
+            let account = existing ?? EmailAccount(email: userEmail, provider: .gmail, displayName: userEmail)
 
             // Step 5: Save tokens securely in Keychain
             try account.saveTokens(
@@ -155,7 +144,10 @@ class EmailService: NSObject, ObservableObject {
                 idToken: tokens.idToken
             )
 
-            modelContext.insert(account)
+            account.isConnected = true
+            account.tokenExpiryDate = Date().addingTimeInterval(TimeInterval(tokens.expiresIn))
+            account.updatedAt = Date()
+            if existing == nil { modelContext.insert(account) }
             try modelContext.save()
 
             return account
@@ -374,9 +366,23 @@ class EmailService: NSObject, ObservableObject {
     /// auto-sync timer and a manual refresh can't import the same messages twice.
     func syncEmails(for account: EmailAccount, limit: Int = 50) async throws {
         guard !isSyncing else { return }
+        try await runCancellableSync(for: account, limit: limit)
+    }
+
+    private func runCancellableSync(for account: EmailAccount, limit: Int) async throws {
+        let task = Task { try await runSync(for: account, limit: limit) }
+        syncTask = task
         isSyncing = true
-        defer { isSyncing = false }
-        try await runSync(for: account, limit: limit)
+        defer {
+            syncTask = nil
+            syncStatus = nil
+            isSyncing = false
+        }
+        try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     private func runSync(for account: EmailAccount, limit: Int) async throws {
@@ -385,18 +391,17 @@ class EmailService: NSObject, ObservableObject {
         }
 
         syncProgress = 0.0
+        syncStatus = "Checking Gmail…"
+        lastSyncSummary = nil
         lastError = nil
 
         do {
-            // Refresh token if needed
-            if let expiryDate = account.tokenExpiryDate, expiryDate < Date() {
-                try await refreshAccessToken(for: account)
-            }
-
-            let accessToken = try account.getAccessToken()
-
+            try Task.checkCancellation()
+            try PrivacyPolicy.requireConnection()
+            let accessToken = try await currentAccessToken(for: account)
             let fetch = try await fetchMessages(accessToken: accessToken, limit: limit)
-            syncProgress = 0.3
+            syncStatus = "Preparing local import…"
+            syncProgress = 0.65
 
             // Skip anything already stored for this account, and any repeat
             // within this batch.
@@ -407,10 +412,11 @@ class EmailService: NSObject, ObservableObject {
             for message in fetch.messages where knownIds.insert(message.id).inserted {
                 newMessages.append(message)
             }
-            syncProgress = 0.4
-
             var indexFailed = 0
             for (index, message) in newMessages.enumerated() {
+                try Task.checkCancellation()
+                try PrivacyPolicy.requireConnection()
+                syncStatus = "Saving and indexing \(index + 1) of \(newMessages.count)…"
                 let emailMessage = EmailMessage(
                     messageId: message.id,
                     threadId: message.threadId,
@@ -441,9 +447,11 @@ class EmailService: NSObject, ObservableObject {
                     indexFailed += 1
                 }
 
-                syncProgress = 0.4 + (Double(index + 1) / Double(max(newMessages.count, 1))) * 0.5
+                syncProgress = 0.65 + Double(index + 1) / Double(newMessages.count) * 0.34
+                await Task.yield()
             }
 
+            try Task.checkCancellation()
             account.lastSyncDate = Date()
             account.updatedAt = Date()
             try modelContext.save()
@@ -456,6 +464,10 @@ class EmailService: NSObject, ObservableObject {
             }
             syncProgress = 1.0
         } catch {
+            if Task.isCancelled {
+                lastSyncSummary = "Sync stopped. Emails already saved were kept."
+                throw CancellationError()
+            }
             lastError = error.localizedDescription
             lastSyncSummary = "Sync failed: \(error.localizedDescription). Emails already saved were kept."
             throw error
@@ -557,7 +569,7 @@ class EmailService: NSObject, ObservableObject {
         syncProgress = 0.4
 
         // Step 3: Resync fresh (isSyncing is already held by this method)
-        try await runSync(for: account, limit: 100)
+        try await runCancellableSync(for: account, limit: 100)
 
     }
 
@@ -581,21 +593,32 @@ class EmailService: NSObject, ObservableObject {
     }
 
     /// Fetch up to `limit` of the newest messages, following page tokens.
-    /// A message whose details can't be downloaded is counted and skipped
-    /// instead of aborting the whole sync.
-    private func fetchMessages(accessToken: String, limit: Int) async throws
+    /// Skip deleted or malformed messages; surface connection and API failures.
+    func fetchMessages(
+        accessToken: String, limit: Int, query: String? = nil, trackProgress: Bool = true,
+        excluding excludedIDs: Set<String> = [],
+        transport: (URLRequest) async throws -> (Data, URLResponse) = { try await NetworkAccess.shared.data(for: $0) }
+    ) async throws
         -> (messages: [GmailMessage], failedCount: Int)
     {
+        guard limit > 0 else { return ([], 0) }
+        try PrivacyPolicy.requireConnection()
         var ids: [String] = []
         var pageToken: String?
+        var seenPageTokens = Set<String>()
+        if trackProgress { syncStatus = "Getting message list…" }
         repeat {
+            try Task.checkCancellation()
             var components = URLComponents(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages")!
             components.queryItems = [URLQueryItem(name: "maxResults", value: String(min(limit - ids.count, 500)))]
+            if let query { components.queryItems?.append(URLQueryItem(name: "q", value: query)) }
             if let pageToken { components.queryItems?.append(URLQueryItem(name: "pageToken", value: pageToken)) }
             var listRequest = URLRequest(url: components.url!)
+            listRequest.timeoutInterval = 15
             listRequest.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
 
-            let (listData, listResponse) = try await NetworkAccess.shared.data(for: listRequest)
+            let (listData, listResponse) = try await transport(listRequest)
+            try Task.checkCancellation()
             guard let httpResponse = listResponse as? HTTPURLResponse,
                 (200...299).contains(httpResponse.statusCode)
             else {
@@ -603,26 +626,39 @@ class EmailService: NSObject, ObservableObject {
             }
 
             let page = try JSONDecoder().decode(GmailMessageList.self, from: listData)
-            ids += (page.messages ?? []).map(\.id)
+            ids += (page.messages ?? []).map(\.id).filter { !excludedIDs.contains($0) }
             pageToken = page.nextPageToken
+            if let pageToken, !seenPageTokens.insert(pageToken).inserted {
+                throw EmailServiceError.fetchFailed
+            }
         } while pageToken != nil && ids.count < limit
 
         var messages: [GmailMessage] = []
         var failedCount = 0
-        for id in ids.prefix(limit) {
-            let messageURL = URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages/\(id)")!
+        let batch = ids.prefix(limit)
+        for (index, id) in batch.enumerated() {
+            try Task.checkCancellation()
+            try PrivacyPolicy.requireConnection()
+            if trackProgress { syncStatus = "Downloading \(index + 1) of \(batch.count) emails…" }
+            let messageURL = URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/messages")!.appendingPathComponent(id)
             var messageRequest = URLRequest(url: messageURL)
+            messageRequest.timeoutInterval = 15
             messageRequest.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
             do {
-                let (messageData, response) = try await NetworkAccess.shared.data(for: messageRequest)
-                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                let (messageData, response) = try await transport(messageRequest)
+                try Task.checkCancellation()
+                guard let http = response as? HTTPURLResponse else { throw EmailServiceError.fetchFailed }
+                if http.statusCode != 404 && http.statusCode != 410 && !(200...299).contains(http.statusCode) {
                     throw EmailServiceError.fetchFailed
                 }
-                let detail = try JSONDecoder().decode(GmailMessageDetail.self, from: messageData)
-                messages.append(parseGmailMessage(detail))
-            } catch {
+                if (200...299).contains(http.statusCode) {
+                    let detail = try JSONDecoder().decode(GmailMessageDetail.self, from: messageData)
+                    messages.append(parseGmailMessage(detail))
+                } else { failedCount += 1 }
+            } catch is DecodingError {
                 failedCount += 1
             }
+            if trackProgress { syncProgress = 0.65 * Double(index + 1) / Double(batch.count) }
         }
         return (messages, failedCount)
     }
@@ -635,7 +671,9 @@ class EmailService: NSObject, ObservableObject {
         let to = headers.first(where: { $0.name.lowercased() == "to" })?.value.components(separatedBy: ",") ?? []
 
         let date: Date
-        if let dateString = headers.first(where: { $0.name.lowercased() == "date" })?.value {
+        if let milliseconds = detail.internalDate.flatMap(Double.init) {
+            date = Date(timeIntervalSince1970: milliseconds / 1000)
+        } else if let dateString = headers.first(where: { $0.name.lowercased() == "date" })?.value {
             let formatter = DateFormatter()
             formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
             date = formatter.date(from: dateString) ?? Date()
@@ -667,50 +705,22 @@ class EmailService: NSObject, ObservableObject {
         )
     }
 
-    /// Extracts and decodes email body from Gmail payload
-    /// Gmail stores body either in payload.body.data or in nested payload.parts
+    /// Prefer inline plain text, including nested multipart alternatives. Skip attachments.
     private func extractEmailBody(from payload: GmailPayload) -> String? {
-        // First try: direct body data
-        if let bodyData = payload.body.data, !bodyData.isEmpty {
-            if let decoded = bodyData.base64URLDecoded() {
-                return stripHTML(decoded)
-            }
+        if let text = payload.body.data?.base64URLDecoded(), !text.isEmpty {
+            return payload.mimeType == "text/plain" ? text : stripHTML(text)
         }
+        let parts = payload.parts ?? []
+        return inlineText(in: parts, mimeType: "text/plain")
+            ?? inlineText(in: parts, mimeType: "text/html").map(stripHTML)
+    }
 
-        // Second try: look in parts (multipart emails)
-        if let parts = payload.parts {
-            // Prefer plain text over HTML
-            for part in parts {
-                if let mimeType = part.mimeType, mimeType == "text/plain" {
-                    if let data = part.body?.data, !data.isEmpty {
-                        if let decoded = data.base64URLDecoded() {
-                            return decoded
-                        }
-                    }
-                }
-            }
-
-            // Fall back to HTML if no plain text
-            for part in parts {
-                if let mimeType = part.mimeType, mimeType == "text/html" {
-                    if let data = part.body?.data, !data.isEmpty {
-                        if let decoded = data.base64URLDecoded() {
-                            return stripHTML(decoded)
-                        }
-                    }
-                }
-            }
-
-            // Try any part with body data
-            for part in parts {
-                if let data = part.body?.data, !data.isEmpty {
-                    if let decoded = data.base64URLDecoded() {
-                        return stripHTML(decoded)
-                    }
-                }
-            }
+    private func inlineText(in parts: [GmailPart], mimeType: String) -> String? {
+        for part in parts where part.filename?.isEmpty != false {
+            if part.mimeType == mimeType,
+               let text = part.body?.data?.base64URLDecoded(), !text.isEmpty { return text }
+            if let nested = part.parts, let text = inlineText(in: nested, mimeType: mimeType) { return text }
         }
-
         return nil
     }
 
@@ -735,6 +745,7 @@ class EmailService: NSObject, ObservableObject {
 
         var request = URLRequest(url: URL(string: gmailTokenURL)!)
         request.httpMethod = "POST"
+        request.timeoutInterval = 15
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
 
         let bodyParams = [
@@ -758,6 +769,8 @@ class EmailService: NSObject, ObservableObject {
         }
 
         let tokenResponse = try JSONDecoder().decode(TokenResponse.self, from: data)
+        try Task.checkCancellation()
+        guard account.isConnected else { throw EmailServiceError.accountNotConnected }
 
         // Save new access token to Keychain
         try KeychainService.shared.saveToken(
@@ -833,6 +846,7 @@ struct GmailMessageDetail: Codable {
     let labelIds: [String]
     let snippet: String
     let payload: GmailPayload
+    let internalDate: String?
 }
 
 struct GmailPayload: Codable {
@@ -855,6 +869,7 @@ struct GmailPart: Codable {
     let mimeType: String?
     let filename: String?
     let body: GmailBody?
+    let parts: [GmailPart]?
 }
 
 struct GmailMessage {

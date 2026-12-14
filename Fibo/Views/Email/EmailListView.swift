@@ -47,7 +47,7 @@ struct EmailListView: View {
                             Button {
                                 syncEmails(for: account)
                             } label: {
-                                Label("Sync Emails", systemImage: "arrow.clockwise")
+                                Label("Save Recent Emails for Offline Use", systemImage: "arrow.clockwise")
                             }
                             .disabled(emailService.isSyncing)
 
@@ -60,23 +60,13 @@ struct EmailListView: View {
 
                             Divider()
 
-                            Button {
-                                emailService.toggleAutoSync(for: account)
-                            } label: {
-                                Label(
-                                    emailService.autoSyncEnabled ? "Disable Auto-Sync" : "Enable Auto-Sync",
-                                    systemImage: emailService.autoSyncEnabled ? "clock.badge.checkmark" : "clock"
-                                )
-                            }
-
-                            Divider()
-
                             // Disconnect account
                             Button(role: .destructive) {
                                 disconnectAccount(account)
                             } label: {
                                 Label("Disconnect Account", systemImage: "person.crop.circle.badge.minus")
                             }
+                            .disabled(emailService.isSyncing)
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -92,17 +82,11 @@ struct EmailListView: View {
             .onAppear {
                 // Inject modelContext into services (available after view appears)
                 emailService.setModelContext(modelContext)
-                // Start auto-sync when view appears
-                if let account = accounts.first, account.isConnected {
-                    emailService.startAutoSync(for: account)
-                }
             }
-            .onDisappear {
-                emailService.stopAutoSync()
-            }
-            .overlay {
+            .safeAreaInset(edge: .top, spacing: 0) {
                 if emailService.isSyncing {
-                    syncProgressView
+                    EmailSyncStatusView(service: emailService)
+                        .padding().background(.regularMaterial)
                 }
             }
             .alert("Processing Complete", isPresented: $showProcessingAlert) {
@@ -129,7 +113,7 @@ struct EmailListView: View {
                     .font(.title2)
                     .fontWeight(.bold)
                 
-                Text("Connect your email account to start importing messages")
+                Text("Connect Gmail to search it directly from chat.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
@@ -157,11 +141,11 @@ struct EmailListView: View {
                 .foregroundStyle(.gray.gradient)
             
             VStack(spacing: 8) {
-                Text("No Messages Yet")
+                Text("No Offline Emails Saved")
                     .font(.title2)
                     .fontWeight(.bold)
                 
-                Text("Sync your emails to see them here")
+                Text("Ask Fibo about your Gmail in chat, or save recent messages for offline use.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
             }
@@ -188,17 +172,11 @@ struct EmailListView: View {
                     }
                 } else {
                     VStack(spacing: 12) {
-                        if emailService.isSyncing {
-                            ProgressView()
-                                .progressViewStyle(CircularProgressViewStyle())
-                            Text("Syncing...")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        } else {
+                        if !emailService.isSyncing {
                             Button {
                                 syncEmails(for: account)
                             } label: {
-                                Label("Sync Now", systemImage: "arrow.clockwise")
+                                Label("Save Recent Emails", systemImage: "arrow.clockwise")
                                     .font(.headline)
                                     .padding(.horizontal, 24)
                                     .padding(.vertical, 12)
@@ -208,11 +186,10 @@ struct EmailListView: View {
                             }
                         }
                         
-                        // Show last error if any
-                        if let error = emailService.lastError {
-                            Text(error)
+                        if let status = emailService.lastError ?? emailService.lastSyncSummary {
+                            Text(status)
                                 .font(.caption)
-                                .foregroundColor(.red)
+                                .foregroundColor(emailService.lastError == nil ? .secondary : .red)
                                 .multilineTextAlignment(.center)
                                 .padding(.horizontal)
                         }
@@ -266,34 +243,12 @@ struct EmailListView: View {
         }
     }
 
-    private var syncProgressView: some View {
-        ZStack {
-            Color.black.opacity(0.3)
-                .ignoresSafeArea()
-            
-            VStack(spacing: 16) {
-                ProgressView(value: emailService.syncProgress)
-                    .progressViewStyle(.linear)
-                    .frame(width: 200)
-                
-                Text("Syncing emails...")
-                    .font(.headline)
-                
-                Text("\(Int(emailService.syncProgress * 100))%")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-            }
-            .padding(32)
-            .background(Color(uiColor: .systemBackground))
-            .cornerRadius(16)
-            .shadow(radius: 20)
-        }
-    }
-    
     private func syncEmails(for account: EmailAccount) {
         Task {
             do {
                 try await emailService.syncEmails(for: account, limit: 50)
+            } catch is CancellationError {
+                // The inline status is enough for a user-initiated stop.
             } catch {
                 print("Sync failed: \(error.localizedDescription)")
                 errorMessage = "Sync failed: \(error.localizedDescription)"
@@ -306,6 +261,8 @@ struct EmailListView: View {
         Task {
             do {
                 try await emailService.syncEmails(for: account, limit: 200)
+            } catch is CancellationError {
+                // The inline status is enough for a user-initiated stop.
             } catch {
                 print("Full sync failed: \(error.localizedDescription)")
                 errorMessage = "Full sync failed: \(error.localizedDescription)"
@@ -330,6 +287,8 @@ struct EmailListView: View {
         Task {
             do {
                 try await emailService.clearAllEmailsAndResync(for: account)
+            } catch is CancellationError {
+                // The inline status is enough for a user-initiated stop.
             } catch {
                 print("Clear & resync failed: \(error.localizedDescription)")
                 errorMessage = "Clear & resync failed: \(error.localizedDescription)"

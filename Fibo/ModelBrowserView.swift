@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 struct ModelBrowserView: View {
     @AppStorage("localModelPath") private var localModelPath = ""
@@ -324,34 +325,14 @@ struct InferenceSettingsView: View {
                             .tag(size)
                     }
                 }
-                Stepper(
-                    value: $config.maxInputTokens,
-                    in: 512...maxInputLimit,
-                    step: 256
-                ) {
-                    HStack {
-                        Text("Max input tokens")
-                        Spacer()
-                        Text("\(config.effectiveInputTokens)")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .accessibilityIdentifier("MaxInputStepper")
-                .accessibilityValue("\(config.effectiveInputTokens)")
-                Stepper(
-                    value: $config.maxOutputTokens,
-                    in: 256...maxOutputLimit,
-                    step: 128
-                ) {
-                    HStack {
-                        Text("Max output tokens")
-                        Spacer()
-                        Text("\(config.maxOutputTokens)")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .accessibilityIdentifier("MaxOutputStepper")
-                .accessibilityValue("\(config.maxOutputTokens)")
+                InferenceIntegerStepper(
+                    title: "Max input tokens", value: $config.maxInputTokens,
+                    range: 512...maxInputLimit, step: 256,
+                    displayValue: "\(config.effectiveInputTokens)", identifier: "MaxInputStepper")
+                InferenceIntegerStepper(
+                    title: "Max output tokens", value: $config.maxOutputTokens,
+                    range: 256...maxOutputLimit, step: 128,
+                    displayValue: "\(config.maxOutputTokens)", identifier: "MaxOutputStepper")
             } header: {
                 Text("Context & Token Budget")
             } footer: {
@@ -372,16 +353,9 @@ struct InferenceSettingsView: View {
                         .accessibilityLabel("Temperature")
                 }
 
-                Stepper(value: $config.topK, in: 0...100, step: 5) {
-                    HStack {
-                        Text("Top-K")
-                        Spacer()
-                        Text(config.topK == 0 ? "Off" : "\(config.topK)")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .accessibilityIdentifier("TopKStepper")
-                .accessibilityValue(config.topK == 0 ? "Off" : "\(config.topK)")
+                InferenceIntegerStepper(
+                    title: "Top-K", value: $config.topK, range: 0...100, step: 5,
+                    displayValue: config.topK == 0 ? "Off" : "\(config.topK)", identifier: "TopKStepper")
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -420,5 +394,70 @@ struct InferenceSettingsView: View {
             if clean != updated { config = clean }
             InferenceConfig.save(clean)
         }
+    }
+}
+
+/// SwiftUI Stepper recursively resolves its automatic style on Designed-for-iPhone
+/// Mac builds. Keep the normal iOS control; bridge UIKit only on that destination.
+private struct InferenceIntegerStepper: View {
+    let title: String
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+    let step: Int
+    let displayValue: String
+    let identifier: String
+
+    private var label: some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(displayValue).foregroundStyle(.secondary)
+        }
+    }
+
+    var body: some View {
+        if ProcessInfo.processInfo.isiOSAppOnMac {
+            HStack(spacing: 12) {
+                label
+                NativeInferenceStepper(value: $value, range: range, step: step,
+                                       title: title, displayValue: displayValue, identifier: identifier)
+                    .frame(width: 94, height: 32)
+            }
+        } else {
+            Stepper(value: $value, in: range, step: step) { label }
+                .accessibilityIdentifier(identifier)
+                .accessibilityValue(displayValue)
+        }
+    }
+}
+
+private struct NativeInferenceStepper: UIViewRepresentable {
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+    let step: Int
+    let title: String
+    let displayValue: String
+    let identifier: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(value: $value) }
+    func makeUIView(context: Context) -> UIStepper {
+        let control = UIStepper()
+        control.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
+        return control
+    }
+    func updateUIView(_ control: UIStepper, context: Context) {
+        context.coordinator.value = $value
+        control.minimumValue = Double(range.lowerBound)
+        control.maximumValue = Double(range.upperBound)
+        control.stepValue = Double(step)
+        control.value = Double(value)
+        control.accessibilityLabel = title
+        control.accessibilityValue = displayValue
+        control.accessibilityIdentifier = identifier
+    }
+    final class Coordinator: NSObject {
+        var value: Binding<Int>
+        init(value: Binding<Int>) { self.value = value }
+        @objc func changed(_ control: UIStepper) { value.wrappedValue = Int(control.value) }
     }
 }
