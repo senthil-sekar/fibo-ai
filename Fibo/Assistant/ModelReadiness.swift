@@ -167,14 +167,34 @@ enum ModelFiles {
 @MainActor
 final class ModelReadiness: ObservableObject {
   static let shared = ModelReadiness()
+  private static let verifiedPathKey = "verifiedModelPath"
   @Published private(set) var checking = false
   @Published private(set) var checkedPath: String?
   @Published private(set) var status =
     "Select a model and run a readiness check on this device."
+
+  init() {
+    let saved = UserDefaults.standard.string(forKey: Self.verifiedPathKey)
+    if let saved, !saved.isEmpty {
+      checkedPath = saved
+    }
+  }
+
+  func markVerified(path: String) {
+    checkedPath = path
+    UserDefaults.standard.set(path, forKey: Self.verifiedPathKey)
+  }
+
+  func clearVerification(for path: String? = nil) {
+    if let path, checkedPath != path { return }
+    checkedPath = nil
+    UserDefaults.standard.removeObject(forKey: Self.verifiedPathKey)
+  }
+
   func check(path: String) async {
     guard !checking else { return }
     checking = true
-    checkedPath = nil
+    clearVerification()
     defer { checking = false }
     guard !path.isEmpty else {
       status = ModelFileAssessment.notSelected.message
@@ -196,7 +216,7 @@ final class ModelReadiness: ObservableObject {
         guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
           throw LLMError.emptyResponse
         }
-        checkedPath = path
+        markVerified(path: path)
         status =
           "Generation verified on this device (\(Int(Date().timeIntervalSince(start))) seconds)."
       } catch {

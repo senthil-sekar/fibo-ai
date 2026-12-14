@@ -97,9 +97,6 @@ struct TodayView: View {
                         }
                     }
                 }
-                Section("Reflect and prepare") {
-                    NavigationLink("Workflows and saved outputs") { AssistantLibraryView() }
-                }
                 if let error { Section { Text(error).foregroundStyle(.red) } }
             }
             .navigationTitle("Today")

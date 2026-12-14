@@ -60,8 +60,9 @@ enum Configuration {
 
     // MARK: - LLM Configuration
     enum LLM {
-        static let maxTokens = 2000
-        static let temperature = 0.7
+        static var inference: InferenceConfig { InferenceConfig.load() }
+        static var maxTokens: Int { inference.maxOutputTokens }
+        static var temperature: Double { inference.temperature }
 
         /// Identity and conversational guidance for substantive answers.
         static let persona = AssistantSafety.prompt + "\n" + """

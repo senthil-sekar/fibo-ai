@@ -278,3 +278,96 @@ struct ScheduleRule: Codable, Equatable {
         }
     }
 }
+
+/// On-device generation and context-budget settings, pre-tuned for daily mobile use.
+struct InferenceConfig: Codable, Equatable {
+    static let storageKey = "inferenceConfig"
+    static let tokenWindowOptions = [2048, 4096, 6144, 8192]
+
+    var tokenWindow: Int = 4096
+    var maxInputTokens: Int = 2048
+    var maxOutputTokens: Int = 1024
+    var temperature: Double = 0.7
+    var topK: Int = 40
+    var topP: Double = 0.9
+
+    static let dailyDefault = InferenceConfig()
+
+    /// Input token budget capped to leave room inside `tokenWindow`.
+    var effectiveInputTokens: Int {
+        let clampedWindow = min(max(tokenWindow, 2048), 8192)
+        let reserved = min(maxOutputTokens, clampedWindow / 2)
+        return min(max(maxInputTokens, 512), max(512, clampedWindow - reserved))
+    }
+
+    func sanitized() -> InferenceConfig {
+        let window = min(max(tokenWindow, 2048), 8192)
+        let output = min(max(maxOutputTokens, 256), min(4096, window))
+        let maxIn = max(512, window - min(output, window / 2))
+        let input = min(max(maxInputTokens, 512), maxIn)
+        let temp = min(max((temperature * 100).rounded() / 100, 0.0), 1.5)
+        let k = min(max(topK, 0), 200)
+        let p = min(max((topP * 100).rounded() / 100, 0.1), 1.0)
+        return InferenceConfig(
+            tokenWindow: window,
+            maxInputTokens: input,
+            maxOutputTokens: output,
+            temperature: temp,
+            topK: k,
+            topP: p
+        )
+    }
+
+    /// Approximate character budget for retrieved RAG context (~4 chars/token).
+    func maxContextCharacters(systemPromptChars: Int, questionChars: Int) -> Int {
+        let totalBudget = effectiveInputTokens * 4
+        let used = max(0, systemPromptChars + questionChars + 200)
+        return max(800, totalBudget - used)
+    }
+
+    /// Drops oldest history messages first so prompt + history + user message stay within input budget.
+    func trimHistory(
+        _ history: [[String: String]],
+        systemPrompt: String,
+        userMessage: String
+    ) -> [[String: String]] {
+        let totalBudget = effectiveInputTokens * 4
+        var remaining = max(0, totalBudget - systemPrompt.count - userMessage.count)
+        var kept: [[String: String]] = []
+        for entry in history.reversed() {
+            guard let content = entry["content"], !content.isEmpty else { continue }
+            let cost = content.count + 24
+            if cost <= remaining {
+                kept.append(entry)
+                remaining -= cost
+            } else if kept.isEmpty && remaining > 120 {
+                var clipped = entry
+                clipped["content"] = String(content.suffix(remaining - 24))
+                kept.append(clipped)
+                break
+            } else {
+                break
+            }
+        }
+        return kept.reversed()
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> InferenceConfig {
+        guard let data = defaults.data(forKey: storageKey),
+              let decoded = try? JSONDecoder().decode(InferenceConfig.self, from: data) else {
+            return .dailyDefault
+        }
+        return decoded.sanitized()
+    }
+
+    static func save(_ config: InferenceConfig, to defaults: UserDefaults = .standard) {
+        let clean = config.sanitized()
+        if let data = try? JSONEncoder().encode(clean) {
+            defaults.set(data, forKey: storageKey)
+        }
+    }
+
+    static func resetToDefaults(in defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: storageKey)
+    }
+}

@@ -63,21 +63,25 @@ final class FiboUITests: XCTestCase {
         app.buttons["Set up an on-device model"].tap()
         XCTAssertTrue(app.navigationBars["On-Device Models"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Run generation readiness check"].isEnabled)
+        XCTAssertTrue(app.staticTexts["Llama 3.2 1B"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Gemma 3 1B"].exists)
+        XCTAssertTrue(app.staticTexts["Qwen 3 1.7B"].exists)
         let advanced = app.switches["Show advanced models"]
         advanced.switches.firstMatch.tap()
         XCTAssertEqual(advanced.value as? String, "1")
         app.buttons["Quality"].tap()
+        XCTAssertTrue(app.staticTexts["Mistral 7B"].waitForExistence(timeout: 5))
         attachScreen(app, name: "Advanced model catalog")
         app.buttons["All"].tap()
         XCTAssertTrue(app.staticTexts["Llama 3.2 1B"].waitForExistence(timeout: 5))
     }
 
-    func testTodayWorkflowShortcutOpensLibrary() {
+    func testTodayOmitsRedundantLibraryShortcut() {
         let app = launchLocalApp()
         app.tabBars.buttons["Today"].tap()
-        let shortcut = app.buttons["Workflows and saved outputs"]
-        reveal(shortcut, in: app)
-        shortcut.tap()
+        XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Workflows and saved outputs"].exists)
+        app.tabBars.buttons["Library"].tap()
         XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Add"].exists)
     }
@@ -439,6 +443,34 @@ final class FiboUITests: XCTestCase {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    func testAdvancedInferenceSettingsControlsAndReset() {
+        let app = launchLocalApp()
+        app.buttons["Settings"].tap()
+        let advancedLink = app.buttons["Advanced Inference"]
+        reveal(advancedLink, in: app)
+        advancedLink.tap()
+        XCTAssertTrue(app.navigationBars["Advanced Inference"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Token window, 4096 (Default)"].exists || app.staticTexts["Token window"].exists)
+        let numericValue: (XCUIElement) -> String = {
+            ($0.value as? String ?? "").filter(\.isNumber)
+        }
+        XCTAssertEqual(numericValue(app.steppers["MaxInputStepper"]), "2048")
+        let outputStepper = app.steppers["MaxOutputStepper"]
+        XCTAssertEqual(numericValue(outputStepper), "1024")
+        XCTAssertEqual(numericValue(app.steppers["TopKStepper"]), "40")
+        XCTAssertTrue(app.sliders["Temperature"].exists)
+        XCTAssertTrue(app.sliders["Top-P"].exists)
+
+        outputStepper.buttons["MaxOutputStepper-Increment"].tap()
+        XCTAssertEqual(numericValue(outputStepper), "1152")
+        let reset = app.buttons["Reset to Daily Defaults"]
+        reveal(reset, in: app)
+        XCTAssertTrue(reset.isEnabled)
+        reset.tap()
+        XCTAssertEqual(numericValue(outputStepper), "1024")
+        XCTAssertFalse(reset.isEnabled)
     }
 
 }

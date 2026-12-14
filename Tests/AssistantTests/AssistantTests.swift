@@ -1341,4 +1341,53 @@ final class AssistantTests: XCTestCase {
         }
     }
 
+    func testModelReadinessPersistsAndClearsVerificationPath() {
+        let previous = UserDefaults.standard.string(forKey: "verifiedModelPath")
+        let previousChecked = ModelReadiness.shared.checkedPath
+        defer {
+            ModelReadiness.shared.clearVerification()
+            if let previous {
+                ModelReadiness.shared.markVerified(path: previous)
+            } else if let previousChecked {
+                ModelReadiness.shared.markVerified(path: previousChecked)
+            }
+        }
+        let samplePath = "/tmp/sample-model-dir"
+        ModelReadiness.shared.markVerified(path: samplePath)
+        XCTAssertEqual(ModelReadiness.shared.checkedPath, samplePath)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "verifiedModelPath"), samplePath)
+
+        ModelReadiness.shared.clearVerification(for: "/tmp/other-model-dir")
+        XCTAssertEqual(ModelReadiness.shared.checkedPath, samplePath)
+
+        ModelReadiness.shared.clearVerification(for: samplePath)
+        XCTAssertNil(ModelReadiness.shared.checkedPath)
+        XCTAssertNil(UserDefaults.standard.string(forKey: "verifiedModelPath"))
+    }
+
+    func testInferenceConfigSaveLoadAndResetToDailyDefaults() {
+        let previous = UserDefaults.standard.data(forKey: InferenceConfig.storageKey)
+        defer {
+            if let previous {
+                UserDefaults.standard.set(previous, forKey: InferenceConfig.storageKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: InferenceConfig.storageKey)
+            }
+        }
+        InferenceConfig.resetToDefaults()
+        XCTAssertEqual(Configuration.LLM.inference, InferenceConfig.dailyDefault)
+
+        let custom = InferenceConfig(
+            tokenWindow: 8192, maxInputTokens: 3072, maxOutputTokens: 1536,
+            temperature: 0.45, topK: 25, topP: 0.85)
+        InferenceConfig.save(custom)
+        let loaded = Configuration.LLM.inference
+        XCTAssertEqual(loaded, custom)
+        XCTAssertEqual(Configuration.LLM.maxTokens, 1536)
+        XCTAssertEqual(Configuration.LLM.temperature, 0.45, accuracy: 0.001)
+
+        InferenceConfig.resetToDefaults()
+        XCTAssertEqual(Configuration.LLM.inference, InferenceConfig.dailyDefault)
+    }
+
 }

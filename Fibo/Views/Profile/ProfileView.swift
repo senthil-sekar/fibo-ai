@@ -366,6 +366,7 @@ struct SettingsView: View {
 
     @StateObject private var rag = RAGService.shared
     @ObservedObject private var vectorStore = LocalVectorStore.shared
+    @ObservedObject private var readiness = ModelReadiness.shared
     @State private var showEmailConnection = false
     @State private var showEmailList = false
     @State private var indexStatus: String?
@@ -444,6 +445,9 @@ struct SettingsView: View {
                         ModelBrowserView()
                     }
                     modelStatusRow
+                    NavigationLink("Advanced Inference") {
+                        InferenceSettingsView()
+                    }
                 } header: {
                     Text("On-Device Model")
                 } footer: {
@@ -526,7 +530,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var modelStatusRow: some View {
-        if rag.isReady && ModelReadiness.shared.checkedPath == Configuration.LocalModel.path {
+        if rag.isReady && readiness.checkedPath == Configuration.LocalModel.path {
             Label("Ready · running on device", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
                 .font(.caption)

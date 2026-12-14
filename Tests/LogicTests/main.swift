@@ -89,5 +89,24 @@ check(publicWorkflowCopy.body.contains("Morning Brief"), "workflow notification 
 check(ConversationRouter.isActionRequest("Remind me to pay rent tomorrow at 9am"), "remind phrase routes to action")
 check(ConversationRouter.isActionRequest("Schedule a daily task to review notes"), "schedule phrase routes to action")
 
+// InferenceConfig defaults, clamping, and input history budget checks
+let defaultsConfig = InferenceConfig.dailyDefault
+check(defaultsConfig.tokenWindow == 4096 && defaultsConfig.maxInputTokens == 2048 && defaultsConfig.maxOutputTokens == 1024,
+      "daily default token budgets are 4096 / 2048 / 1024")
+check(abs(defaultsConfig.temperature - 0.7) < 0.001 && defaultsConfig.topK == 40 && abs(defaultsConfig.topP - 0.9) < 0.001,
+      "daily default sampling params are 0.7 temp, 40 topK, 0.9 topP")
+let extreme = InferenceConfig(tokenWindow: 1024, maxInputTokens: 9000, maxOutputTokens: 9000, temperature: 3.0, topK: -5, topP: 1.5).sanitized()
+check(extreme.tokenWindow == 2048 && extreme.maxOutputTokens == 2048 && extreme.maxInputTokens == 1024 && extreme.temperature == 1.5 && extreme.topK == 0 && extreme.topP == 1.0,
+      "sanitized clamps out-of-range inference parameters within window")
+let tightBudget = InferenceConfig(tokenWindow: 2048, maxInputTokens: 512, maxOutputTokens: 512, temperature: 0.7, topK: 40, topP: 0.9)
+let longHistory: [[String: String]] = [
+    ["role": "user", "content": String(repeating: "old ", count: 600)],
+    ["role": "assistant", "content": "Recent reply"],
+    ["role": "user", "content": "Recent question"],
+]
+let trimmedHistory = tightBudget.trimHistory(longHistory, systemPrompt: "System", userMessage: "Now")
+check(trimmedHistory.count == 2 && trimmedHistory.last?["content"] == "Recent question",
+      "trimHistory drops oldest message while keeping latest turns inside input budget")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
 if failures > 0 { exit(1) }

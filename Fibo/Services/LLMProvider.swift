@@ -161,7 +161,10 @@ struct LocalLLMProvider: LLMProvider {
                         try Task.checkCancellation()
                         let container = try await MLXModelCache.shared.container(forModelAt: modelPath)
 
-                        let prior: [Chat.Message] = history.compactMap { entry in
+                        let inference = Configuration.LLM.inference
+                        let boundedHistory = inference.trimHistory(
+                            history, systemPrompt: systemPrompt, userMessage: userMessage)
+                        let prior: [Chat.Message] = boundedHistory.compactMap { entry in
                             guard let role = entry["role"],
                                 let content = entry["content"], !content.isEmpty
                             else { return nil }
@@ -175,8 +178,11 @@ struct LocalLLMProvider: LLMProvider {
                         let session = ChatSession(
                             container, instructions: systemPrompt, history: prior,
                             generateParameters: GenerateParameters(
-                                maxTokens: Configuration.LLM.maxTokens, maxKVSize: 4096,
-                                temperature: Float(Configuration.LLM.temperature)))
+                                maxTokens: inference.maxOutputTokens,
+                                maxKVSize: inference.tokenWindow,
+                                temperature: Float(inference.temperature),
+                                topP: Float(inference.topP),
+                                topK: inference.topK))
                         for try await chunk in session.streamResponse(to: userMessage) {
                             continuation.yield(chunk)
                         }

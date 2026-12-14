@@ -18,7 +18,7 @@ struct ModelBrowserView: View {
     @State private var refreshToken = UUID()  // forces isInstalled re-evaluation
 
     private var visibleModels: [CatalogModel] {
-        let models = ModelCatalog.models.filter { showAdvanced || $0.tier == .fast || $0.isRecommended }
+        let models = ModelCatalog.models.filter { showAdvanced || $0.tier != .quality }
         guard let filter = tierFilter else { return models }
         return models.filter { $0.tier == filter }
     }
@@ -40,7 +40,15 @@ struct ModelBrowserView: View {
 
                     .padding(.bottom, 8)
 
-                LazyVStack(spacing: 12) {
+                VStack(spacing: 12) {
+                    if visibleModels.isEmpty {
+                        Text("Turn on “Show advanced models” above to view larger high-memory models.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                    }
                     ForEach(visibleModels) { model in
                         ModelCard(
                             model: model,
@@ -61,9 +69,9 @@ struct ModelBrowserView: View {
                             },
                             onDelete: { modelToDelete = model }
                         )
-                        .id(refreshToken)
                     }
                 }
+                .id(refreshToken)
                 .padding(.horizontal)
                 .padding(.bottom, 24)
             }
@@ -81,6 +89,7 @@ struct ModelBrowserView: View {
             Button("Delete", role: .destructive) {
                 if let model = modelToDelete {
                     try? downloadManager.uninstall(model)
+                    readiness.clearVerification(for: model.localDirectory.path)
                     if Configuration.LocalModel.path == model.localDirectory.path {
                         localModelPath = ""
                         // Don't keep the deleted model's weights resident.
@@ -105,7 +114,7 @@ struct ModelBrowserView: View {
             Image(systemName: "iphone.gen3")
                 .foregroundStyle(.secondary)
             Text(
-                "Model downloads need internet. Start with a small model; larger models require more memory. Verify generation on your iPhone or Apple silicon Mac."
+                "Fast (1B–1.7B) uses the least battery and RAM. Larger models need more memory and power. Verify generation on your iPhone or Apple silicon Mac."
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -292,5 +301,124 @@ private struct TierChip: View {
 #Preview {
     NavigationStack {
         ModelBrowserView()
+    }
+}
+
+struct InferenceSettingsView: View {
+    @State private var config = InferenceConfig.load()
+
+    private var maxInputLimit: Int {
+        max(512, config.tokenWindow - min(config.maxOutputTokens, config.tokenWindow / 2))
+    }
+
+    private var maxOutputLimit: Int {
+        min(4096, config.tokenWindow)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Token window", selection: $config.tokenWindow) {
+                    ForEach(InferenceConfig.tokenWindowOptions, id: \.self) { size in
+                        Text(size == InferenceConfig.dailyDefault.tokenWindow ? "\(size) (Default)" : "\(size)")
+                            .tag(size)
+                    }
+                }
+                Stepper(
+                    value: $config.maxInputTokens,
+                    in: 512...maxInputLimit,
+                    step: 256
+                ) {
+                    HStack {
+                        Text("Max input tokens")
+                        Spacer()
+                        Text("\(config.effectiveInputTokens)")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("MaxInputStepper")
+                .accessibilityValue("\(config.effectiveInputTokens)")
+                Stepper(
+                    value: $config.maxOutputTokens,
+                    in: 256...maxOutputLimit,
+                    step: 128
+                ) {
+                    HStack {
+                        Text("Max output tokens")
+                        Spacer()
+                        Text("\(config.maxOutputTokens)")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("MaxOutputStepper")
+                .accessibilityValue("\(config.maxOutputTokens)")
+            } header: {
+                Text("Context & Token Budget")
+            } footer: {
+                Text(
+                    "Sets KV-cache window size, max prompt + history budget (~\(config.effectiveInputTokens * 4) chars), and max reply length. Smaller budgets save RAM and battery."
+                )
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Temperature")
+                        Spacer()
+                        Text(String(format: "%.2f", config.temperature))
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $config.temperature, in: 0.0...1.5, step: 0.05)
+                        .accessibilityLabel("Temperature")
+                }
+
+                Stepper(value: $config.topK, in: 0...100, step: 5) {
+                    HStack {
+                        Text("Top-K")
+                        Spacer()
+                        Text(config.topK == 0 ? "Off" : "\(config.topK)")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("TopKStepper")
+                .accessibilityValue(config.topK == 0 ? "Off" : "\(config.topK)")
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Top-P")
+                        Spacer()
+                        Text(String(format: "%.2f", config.topP))
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $config.topP, in: 0.1...1.0, step: 0.05)
+                        .accessibilityLabel("Top-P")
+                }
+            } header: {
+                Text("Sampling")
+            } footer: {
+                Text(
+                    "Lower temperature gives steadier factual replies; higher values add variety. Top-K and Top-P bound candidate tokens."
+                )
+            }
+
+            Section {
+                Button("Reset to Daily Defaults") {
+                    config = .dailyDefault
+                    InferenceConfig.resetToDefaults()
+                }
+                .disabled(config == .dailyDefault)
+            } footer: {
+                Text(
+                    "Daily defaults: 4096 window · 2048 input · 1024 output · 0.70 temp · Top-K 40 · Top-P 0.90."
+                )
+            }
+        }
+        .navigationTitle("Advanced Inference")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: config) { _, updated in
+            let clean = updated.sanitized()
+            if clean != updated { config = clean }
+            InferenceConfig.save(clean)
+        }
     }
 }
