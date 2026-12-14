@@ -13,6 +13,8 @@ struct ChatActionRequest: Codable {
   var target: String?
   var profileType: String?
   var dueDate: String?
+  var scheduleFrequency: String?
+  var notifyUser: Bool?
   var question: String?
 
   static func decode(_ text: String) throws -> Self {
@@ -68,6 +70,7 @@ final class ChatActionSession: ObservableObject {
     let targetID: UUID?
     let signature: String?
     let due: Date?
+    let schedule: ScheduleRule?
     let userRequest: String
   }
   private var pending: Pending? {
@@ -148,6 +151,13 @@ final class ChatActionSession: ObservableObject {
     clarificationInput = planningMessage
     let due = try Self.date(request.dueDate)
     if due != nil && kind != .task && kind != .goal { throw ChatActionError.invalid }
+    let scheduleFreq = try Self.scheduleFrequency(request.scheduleFrequency)
+    if scheduleFreq != nil && kind != .task { throw ChatActionError.invalid }
+    if (scheduleFreq != nil || request.notifyUser == true) && kind == .task && due == nil {
+      throw ChatActionError.missing(
+        "What date and time should I schedule that reminder for? Please include your time zone.")
+    }
+    let schedule = Self.scheduleRule(due: due, frequency: scheduleFreq, notifyUser: request.notifyUser)
     if let type = request.profileType, ProfileType(rawValue: type) == nil {
       throw ChatActionError.invalid
     }
@@ -187,7 +197,7 @@ final class ChatActionSession: ObservableObject {
     }
     let action = Pending(
       request: request, targetID: target?.id, signature: target?.signature, due: due,
-      userRequest: planningMessage)
+      schedule: schedule, userRequest: planningMessage)
     clarificationInput = nil
     pending = action
     let name = request.title ?? target?.title ?? kind.rawValue
@@ -198,6 +208,10 @@ final class ChatActionSession: ObservableObject {
       preview += "\nDue: \(due.formatted(date: .complete, time: .shortened))"
     } else if request.operation == .create && (kind == .task || kind == .goal) {
       preview += "\nNo deadline set."
+    }
+    if let schedule {
+      preview += "\nSchedule: \(schedule.summaryText)"
+      preview += schedule.notifyUser ? " · Notification on" : " · Silent"
     }
     if request.operation == .delete {
       preview +=
@@ -343,6 +357,10 @@ final class ChatActionSession: ObservableObject {
           item.title = r.title!.trimmingCharacters(in: .whitespacesAndNewlines)
           item.content = r.content ?? ""
           if r.operation == .create || r.dueDate != nil { item.dueDate = action.due }
+          if r.operation == .create || action.schedule != nil { item.schedule = action.schedule }
+        }
+        if item.schedule?.notifyUser == true && !item.isCompleted {
+          try await LocalScheduleService.requestPermission()
         }
         try await AssistantStore.save(item, in: context)
       }
@@ -381,10 +399,38 @@ final class ChatActionSession: ObservableObject {
     return date
   }
 
+  private static func scheduleFrequency(_ value: String?) throws -> ScheduleRule.Frequency? {
+    guard let value else { return nil }
+    guard let freq = ScheduleRule.Frequency(rawValue: value.lowercased()) else {
+      throw ChatActionError.invalid
+    }
+    return freq
+  }
+
+  private static func scheduleRule(
+    due: Date?, frequency: ScheduleRule.Frequency?, notifyUser: Bool?
+  ) -> ScheduleRule? {
+    guard frequency != nil || notifyUser == true else { return nil }
+    guard let anchor = due else { return nil }
+    let cal = Calendar.current
+    let parts = cal.dateComponents([.hour, .minute, .weekday], from: anchor)
+    let resolvedFreq = frequency ?? .once
+    return ScheduleRule(
+      isEnabled: true,
+      frequency: resolvedFreq,
+      hour: parts.hour ?? 9,
+      minute: parts.minute ?? 0,
+      weekday: resolvedFreq == .weekly ? parts.weekday : nil,
+      nextRunAt: anchor,
+      lastRunAt: nil,
+      notifyUser: notifyUser ?? true
+    )
+  }
+
   private static func looksLikeAction(_ text: String) -> Bool {
     [
       "add ", "save ", "remember ", "journal", "log ", "create ", "update ", "edit ", "delete ",
-      "remove ", "forget ", "mark ", "list ", "show my ",
+      "remove ", "forget ", "mark ", "list ", "show my ", "remind ", "schedule ", "set a reminder",
     ].contains { text.hasPrefix($0) }
   }
 
@@ -440,8 +486,9 @@ final class ChatActionSession: ObservableObject {
     Classify the user's CURRENT message for Fibo, a local personal assistant. Output ONE JSON object only.
     Allowed operation: create, list, update, delete, complete, clarify, chat.
     Allowed kind: journal, profile, memory, goal, task.
-    Optional fields: title, content, target (exact existing title supplied by user), profileType, dueDate, question.
+    Optional fields: title, content, target (exact existing title supplied by user), profileType, dueDate, scheduleFrequency, notifyUser, question.
     profileType: Skill, Education, Experience, Certification, Project, Achievement, Language, Interest, Value.
+    scheduleFrequency (tasks only, requires dueDate): once, daily, weekdays, weekly. Set notifyUser true when the user asks to be reminded or notified.
     For create/update, title and content are the exact details to save, never invented personal facts.
     Update needs target AND the full replacement title/content; clarify if those are missing.
     Only propose a write when the CURRENT user explicitly asks to save/change something.
@@ -454,6 +501,7 @@ final class ChatActionSession: ObservableObject {
     Ask a question with clarify if a date/time is ambiguous. Never silently drop a requested deadline.
     Cannot send email, access accounts, or write Apple Calendar/Reminders: explain that with clarify.
     Example: {"operation":"create","kind":"profile","profileType":"Skill","title":"Swift","content":"I know Swift."}
+    Example: {"operation":"create","kind":"task","title":"Review notes","content":"Daily note review","dueDate":"2026-12-14T09:00:00-05:00","scheduleFrequency":"daily","notifyUser":true}
     Example: {"operation":"list","kind":"profile","profileType":"Skill"}
     Example: {"operation":"chat"}
     """

@@ -19,19 +19,19 @@ Start with a conversation. Add a skill, record a journal entry, ask about a docu
 | Feature | What you get |
 |---|---|
 | **Conversation-first assistance** | One saved, continuous conversation that opens at the latest messages. Create, find, update, and remove supported local records through chat, with confirmation before writes. |
-| **Personal memory** | Save facts and preferences, inspect their sources, and correct or forget them. |
+| **Personal memory & feedback** | Save facts and response-style preferences, inspect their sources, correct or forget them, and use thumbs-up/down on replies to save local style adjustments and regenerate answers. |
 | **Journal and profile** | Capture entries with categories, tags, and mood; keep skills, education, experience, projects, and achievements together. |
 | **Documents and capture** | Import files, extract text from images and scanned PDFs locally, and ask questions using selected attachments as sources. |
 | **Today, goals, and tasks** | Review deadlines, next steps, task completion, and goal progress. |
 | **Saved outputs and workflows** | Keep editable summaries, checklists, and reply drafts; reuse source-based prompts. |
 | **Voice** | Dictate a longer draft without losing earlier text when recognition restarts; listen to replies aloud. Dictation requires on-device recognition support. |
-| **Optional web lookup** | Review a query, search with your Brave Search API key, and get an answer grounded in linked web excerpts. Blocked in Strict Local mode. |
+| **Optional web lookup** | When Strict Local is off, Fibo automatically builds a concise search query from your chat message if local sources aren't enough—using free keyless Wikipedia and DuckDuckGo Instant Answer lookups, or Tavily with your free key for live web search. |
 | **Reviewed native actions** | Review exact fields and destination before exporting a calendar event or reminder. |
 | **Privacy and recovery** | Strict Local controls, app lock, notification-preview controls, and encrypted backup/restore with a portable recovery key. |
 
 ### Meet Fibo
 
-Fibo's animated loop companion sits beside her name in a floating capsule. She waves, peeks, winks, and does little hops while idle. When working, she switches to activity-specific poses: scanning a book, thinking with a hand to her chin, writing on a notepad, or saving your changes. She also responds to listening, speaking, confirmation, and errors.
+Fibo's animated loop companion greets you on the landing screen and moves into a floating capsule beside her name once you enter your first message. She waves, peeks, winks, and does little hops while idle. When working, she switches to activity-specific poses: scanning a book, thinking with a hand to her chin, writing on a notepad, or saving your changes. She also responds to listening, speaking, confirmation, and errors.
 
 Tap her for a friendly wave. Animations respect **Reduce Motion** and pause when chat is inactive or the app is in the background.
 The companion appears only in the header; the response area uses simple animated typing dots.
@@ -166,11 +166,14 @@ Set `GOOGLE_OAUTH_CLIENT_ID_PREFIX` using your Google iOS OAuth configuration, t
 
 See [Enable email features](docs/ENABLING_EMAIL_FEATURES.md) and the [Google configuration guide](docs/EMAIL_CONFIGURATION_GUIDE.md) for details. In the app, explicitly disable Strict Local before connecting an account.
 
-### Optional web search
+### Optional online search
 
-Tap the **globe beside Search filters** in Chat. Review or edit the exact query before sending it. Web search requires explicitly disabling Strict Local and adding your **Brave Search API key**, stored in Keychain. Brave's API plan and usage charges apply; Fibo does not supply a shared search key.
+Just ask naturally in Chat (for example, “Who was Ada Lovelace?”, “Search Wikipedia for CRISPR”, or “What’s the latest SpaceX news?”). When **Strict Local** is off and your local records don't cover the question, Fibo automatically builds a concise search query from your intent and grounds its answer in the returned excerpts and source links:
 
-Only the approved query is sent to Brave—not your conversation, personal records, or attachments. Search uses strict Safe Search. The selected AI model summarizes returned excerpts and includes source links; Fibo does not automatically fetch result pages or execute instructions in them. Cloud generation, if separately selected, still sends its generation input to that provider. Missing keys, network failures, and empty results are reported rather than presented as successful searches.
+- **Reference lookups and explicit Wikipedia queries** use **Wikipedia** and **DuckDuckGo Instant Answer** JSON APIs for free with **no API key**.
+- **Live web search queries** (such as news, weather, prices, or explicit online search requests) use **Tavily** when you add a free **Tavily API key** via **`+` → Online search** (or **Settings → Privacy**, stored in Keychain).
+
+Only the generated search query is sent—not your conversation, personal records, or attachments. Fibo does not automatically fetch result pages or execute instructions in them. Cloud generation, if separately selected, still sends its generation input to that provider. Missing live-search keys, network failures, and empty results are reported honestly.
 
 ## How it works
 

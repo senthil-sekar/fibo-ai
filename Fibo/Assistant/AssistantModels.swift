@@ -18,6 +18,7 @@ final class AssistantRecord {
     var referenceData: Data?
     var externalID: String?
     var externalKind: String?
+    var scheduleData: Data?
 
     init(kind: RecordKind, title: String, content: String = "", references: [ChatContext] = []) {
         self.kind = kind.rawValue
@@ -31,12 +32,19 @@ final class AssistantRecord {
         get { referenceData.flatMap { try? JSONDecoder().decode([ChatContext].self, from: $0) } ?? [] }
         set { referenceData = try? JSONEncoder().encode(newValue) }
     }
+    var schedule: ScheduleRule? {
+        get { scheduleData.flatMap { try? JSONDecoder().decode(ScheduleRule.self, from: $0) } }
+        set { scheduleData = newValue.flatMap { try? JSONEncoder().encode($0) } }
+    }
     var sourceID: String { id.uuidString }
     var recallText: String {
         var text = title + "\n" + content
         if kind == "goal" || kind == "task" {
             text += "\nStatus: " + (isCompleted ? "completed" : "open")
             if let dueDate { text += "\nUser-confirmed deadline: " + dueDate.ISO8601Format() }
+        }
+        if let schedule, schedule.isEnabled {
+            text += "\nSchedule: " + schedule.summaryText
         }
         return text
     }

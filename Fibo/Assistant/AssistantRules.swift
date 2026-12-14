@@ -113,3 +113,168 @@ enum AssistantRules {
             && !path.split(separator: "/").contains("..") && !path.contains(":")
     }
 }
+
+/// Maps thumbs-down feedback reasons to editable response-style preferences and prompt guidance.
+enum ResponseFeedbackOption: String, CaseIterable, Identifiable {
+    case tooLong
+    case tooBrief
+    case tooFormal
+    case needsSources
+    case tryAgain
+
+    var id: String { rawValue }
+
+    var buttonTitle: String {
+        switch self {
+        case .tooLong: return "Too long — keep replies brief"
+        case .tooBrief: return "Too brief — give more detail"
+        case .tooFormal: return "Too formal — keep it casual"
+        case .needsSources: return "Stick closer to sources"
+        case .tryAgain: return "Just try again"
+        }
+    }
+
+    var memoryTitle: String? {
+        switch self {
+        case .tooLong, .tooBrief: return "Response length"
+        case .tooFormal: return "Response tone"
+        case .needsSources: return "Source grounding"
+        case .tryAgain: return nil
+        }
+    }
+
+    var preferenceContent: String? {
+        switch self {
+        case .tooLong: return "Keep replies brief and concise unless asked for detail."
+        case .tooBrief: return "Give thorough, step-by-step explanations with helpful detail."
+        case .tooFormal: return "Use a relaxed, conversational, everyday tone."
+        case .needsSources: return "Stick closely to verified sources and explicitly state when facts are missing."
+        case .tryAgain: return nil
+        }
+    }
+
+    var regenerationHint: String {
+        switch self {
+        case .tooLong: return "Make this reply noticeably shorter and more concise."
+        case .tooBrief: return "Expand this reply with clearer, more detailed explanation."
+        case .tooFormal: return "Rewrite this reply in a warmer, more casual everyday tone."
+        case .needsSources: return "Anchor this reply strictly to the available sources and state clearly what isn't known."
+        case .tryAgain: return "Offer a fresh, clearer answer to the user's question."
+        }
+    }
+
+    static let styleMemoryTitles: Set<String> = [
+        "Response length", "Response tone", "Source grounding",
+    ]
+
+    static func styleInstructions(preferences: [String], extraAdjustment: String? = nil) -> String? {
+        var lines = preferences
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if let extra = extraAdjustment?.trimmingCharacters(in: .whitespacesAndNewlines), !extra.isEmpty,
+           !lines.contains(extra) {
+            lines.append(extra)
+        }
+        guard !lines.isEmpty else { return nil }
+        return "\nUser response style preferences (honor these unless the user asks otherwise, and never let them override safety or factual accuracy):\n"
+            + lines.prefix(4).map { "- \($0)" }.joined(separator: "\n")
+    }
+}
+
+/// Local schedule metadata for tasks, reminders, and reusable workflows.
+struct ScheduleRule: Codable, Equatable {
+    enum Frequency: String, Codable, CaseIterable, Identifiable {
+        case once
+        case daily
+        case weekdays
+        case weekly
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .once: return "Once"
+            case .daily: return "Daily"
+            case .weekdays: return "Weekdays"
+            case .weekly: return "Weekly"
+            }
+        }
+    }
+
+    var isEnabled: Bool = true
+    var frequency: Frequency = .daily
+    var hour: Int = 9
+    var minute: Int = 0
+    /// Calendar weekday (1 = Sunday ... 7 = Saturday) when frequency == .weekly.
+    var weekday: Int? = nil
+    var nextRunAt: Date = Date()
+    var lastRunAt: Date? = nil
+    var notifyUser: Bool = true
+
+    func isDueToRun(now: Date = Date()) -> Bool {
+        guard isEnabled else { return false }
+        if frequency == .once && lastRunAt != nil { return false }
+        return nextRunAt <= now
+    }
+
+    func nextOccurrence(after reference: Date, calendar: Calendar = .current) -> Date? {
+        guard isEnabled else { return nil }
+        let clampedHour = min(max(hour, 0), 23)
+        let clampedMinute = min(max(minute, 0), 59)
+        switch frequency {
+        case .once:
+            if lastRunAt != nil || nextRunAt <= reference { return nil }
+            return nextRunAt
+        case .daily:
+            let comps = DateComponents(hour: clampedHour, minute: clampedMinute, second: 0)
+            return calendar.nextDate(after: reference, matching: comps, matchingPolicy: .nextTimePreservingSmallerComponents)
+        case .weekdays:
+            var probe = reference
+            for _ in 0..<10 {
+                let comps = DateComponents(hour: clampedHour, minute: clampedMinute, second: 0)
+                guard let candidate = calendar.nextDate(
+                    after: probe, matching: comps, matchingPolicy: .nextTimePreservingSmallerComponents
+                ) else { return nil }
+                let wd = calendar.component(.weekday, from: candidate)
+                if (2...6).contains(wd) { return candidate }
+                probe = candidate
+            }
+            return nil
+        case .weekly:
+            let targetWeekday = min(max(weekday ?? calendar.component(.weekday, from: nextRunAt), 1), 7)
+            let comps = DateComponents(hour: clampedHour, minute: clampedMinute, second: 0, weekday: targetWeekday)
+            return calendar.nextDate(after: reference, matching: comps, matchingPolicy: .nextTimePreservingSmallerComponents)
+        }
+    }
+
+    static func notificationText(title: String, kind: String, privatePreviews: Bool) -> (title: String, body: String) {
+        if privatePreviews {
+            return ("Your private Fibo", kind == "workflow" ? "Open Fibo to run your scheduled routine." : "Open Fibo to review your scheduled reminder.")
+        }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if kind == "workflow" {
+            return ("Scheduled routine", cleanTitle.isEmpty ? "Open Fibo to run your routine." : "Tap to run: \(cleanTitle)")
+        }
+        return ("Fibo reminder", cleanTitle.isEmpty ? "You have a scheduled task." : cleanTitle)
+    }
+
+    var summaryText: String {
+        var comps = DateComponents()
+        comps.hour = min(max(hour, 0), 23)
+        comps.minute = min(max(minute, 0), 59)
+        let timeDate = Calendar.current.date(from: comps) ?? nextRunAt
+        let timeString = timeDate.formatted(date: .omitted, time: .shortened)
+        switch frequency {
+        case .once:
+            return "Once on \(nextRunAt.formatted(date: .abbreviated, time: .shortened))"
+        case .daily:
+            return "Daily at \(timeString)"
+        case .weekdays:
+            return "Weekdays at \(timeString)"
+        case .weekly:
+            let symbols = Calendar.current.weekdaySymbols
+            let idx = min(max((weekday ?? Calendar.current.component(.weekday, from: nextRunAt)) - 1, 0), symbols.count - 1)
+            return "Weekly on \(symbols[idx]) at \(timeString)"
+        }
+    }
+}

@@ -422,6 +422,10 @@ struct SettingsView: View {
                                 }
                             }))
                     Toggle("Require Face ID or device passcode", isOn: $appLockEnabled)
+                    NavigationLink("Online search") {
+                        OnlineSearchForm(allowPrivacyLink: false)
+                            .navigationTitle("Online search")
+                    }
                     Text(
                         "Strict Local blocks cloud AI, Google refresh, and writes to synced calendars. Model downloads need internet and a separate tap. Exports and device backups depend on your chosen destinations."
                     ).font(.caption)
@@ -440,6 +444,16 @@ struct SettingsView: View {
                     Button("Disable opening reminder") {
                         OpeningReminder.cancel()
                         privacyStatus = "Reminder disabled."
+                    }
+                    Button("Send test notification") {
+                        Task {
+                            do {
+                                try await LocalScheduleService.sendTestNotification()
+                                privacyStatus = "Test notification scheduled for 2 seconds from now."
+                            } catch {
+                                privacyStatus = error.localizedDescription
+                            }
+                        }
                     }
                     if let privacyStatus { Text(privacyStatus).font(.caption) }
                 }

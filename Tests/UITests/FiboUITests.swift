@@ -36,7 +36,8 @@ final class FiboUITests: XCTestCase {
         app.buttons["Next"].tap()
         XCTAssertTrue(app.staticTexts["Ask Anything"].waitForExistence(timeout: 5))
         app.buttons["Get Started"].tap()
-        XCTAssertTrue(app.staticTexts["FiboChatTitle"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.images["FiboCompanion"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.otherElements["FiboChatHeader"].exists)
         XCTAssertTrue(app.tabBars.buttons["AI Chat"].isSelected)
         app.tabBars.buttons["Today"].tap()
         XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 10))
@@ -51,7 +52,7 @@ final class FiboUITests: XCTestCase {
         ]
         app.launch()
         XCTAssertTrue(app.staticTexts["Your private Fibo"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.staticTexts["FiboChatTitle"].isHittable)
+        XCTAssertFalse(app.images["FiboCompanion"].isHittable)
         XCTAssertFalse(app.tabBars.buttons["Library"].isHittable)
         attachScreen(app, name: "Locked library privacy shield")
     }
@@ -223,28 +224,47 @@ final class FiboUITests: XCTestCase {
 
     func testWebSearchRequiresExplicitPrivacyChoice() {
         let app = launchLocalApp()
-        app.buttons["Search web"].tap()
-        XCTAssertTrue(app.navigationBars["Search the web"].waitForExistence(timeout: 5))
+        app.buttons["Attach files"].tap()
+        XCTAssertTrue(app.buttons["Online search"].waitForExistence(timeout: 5))
+        app.buttons["Online search"].tap()
+        XCTAssertTrue(app.navigationBars["Online search"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Privacy settings"].exists)
-        XCTAssertFalse(app.buttons["Search this query"].isEnabled)
-        app.navigationBars.buttons["Cancel"].tap()
+        XCTAssertFalse(app.textFields["Search query"].exists)
+        app.navigationBars.buttons["Done"].tap()
         XCTAssertTrue(app.images["FiboCompanion"].isHittable)
+    }
+
+    func testWebSearchKeylessReferenceAndLiveTavilyGate() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-isOnboarded", "YES", "-strictLocalMode", "NO", "-appLockEnabled", "NO", "-localModelPath", "",
+        ]
+        app.launch()
+        XCTAssertTrue(app.buttons["Attach files"].waitForExistence(timeout: 10))
+        app.buttons["Attach files"].tap()
+        XCTAssertTrue(app.buttons["Online search"].waitForExistence(timeout: 5))
+        app.buttons["Online search"].tap()
+        XCTAssertTrue(app.navigationBars["Online search"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Privacy settings"].exists)
+        XCTAssertFalse(app.textFields["Search query"].exists)
+        XCTAssertTrue(app.buttons["Save Tavily key"].exists)
+        XCTAssertFalse(app.buttons["Save Tavily key"].isEnabled)
+        attachScreen(app, name: "Online search settings sheet")
+        app.navigationBars.buttons["Done"].tap()
     }
 
     func testChatHeaderFloatsOverScrollingContent() {
         let app = launchLocalApp()
-        let header = app.otherElements["FiboChatHeader"].firstMatch
+        let companion = app.images["FiboCompanion"].firstMatch
         let content = app.scrollViews["ChatContent"].firstMatch
-        XCTAssertTrue(header.waitForExistence(timeout: 10))
+        XCTAssertTrue(companion.waitForExistence(timeout: 10))
+        XCTAssertTrue(companion.isHittable)
+        XCTAssertFalse(app.otherElements["FiboChatHeader"].exists)
+        XCTAssertFalse(app.staticTexts["FiboChatTitle"].exists)
         XCTAssertTrue(content.exists)
-        XCTAssertGreaterThan(header.frame.maxY, content.frame.minY)
-        XCTAssertLessThan(header.frame.width, content.frame.width)
-        let originalHeader = header.frame
         content.swipeUp()
-        XCTAssertEqual(header.frame, originalHeader)
-        XCTAssertGreaterThan(header.frame.maxY, content.frame.minY)
-        XCTAssertTrue(app.images["FiboCompanion"].isHittable)
-        attachScreen(app, name: "Floating capsule over transparent chat header")
+        XCTAssertFalse(app.otherElements["FiboChatHeader"].exists)
+        attachScreen(app, name: "Animated Fibo companion on empty landing screen")
     }
 
     func testChatModelSetupGateAndAboutAttribution() {
@@ -256,7 +276,8 @@ final class FiboUITests: XCTestCase {
         XCTAssertFalse(app.navigationBars.buttons["square.and.pencil"].exists)
         XCTAssertTrue(app.buttons["Attach files"].exists)
         app.tabBars.buttons["AI Chat"].tap()
-        XCTAssertTrue(app.staticTexts["FiboChatTitle"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.images["FiboCompanion"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["FiboChatTitle"].exists)
         XCTAssertTrue(app.staticTexts["AI not ready"].exists)
         let field = app.textFields["Ask me anything..."]
         field.tap()
@@ -265,7 +286,7 @@ final class FiboUITests: XCTestCase {
         attachScreen(app, name: "Chat model setup gate")
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.staticTexts["FiboChatTitle"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.images["FiboCompanion"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.tabBars.buttons["AI Chat"].isSelected)
         app.tabBars.buttons["Today"].tap()
         XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 10))
@@ -329,7 +350,7 @@ final class FiboUITests: XCTestCase {
             "-isOnboarded", "YES", "-strictLocalMode", "YES", "-appLockEnabled", "NO",
         ]
         app.launch()
-        XCTAssertTrue(app.staticTexts["FiboChatTitle"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.images["FiboCompanion"].waitForExistence(timeout: 15))
         app.tabBars.buttons["Library"].tap()
         XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 5))
         app.buttons["Add"].tap()
@@ -368,7 +389,7 @@ final class FiboUITests: XCTestCase {
             "-isOnboarded", "YES", "-strictLocalMode", "YES", "-appLockEnabled", "NO",
         ]
         app.launch()
-        XCTAssertTrue(app.staticTexts["FiboChatTitle"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.images["FiboCompanion"].waitForExistence(timeout: 15))
         app.tabBars.buttons["Library"].tap()
         app.buttons["Add"].tap()
         app.buttons["Add goal"].tap()

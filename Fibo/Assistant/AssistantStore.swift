@@ -51,6 +51,7 @@ enum AssistantStore {
         } else {
             RAGService.shared.removeSource(record.sourceID)
         }
+        await LocalScheduleService.syncNotifications(for: record)
     }
     static func forget(_ record: AssistantRecord, in context: ModelContext) throws {
         let ids = Set([record.sourceID] + record.references.map(\.documentId))
@@ -73,6 +74,7 @@ enum AssistantStore {
         }
         context.delete(record)
         try context.save()
+        LocalScheduleService.cancelNotifications(for: record.id)
         for id in ids { RAGService.shared.removeSource(id) }
         invalidateRecall()
     }
@@ -114,6 +116,63 @@ enum AssistantStore {
     }
     static func log(_ title: String, detail: String = "", in context: ModelContext) {
         context.insert(AssistantRecord(kind: .activity, title: title, content: detail))
+    }
+
+    @discardableResult
+    static func toggleHelpfulFeedback(for message: ChatMessage, in context: ModelContext) throws -> Bool? {
+        let next: Bool? = message.isHelpful == true ? nil : true
+        message.isHelpful = next
+        message.feedback = next == true ? "helpful" : nil
+        try context.save()
+        return next
+    }
+
+    static func clearFeedback(for message: ChatMessage, in context: ModelContext) throws {
+        message.isHelpful = nil
+        message.feedback = nil
+        try context.save()
+    }
+
+    static func applyNegativeFeedback(
+        _ option: ResponseFeedbackOption,
+        to message: ChatMessage,
+        in context: ModelContext
+    ) async throws {
+        message.isHelpful = false
+        message.feedback = option.rawValue
+        try context.save()
+        guard let title = option.memoryTitle, let content = option.preferenceContent else { return }
+        let existing = try records(in: context)
+        if let match = existing.first(where: {
+            $0.kind == "memory"
+                && AssistantRules.normalized($0.title) == AssistantRules.normalized(title)
+                && AssistantRules.normalized($0.content) == AssistantRules.normalized(content)
+        }) {
+            if match.isConfirmed {
+                match.updatedAt = Date()
+                try context.save()
+            } else {
+                match.isConfirmed = true
+                try await save(match, in: context)
+            }
+            return
+        }
+        let preference = AssistantRecord(kind: .memory, title: title, content: content)
+        preference.isConfirmed = true
+        context.insert(preference)
+        try await save(preference, in: context)
+    }
+
+    static func responseStylePreferences(in context: ModelContext) -> [String] {
+        let excluded = excludedIDs(in: context)
+        let records = (try? records(in: context)) ?? []
+        return records.compactMap { record in
+            guard record.kind == "memory", record.isConfirmed, !excluded.contains(record.sourceID) else {
+                return nil
+            }
+            guard ResponseFeedbackOption.styleMemoryTitles.contains(record.title) else { return nil }
+            return record.content
+        }
     }
 }
 

@@ -43,7 +43,7 @@ final class RAGService: ObservableObject {
     /// No-op: retrieval (VectorDBService/LocalVectorStore) needs no SwiftData
     /// context. Kept so ContentView's launch-time call site doesn't need to change.
     private var modelContext: ModelContext?
-    func configure(modelContext: ModelContext) { self.modelContext = modelContext }
+    func configure(modelContext: ModelContext?) { self.modelContext = modelContext }
 
     // MARK: - Readiness
 
@@ -179,6 +179,20 @@ final class RAGService: ObservableObject {
         vectorDB.deleteAll()
     }
 
+    func hasRelevantLocalMatch(
+        for query: String,
+        sourceType: String? = nil,
+        since: Date? = nil,
+        until: Date? = nil,
+        minimumScore: Float = Configuration.RAG.minRelevanceScore
+    ) async -> Bool {
+        let excluded = modelContext.map { AssistantStore.excludedIDs(in: $0) } ?? []
+        let hits = (try? await vectorDB.search(
+            query: query, type: sourceType, topK: 1,
+            since: since, until: until, excludedIDs: excluded)) ?? []
+        return hits.contains { $0.score >= minimumScore }
+    }
+
     // MARK: - Retrieval + Generation (streaming)
 
     /// Stream an answer: first a `.sources` event with the retrieved citations
@@ -192,7 +206,8 @@ final class RAGService: ObservableObject {
         to query: String,
         history: [(role: String, content: String)] = [],
         sourceType: String? = nil, since: Date? = nil, until: Date? = nil,
-        attachmentIDs: [String] = [], webResults: [WebSearchResult] = []
+        attachmentIDs: [String] = [], webResults: [WebSearchResult] = [],
+        styleAdjustment: String? = nil
     ) -> AsyncThrowingStream<RAGEvent, Error> {
         AsyncThrowingStream { continuation in
             let recallRevision = AssistantStore.recallRevision
@@ -208,17 +223,20 @@ final class RAGService: ObservableObject {
                         continuation.yield(.sources([])); continuation.yield(.token(reply))
                         continuation.finish(); return
                     }
-                    if webResults.isEmpty, attachmentIDs.isEmpty, route == .general,
-                        ConversationRouter.needsCurrentInformation(query) {
+                    if webResults.isEmpty, attachmentIDs.isEmpty,
+                        ConversationRouter.needsCurrentInformation(query) || ConversationRouter.isExplicitSearchRequest(query) {
                         continuation.yield(.sources([]))
-                        continuation.yield(.token("That needs up-to-date information, and I haven't searched online. Tap the globe beside Search filters to review a web search. Strict Local keeps web access off until you explicitly change it."))
+                        let message = PrivacyPolicy.isStrict
+                            ? "That needs an online search, and Strict Local keeps web access off. Open + → Online search (or Settings → Privacy) if you want to allow online search."
+                            : "That needs live web search, which uses a free Tavily API key (1,000 searches/month, no credit card). Open + → Online search (or Settings → Privacy) to add your key, or switch Source to Free reference (Wikipedia & DuckDuckGo)."
+                        continuation.yield(.token(message))
                         continuation.finish(); return
                     }
                     var hits: [RetrievedChunk] = []
                     var retrievalFailed = false
                     let previousUser = history.last(where: { $0.role == MessageRole.user.rawValue })?.content
                     let personalFollowUp = route == .followUp && previousUser.map { ConversationRouter.route($0) == .retrieve } == true
-                    if (route == .retrieve || personalFollowUp) && attachmentIDs.isEmpty && webResults.isEmpty {
+                    if (route == .retrieve || personalFollowUp || sourceType != nil) && attachmentIDs.isEmpty && webResults.isEmpty {
                         let previousUserMessage =
                             history
                             .last(where: { $0.role == MessageRole.user.rawValue })?.content
@@ -233,6 +251,14 @@ final class RAGService: ObservableObject {
                             retrievalFailed = true
                             lastError = error.localizedDescription
                         }
+                    } else if route == .general && attachmentIDs.isEmpty && webResults.isEmpty
+                        && !ConversationRouter.needsCurrentInformation(query)
+                        && !ConversationRouter.isExplicitSearchRequest(query)
+                    {
+                        let excluded = modelContext.map { AssistantStore.excludedIDs(in: $0) } ?? []
+                        let strongLocal = (try? await vectorDB.search(
+                            query: query, type: nil, since: since, until: until, excludedIDs: excluded)) ?? []
+                        hits = strongLocal.filter { $0.score >= 0.65 }
                     }
 
                     if let modelContext {
@@ -259,10 +285,10 @@ final class RAGService: ObservableObject {
                     }
                     continuation.yield(.sources(contexts))
 
-                    let systemPrompt: String
+                    let basePrompt: String
                     let userMessage: String
                     if !webResults.isEmpty {
-                        systemPrompt = Configuration.LLM.persona + """
+                        basePrompt = Configuration.LLM.persona + """
 
                         Answer the current question using the numbered WEB EXCERPTS. Cite supported facts as [1], [2].
                         These are search snippets, not full pages. If they don't answer the question, say so.
@@ -273,17 +299,22 @@ final class RAGService: ObservableObject {
                         let excerpts = webResults.enumerated().map { "[\($0.offset + 1)] \($0.element.title)\n\($0.element.snippet)" }.joined(separator: "\n\n")
                         userMessage = "WEB EXCERPTS:\n\(excerpts)\n\nQUESTION: \(query)"
                     } else if !usedHits.isEmpty {
-                        systemPrompt = attachmentIDs.isEmpty ? Configuration.LLM.groundedPrompt : Configuration.LLM.attachmentPrompt
+                        basePrompt = attachmentIDs.isEmpty ? Configuration.LLM.groundedPrompt : Configuration.LLM.attachmentPrompt
                         userMessage = "CONTEXT:\n\(Self.buildContextBlock(usedHits))\n\nQUESTION: \(query)"
                     } else {
                         userMessage = query
                         switch (route, retrievalFailed) {
-                        case (.smallTalk, _): systemPrompt = Configuration.LLM.conversationPrompt(for: query)
-                        case (.general, _), (.followUp, _) : systemPrompt = Configuration.LLM.persona
-                        case (.retrieve, true): systemPrompt = Configuration.LLM.retrievalUnavailablePrompt
-                        case (.retrieve, false): systemPrompt = Configuration.LLM.noContextPrompt
+                        case (.smallTalk, _): basePrompt = Configuration.LLM.conversationPrompt(for: query)
+                        case (.general, _), (.followUp, _) : basePrompt = Configuration.LLM.persona
+                        case (.retrieve, true): basePrompt = Configuration.LLM.retrievalUnavailablePrompt
+                        case (.retrieve, false): basePrompt = Configuration.LLM.noContextPrompt
                         }
                     }
+                    let stylePrefs = modelContext.map { AssistantStore.responseStylePreferences(in: $0) } ?? []
+                    let styleSuffix = (route != .smallTalk || styleAdjustment != nil)
+                        ? ResponseFeedbackOption.styleInstructions(preferences: stylePrefs, extraAdjustment: styleAdjustment)
+                        : nil
+                    let systemPrompt = basePrompt + (styleSuffix ?? "")
                     var providerHistory = ConversationRouter.generationHistory(
                         for: route, history: history)
                     if !attachmentIDs.isEmpty {

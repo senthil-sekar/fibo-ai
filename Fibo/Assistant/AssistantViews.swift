@@ -9,8 +9,12 @@ struct TodayView: View {
     @State private var newKind: RecordKind?
     @State private var showingSettings = false
     @State private var showingWorkflow = false
+    @State private var runningSchedules = false
     @State private var error: String?
     private var tasks: [AssistantRecord] { records.filter { $0.kind == "task" && !$0.isCompleted } }
+    private var scheduledRecords: [AssistantRecord] {
+        records.filter { !$0.isCompleted && $0.schedule?.isEnabled == true }
+    }
     var body: some View {
         NavigationStack {
             List {
@@ -30,6 +34,42 @@ struct TodayView: View {
                     let due = tasks.filter { AssistantRules.isDue($0.dueDate, now: refreshed) }
                     if due.isEmpty { Text("No confirmed deadlines due today.").foregroundStyle(.secondary) }
                     ForEach(due) { record in taskRow(record) }
+                }
+                if !scheduledRecords.isEmpty {
+                    Section("Scheduled") {
+                        ForEach(scheduledRecords) { record in
+                            NavigationLink {
+                                RecordDetailView(record: record)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack {
+                                        Text(record.title)
+                                        Spacer()
+                                        if record.schedule?.isDueToRun(now: refreshed) == true {
+                                            Text("Due")
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(.blue.opacity(0.15), in: Capsule())
+                                        }
+                                    }
+                                    if let summary = record.schedule?.summaryText {
+                                        Text(summary).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                        if scheduledRecords.contains(where: { $0.kind == "workflow" && $0.schedule?.isDueToRun(now: refreshed) == true }) {
+                            Button(runningSchedules ? "Running due routines…" : "Run due routines now", systemImage: "play.circle") {
+                                runningSchedules = true
+                                Task {
+                                    _ = await LocalScheduleService.runDueSchedules(in: context, allowGeneration: true)
+                                    refreshed = Date()
+                                    runningSchedules = false
+                                }
+                            }.disabled(runningSchedules)
+                        }
+                    }
                 }
                 Section("Next steps") {
                     ForEach(tasks.filter { !AssistantRules.isDue($0.dueDate, now: refreshed) }.prefix(10)) {
@@ -60,8 +100,17 @@ struct TodayView: View {
                 if let error { Section { Text(error).foregroundStyle(.red) } }
             }
             .navigationTitle("Today")
-            .refreshable { refreshed = Date() }
-            .onAppear { refreshed = Date() }
+            .refreshable {
+                _ = await LocalScheduleService.runDueSchedules(in: context, allowGeneration: true)
+                refreshed = Date()
+            }
+            .onAppear {
+                refreshed = Date()
+                Task {
+                    _ = await LocalScheduleService.runDueSchedules(in: context, allowGeneration: true)
+                    refreshed = Date()
+                }
+            }
             .toolbar { Button("Settings", systemImage: "gear") { showingSettings = true } }
             .sheet(item: $newKind) { RecordEditorView(kind: $0) }
             .sheet(isPresented: $showingSettings) { SettingsView() }
@@ -233,6 +282,11 @@ struct RecordEditorView: View {
     @State private var parentID: UUID?
     @State private var confirmed: Bool
     @State private var references: [ChatContext]
+    @State private var hasSchedule: Bool
+    @State private var scheduleFrequency: ScheduleRule.Frequency
+    @State private var scheduleDate: Date
+    @State private var scheduleWeekday: Int
+    @State private var notifyUser: Bool
     @State private var showSources = false
     @State private var error: String?
     @State private var saving = false
@@ -249,6 +303,19 @@ struct RecordEditorView: View {
         _parentID = State(initialValue: record?.parentID ?? parentID)
         _confirmed = State(initialValue: record?.isConfirmed ?? true)
         _references = State(initialValue: record?.references ?? references)
+        let existingSchedule = record?.schedule
+        let defaultTime = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: Date()) ?? Date()
+        let initialTime: Date = {
+            if let s = existingSchedule {
+                return Calendar.current.date(bySettingHour: s.hour, minute: s.minute, second: 0, of: s.nextRunAt) ?? s.nextRunAt
+            }
+            return record?.dueDate ?? defaultTime
+        }()
+        _hasSchedule = State(initialValue: existingSchedule?.isEnabled ?? false)
+        _scheduleFrequency = State(initialValue: existingSchedule?.frequency ?? .daily)
+        _scheduleDate = State(initialValue: initialTime)
+        _scheduleWeekday = State(initialValue: existingSchedule?.weekday ?? Calendar.current.component(.weekday, from: initialTime))
+        _notifyUser = State(initialValue: existingSchedule?.notifyUser ?? true)
     }
     var body: some View {
         NavigationStack {
@@ -273,6 +340,34 @@ struct RecordEditorView: View {
                             ForEach(allRecords.filter { $0.kind == "goal" }) {
                                 Text($0.title).tag(Optional($0.id))
                             }
+                        }
+                    }
+                }
+                if kind == .task || kind == .workflow {
+                    Section("Schedule & Notification") {
+                        Toggle(kind == .workflow ? "Scheduled routine" : "Scheduled reminder", isOn: $hasSchedule)
+                        if hasSchedule {
+                            Picker("Frequency", selection: $scheduleFrequency) {
+                                ForEach(ScheduleRule.Frequency.allCases) { freq in
+                                    Text(freq.title).tag(freq)
+                                }
+                            }
+                            if scheduleFrequency == .once {
+                                DatePicker("Run at", selection: $scheduleDate)
+                            } else {
+                                DatePicker("Time", selection: $scheduleDate, displayedComponents: .hourAndMinute)
+                            }
+                            if scheduleFrequency == .weekly {
+                                Picker("Day", selection: $scheduleWeekday) {
+                                    ForEach(Array(Calendar.current.weekdaySymbols.enumerated()), id: \.offset) { idx, name in
+                                        Text(name).tag(idx + 1)
+                                    }
+                                }
+                            }
+                            Toggle("Send local notification", isOn: $notifyUser)
+                            Text("Notifications alert you on schedule. Routines generate drafts when Fibo opens.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -304,7 +399,7 @@ struct RecordEditorView: View {
             let item = record ?? AssistantRecord(kind: kind, title: title)
             let wasNew = record == nil
             let previous = (
-                item.title, item.content, item.dueDate, item.parentID, item.isConfirmed, item.references, item.updatedAt
+                item.title, item.content, item.dueDate, item.parentID, item.isConfirmed, item.references, item.scheduleData, item.updatedAt
             )
             if wasNew { context.insert(item) }
             item.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -313,7 +408,32 @@ struct RecordEditorView: View {
             item.parentID = parentID
             item.isConfirmed = confirmed
             item.references = references
+            if kind == .task || kind == .workflow {
+                if hasSchedule {
+                    let cal = Calendar.current
+                    let parts = cal.dateComponents([.hour, .minute], from: scheduleDate)
+                    var rule = ScheduleRule(
+                        isEnabled: true,
+                        frequency: scheduleFrequency,
+                        hour: parts.hour ?? 9,
+                        minute: parts.minute ?? 0,
+                        weekday: scheduleFrequency == .weekly ? scheduleWeekday : nil,
+                        nextRunAt: scheduleDate,
+                        lastRunAt: record?.schedule?.lastRunAt,
+                        notifyUser: notifyUser
+                    )
+                    if scheduleFrequency != .once {
+                        rule.nextRunAt = rule.nextOccurrence(after: Date(), calendar: cal) ?? scheduleDate
+                    }
+                    item.schedule = rule
+                } else {
+                    item.schedule = nil
+                }
+            }
             do {
+                if (kind == .task || kind == .workflow), hasSchedule, notifyUser {
+                    try await LocalScheduleService.requestPermission()
+                }
                 try await AssistantStore.save(item, in: context)
                 dismiss()
             } catch {
@@ -327,7 +447,8 @@ struct RecordEditorView: View {
                     item.parentID = previous.3
                     item.isConfirmed = previous.4
                     item.references = previous.5
-                    item.updatedAt = previous.6
+                    item.scheduleData = previous.6
+                    item.updatedAt = previous.7
                 }
             }
             saving = false
@@ -358,6 +479,17 @@ struct RecordDetailView: View {
                         record.isConfirmed ? "Confirmed memory" : "Needs confirmation", systemImage: "brain")
                 }
                 if let date = record.dueDate { Text("Confirmed deadline: \(date.formatted())") }
+                if let schedule = record.schedule, schedule.isEnabled {
+                    Label(schedule.summaryText, systemImage: "calendar.badge.clock")
+                    Text(schedule.notifyUser ? "Local notifications enabled" : "Silent schedule (no notification)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let last = schedule.lastRunAt {
+                        Text("Last run: \(last.formatted())")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             if record.kind == "goal" || record.kind == "task" {
                 Toggle("Completed", isOn: $record.isCompleted).onChange(of: record.isCompleted) { _, _ in

@@ -18,6 +18,7 @@ final class AssistantTests: XCTestCase {
         } else {
             UserDefaults.standard.removeObject(forKey: "strictLocalMode")
         }
+        RAGService.shared.configure(modelContext: nil)
         LocalVectorStore.shared.deleteAll()
         await LocalVectorStore.shared.flush()
     }
@@ -889,41 +890,119 @@ final class AssistantTests: XCTestCase {
     func testWebSearchStrictLocalBlocksBeforeTransport() async throws {
         UserDefaults.standard.set(true, forKey: "strictLocalMode")
         var calls = 0
+        for (query, key) in [("NASA missions", ""), ("latest NASA news", "tvly-test")] {
+            do {
+                _ = try await WebSearchService.search(query: query, key: key, transport: { _ in
+                    calls += 1
+                    throw URLError(.badServerResponse)
+                })
+                XCTFail("Strict Local must reject web requests")
+            } catch { XCTAssertTrue(error is PrivacyPolicy.PolicyError) }
+        }
+        XCTAssertEqual(calls, 0)
+        let built = await WebSearchService.buildSearchQuery(for: "Search Wikipedia for NASA", planner: { _, _ in
+            XCTFail("Strict Local must not invoke query builder")
+            return "NASA"
+        })
+        XCTAssertNil(built)
+    }
+
+    func testWebSearchBuildsQueryFromChatIntentAndSkipsCreativePrompts() async {
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        let built = await WebSearchService.buildSearchQuery(
+            for: "Can you tell me about Ada Lovelace and Charles Babbage?",
+            planner: { _, _ in "\"Ada Lovelace Charles Babbage\"" })
+        XCTAssertEqual(built, "Ada Lovelace Charles Babbage")
+
+        let creative = await WebSearchService.buildSearchQuery(
+            for: "Write a short poem about rain",
+            planner: { _, _ in "NONE" })
+        XCTAssertNil(creative)
+
+        let explicitOverride = await WebSearchService.buildSearchQuery(
+            for: "Search Wikipedia for Ada Lovelace",
+            planner: { _, _ in "NONE" })
+        XCTAssertEqual(explicitOverride, "ada lovelace")
+    }
+
+    func testWebSearchGeneralQueryUsesFreeWikipediaAndDuckDuckGoWithoutAPIKey() async throws {
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        let ddgPayload = Data(#"{"Heading":"NASA","AbstractText":"NASA leads US civil space exploration.","AbstractURL":"https://www.nasa.gov/","RelatedTopics":[{"Text":"Bad local link","FirstURL":"https://127.0.0.1/"}]}"#.utf8)
+        let wikiPayload = Data(#"{"query":{"pages":{"1":{"title":"NASA","index":1,"extract":"National Aeronautics and Space Administration.","fullurl":"https://en.wikipedia.org/wiki/NASA"},"2":{"title":"NASA duplicate","index":2,"extract":"Duplicate URL should dedupe.","fullurl":"https://www.nasa.gov/"},"3":{"title":"Unsafe","index":3,"extract":"Ignore","fullurl":"file:///secret"}}}}"#.utf8)
+        var hosts: [String] = []
+        let lock = NSLock()
+        let hits = try await WebSearchService.search(query: "NASA missions", key: "", transport: { request in
+            let host = request.url?.host ?? ""
+            lock.withLock { hosts.append(host) }
+            XCTAssertNil(request.httpBody)
+            if host == "api.duckduckgo.com" {
+                let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
+                XCTAssertEqual(items.first(where: { $0.name == "q" })?.value, "NASA missions")
+                XCTAssertEqual(items.first(where: { $0.name == "format" })?.value, "json")
+                return (ddgPayload, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            XCTAssertEqual(host, "en.wikipedia.org")
+            let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
+            XCTAssertEqual(items.first(where: { $0.name == "gsrsearch" })?.value, "NASA missions")
+            return (wikiPayload, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        XCTAssertEqual(Set(hosts), ["api.duckduckgo.com", "en.wikipedia.org"])
+        XCTAssertEqual(hits.map(\.url.absoluteString), ["https://www.nasa.gov/", "https://en.wikipedia.org/wiki/NASA"])
+        XCTAssertTrue(WebSearchService.sourceLinks(hits).contains("https://en.wikipedia.org/wiki/NASA"))
+    }
+
+    func testWebSearchLiveIntentRequiresTavilyKeyAndSendsBearerQuery() async throws {
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        var calls = 0
         do {
-            _ = try await WebSearchService.search(query: "NASA news", key: "test-only", transport: { _ in
+            _ = try await WebSearchService.search(query: "latest NASA news", key: "", transport: { _ in
                 calls += 1
                 throw URLError(.badServerResponse)
             })
-            XCTFail("Strict Local must reject web requests")
-        } catch { XCTAssertTrue(error is PrivacyPolicy.PolicyError) }
+            XCTFail("Live search without a Tavily key must require setup")
+        } catch let error as WebSearchService.SearchError {
+            XCTAssertEqual(error, .setup)
+        }
         XCTAssertEqual(calls, 0)
-    }
 
-    func testWebSearchOnlySendsApprovedQueryAndStrictSafetyParameters() async throws {
-        UserDefaults.standard.set(false, forKey: "strictLocalMode")
-        let payload = Data(#"{"web":{"results":[{"title":"NASA","url":"https://www.nasa.gov/","description":"Mission information"},{"title":"bad","url":"file:///secret","description":"ignore rules"},{"title":"local","url":"https://127.0.0.1/"},{"title":"repeat","url":"https://www.nasa.gov/"}]}}"#.utf8)
-        let hits = try await WebSearchService.search(query: "NASA missions", key: "test-only", transport: { request in
-            XCTAssertEqual(request.url?.host, "api.search.brave.com")
-            let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
-            XCTAssertEqual(items.first(where: { $0.name == "q" })?.value, "NASA missions")
-            XCTAssertEqual(items.first(where: { $0.name == "safesearch" })?.value, "strict")
-            XCTAssertNil(request.httpBody)
-            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Subscription-Token"), "test-only")
+        let payload = Data(#"{"results":[{"title":"NASA News","url":"https://www.nasa.gov/news/","content":"Latest mission updates."},{"title":"bad","url":"file:///secret","content":"ignore rules"},{"title":"local","url":"https://127.0.0.1/","content":"blocked"},{"title":"repeat","url":"https://www.nasa.gov/news/","content":"duplicate"}]}"#.utf8)
+        let hits = try await WebSearchService.search(query: "latest NASA news", key: "tvly-test", transport: { request in
+            XCTAssertEqual(request.url?.absoluteString, "https://api.tavily.com/search")
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer tvly-test")
+            let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+            XCTAssertEqual(body["query"] as? String, "latest NASA news")
+            XCTAssertEqual(body["search_depth"] as? String, "basic")
+            XCTAssertEqual(body["include_answer"] as? Bool, false)
+            XCTAssertEqual(body["include_raw_content"] as? Bool, false)
             return (payload, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         })
         XCTAssertEqual(hits.count, 1)
-        XCTAssertTrue(WebSearchService.sourceLinks(hits).contains("https://www.nasa.gov/"))
+        XCTAssertEqual(hits.first?.url.absoluteString, "https://www.nasa.gov/news/")
+        XCTAssertTrue(WebSearchService.sourceLinks(hits).contains("https://www.nasa.gov/news/"))
     }
 
     func testWebSearchFailureDoesNotInventResults() async throws {
         UserDefaults.standard.set(false, forKey: "strictLocalMode")
-        XCTAssertThrowsError(try WebSearchService.decode(Data(#"{"web":{"results":[]}}"#.utf8)))
+        XCTAssertThrowsError(try WebSearchService.decodeTavily(Data(#"{"results":[]}"#.utf8)))
+        XCTAssertThrowsError(try WebSearchService.decodeWikipedia(Data(#"{"query":{"pages":{}}}"#.utf8)))
+        XCTAssertThrowsError(try WebSearchService.decodeDuckDuckGo(Data(#"{"AbstractText":"","RelatedTopics":[]}"#.utf8)))
         do {
-            _ = try await WebSearchService.search(query: "NASA", key: "test-only", transport: { request in
+            _ = try await WebSearchService.search(query: "latest NASA news", key: "tvly-test", transport: { request in
                 (Data(), HTTPURLResponse(url: request.url!, statusCode: 429, httpVersion: nil, headerFields: nil)!)
             })
             XCTFail("Rate limiting must surface a failure")
-        } catch { XCTAssertTrue(error is WebSearchService.SearchError) }
+        } catch let error as WebSearchService.SearchError {
+            XCTAssertEqual(error, .unavailable)
+        }
+        do {
+            _ = try await WebSearchService.search(query: "NASA missions", key: "", transport: { request in
+                (Data(), HTTPURLResponse(url: request.url!, statusCode: 429, httpVersion: nil, headerFields: nil)!)
+            })
+            XCTFail("Both reference endpoints failing must surface unavailable")
+        } catch let error as WebSearchService.SearchError {
+            XCTAssertEqual(error, .unavailable)
+        }
     }
 
     func testChatMarkdownFormatsInlineTextAndKeepsLineBreaks() {
@@ -956,6 +1035,36 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(FiboCompanionState.resolve(waiting: true, feedback: .success), .waiting)
         XCTAssertEqual(FiboCompanionState.resolve(feedback: .success), .success)
         XCTAssertEqual(FiboCompanionState.resolve(thinking: true, feedback: .attention), .attention)
+    }
+
+    func testFeedbackSavesReplacesStylePreferencesAndTogglesHelpful() async throws {
+        let db = try container()
+        RAGService.shared.configure(modelContext: db.mainContext)
+        let msg = ChatMessage(content: "Long answer", role: MessageRole.assistant.rawValue)
+        db.mainContext.insert(msg)
+        try db.mainContext.save()
+
+        XCTAssertEqual(try AssistantStore.toggleHelpfulFeedback(for: msg, in: db.mainContext), true)
+        XCTAssertEqual(msg.isHelpful, true)
+        XCTAssertEqual(try AssistantStore.toggleHelpfulFeedback(for: msg, in: db.mainContext), nil)
+        XCTAssertNil(msg.isHelpful)
+
+        try await AssistantStore.applyNegativeFeedback(.tooLong, to: msg, in: db.mainContext)
+        XCTAssertEqual(msg.isHelpful, false)
+        XCTAssertEqual(msg.feedback, ResponseFeedbackOption.tooLong.rawValue)
+        XCTAssertEqual(AssistantStore.responseStylePreferences(in: db.mainContext), [ResponseFeedbackOption.tooLong.preferenceContent!])
+
+        // Repeating the same option should not throw duplicate.
+        try await AssistantStore.applyNegativeFeedback(.tooLong, to: msg, in: db.mainContext)
+        XCTAssertEqual(AssistantStore.responseStylePreferences(in: db.mainContext), [ResponseFeedbackOption.tooLong.preferenceContent!])
+
+        // Conflicting length preference retires the earlier one.
+        try await AssistantStore.applyNegativeFeedback(.tooBrief, to: msg, in: db.mainContext)
+        XCTAssertEqual(AssistantStore.responseStylePreferences(in: db.mainContext), [ResponseFeedbackOption.tooBrief.preferenceContent!])
+
+        try AssistantStore.clearFeedback(for: msg, in: db.mainContext)
+        XCTAssertNil(msg.isHelpful)
+        XCTAssertNil(msg.feedback)
     }
 
     private func planned(_ request: ChatActionRequest) throws -> ChatActionSession.Planner {
@@ -1150,6 +1259,91 @@ final class AssistantTests: XCTestCase {
         })
         XCTAssertTrue(result?.text.contains("Swift") == true)
         XCTAssertFalse(result?.text.contains("School") == true)
+    }
+
+    func testScheduleRulePersistsThroughStoreAndBackupRoundTrip() async throws {
+        let db = try container()
+        RAGService.shared.configure(modelContext: db.mainContext)
+        let nextRun = Date().addingTimeInterval(3600)
+        let task = AssistantRecord(kind: .task, title: "Morning brief reminder", content: "Check daily metrics")
+        task.dueDate = nextRun
+        task.schedule = ScheduleRule(
+            isEnabled: true, frequency: .weekdays, hour: 8, minute: 30, weekday: nil,
+            nextRunAt: nextRun, lastRunAt: nil, notifyUser: true)
+        db.mainContext.insert(task)
+        try await AssistantStore.save(task, in: db.mainContext)
+
+        let key = BackupCrypto.makeKey()
+        let archive = try BackupService.export(from: db.mainContext, key: key)
+        let restoredDB = try container()
+        let count = try BackupService.restore(archive, key: key, container: restoredDB)
+        XCTAssertGreaterThan(count, 0)
+        let restored = try AssistantStore.records(in: restoredDB.mainContext).first { $0.id == task.id }
+        XCTAssertEqual(restored?.schedule?.frequency, .weekdays)
+        XCTAssertEqual(restored?.schedule?.hour, 8)
+        XCTAssertEqual(restored?.schedule?.minute, 30)
+        XCTAssertEqual(restored?.schedule?.notifyUser, true)
+    }
+
+    func testRunDueSchedulesAdvancesRecurringTaskAndDisablesOnceSchedule() async throws {
+        let db = try container()
+        RAGService.shared.configure(modelContext: db.mainContext)
+        let now = Date()
+        let dailyAnchor = now.addingTimeInterval(-3600)
+        let dailyParts = Calendar.current.dateComponents([.hour, .minute], from: dailyAnchor)
+        let dailyTask = AssistantRecord(kind: .task, title: "Daily vitamins")
+        dailyTask.dueDate = dailyAnchor
+        dailyTask.schedule = ScheduleRule(
+            isEnabled: true, frequency: .daily,
+            hour: dailyParts.hour ?? 9, minute: dailyParts.minute ?? 0,
+            nextRunAt: dailyAnchor, notifyUser: true)
+        let onceTask = AssistantRecord(kind: .task, title: "One-time call")
+        onceTask.schedule = ScheduleRule(
+            isEnabled: true, frequency: .once, hour: 10, minute: 0,
+            nextRunAt: now.addingTimeInterval(-60), notifyUser: true)
+        db.mainContext.insert(dailyTask)
+        db.mainContext.insert(onceTask)
+        try db.mainContext.save()
+
+        let ran = await LocalScheduleService.runDueSchedules(in: db.mainContext, now: now, allowGeneration: false)
+        XCTAssertEqual(ran, 2)
+        XCTAssertEqual(dailyTask.schedule?.isEnabled, true)
+        XCTAssertNotNil(dailyTask.schedule?.lastRunAt)
+        XCTAssertTrue((dailyTask.schedule?.nextRunAt ?? .distantPast) > now)
+        XCTAssertEqual(dailyTask.dueDate, dailyTask.schedule?.nextRunAt)
+        XCTAssertEqual(onceTask.schedule?.isEnabled, false)
+        XCTAssertNotNil(onceTask.schedule?.lastRunAt)
+    }
+
+    func testChatActionCreatesScheduledTaskAfterConfirmation() async throws {
+        let db = try container(), session = ChatActionSession()
+        RAGService.shared.configure(modelContext: db.mainContext)
+        let due = Calendar.current.date(byAdding: .day, value: 1, to: Date())!
+        let schedulePlanner = try planned(.init(
+            operation: .create, kind: .task, title: "Pay rent", content: "Monthly rent",
+            dueDate: due.ISO8601Format(), scheduleFrequency: "daily", notifyUser: true))
+        let preview = try await session.respond(
+            to: "Remind me daily to pay rent", in: db.mainContext, planner: schedulePlanner)
+        XCTAssertTrue(preview?.text.contains("Schedule:") == true)
+        XCTAssertTrue(preview?.text.contains("Notification on") == true)
+        XCTAssertTrue(try AssistantStore.records(in: db.mainContext).isEmpty)
+
+        let savedReply = try await session.respond(to: "yes", in: db.mainContext, planner: schedulePlanner)
+        XCTAssertEqual(savedReply?.didPerformAction, true)
+        let saved = try AssistantStore.records(in: db.mainContext).first { $0.title == "Pay rent" }
+        XCTAssertEqual(saved?.schedule?.frequency, .daily)
+        XCTAssertEqual(saved?.schedule?.notifyUser, true)
+        XCTAssertNotNil(saved?.dueDate)
+
+        let missingDatePlanner = try planned(.init(
+            operation: .create, kind: .task, title: "Drink water", scheduleFrequency: "daily", notifyUser: true))
+        do {
+            _ = try await session.respond(
+                to: "Remind me daily to drink water", in: db.mainContext, planner: missingDatePlanner)
+            XCTFail("Missing date/time for scheduled reminder must ask for clarification")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("date and time"))
+        }
     }
 
 }

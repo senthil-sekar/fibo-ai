@@ -176,6 +176,7 @@ enum BackupService {
                         "references": r.referenceData?.base64EncodedString() ?? NSNull() as Any,
                         "externalID": r.externalID ?? NSNull() as Any,
                         "externalKind": r.externalKind ?? NSNull() as Any,
+                        "schedule": r.scheduleData?.base64EncodedString() ?? NSNull() as Any,
                     ]))
         }
         let payload = try JSONEncoder().encode(Payload(rows: rows, originals: originals))
@@ -323,6 +324,7 @@ enum BackupService {
                 r.referenceData = (f["references"] as? String).flatMap { Data(base64Encoded: $0) }
                 r.externalID = f["externalID"] as? String
                 r.externalKind = f["externalKind"] as? String
+                r.scheduleData = (f["schedule"] as? String).flatMap { Data(base64Encoded: $0) }
                 context.insert(r)
             default: throw AssistantError.invalidArchive
             }

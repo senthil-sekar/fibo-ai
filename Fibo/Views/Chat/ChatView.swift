@@ -38,8 +38,6 @@ struct ChatView: View {
     @State private var isChatVisible = false
     @State private var streamingText = ""
     @State private var responseTask: Task<Void, Never>?
-    @State private var sourceType = "all"
-    @State private var dateScope = "Any time"
     @StateObject private var actions = ChatActionSession()
     @State private var actionNotice: String?
     @State private var showingFileImporter = false
@@ -49,9 +47,9 @@ struct ChatView: View {
     @State private var isReadingSources = false
     @State private var isSearchingWeb = false
     @State private var showingWebSearch = false
-    @State private var webQuery = ""
     @State private var companionFeedback: FiboCompanionState?
     @State private var companionFeedbackTask: Task<Void, Never>?
+    @State private var feedbackTargetMessage: ChatMessage?
 
     private var companionState: FiboCompanionState {
         FiboCompanionState.resolve(
@@ -78,34 +76,15 @@ struct ChatView: View {
                             messageListView
                         }
                     }
-                    chatHeader
+                    if !messages.isEmpty {
+                        chatHeader
+                    }
                 }
 
                 if !ragService.isReady {
                     modelStatusBanner
                 }
 
-                HStack(alignment: .top) {
-                  DisclosureGroup("Search filters") {
-                    HStack {
-                        Picker("Source", selection: $sourceType) {
-                            Text("All sources").tag("all")
-                            ForEach(["journal", "profile", "email", "document", "memory", "goal", "task"], id: \.self) {
-                                Text($0.capitalized).tag($0)
-                            }
-                        }
-                        Picker("Date", selection: $dateScope) {
-                            ForEach(["Any time", "Past 7 days", "Past 30 days"], id: \.self) { Text($0) }
-                        }
-                    }
-                  }
-                  Button {
-                      webQuery = inputText.isEmpty ? messages.last(where: { $0.isUser })?.content ?? "" : inputText
-                      showingWebSearch = true
-                  } label: { Image(systemName: "globe") }
-                  .accessibilityLabel("Search web")
-                  .disabled(isLoading)
-                }.padding(.horizontal).padding(.vertical, 6)
                 if Configuration.llmMode == .openAI {
                     Text(
                         "Cloud mode sends your question, retrieved sources, and recent chat history to OpenAI."
@@ -119,10 +98,7 @@ struct ChatView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showingWebSearch) {
-                WebSearchReview(query: webQuery) { query in
-                    inputText = query
-                    sendMessage(webQuery: query)
-                }
+                WebSearchReview()
             }
             .onAppear { isChatVisible = true; ragService.refreshReadiness(); restoreConversation() }
             .onChange(of: scenePhase) { _, phase in
@@ -194,6 +170,33 @@ struct ChatView: View {
             .alert("Fibo", isPresented: Binding(
                 get: { actionNotice != nil }, set: { if !$0 { actionNotice = nil } }
             )) { Button("OK") { actionNotice = nil } } message: { Text(actionNotice ?? "") }
+            .confirmationDialog(
+                "What should Fibo adjust?",
+                isPresented: Binding(
+                    get: { feedbackTargetMessage != nil },
+                    set: { if !$0 { feedbackTargetMessage = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let target = feedbackTargetMessage {
+                    ForEach(ResponseFeedbackOption.allCases) { option in
+                        Button(option.buttonTitle) {
+                            feedbackTargetMessage = nil
+                            applyFeedbackAdjustment(option, to: target)
+                        }
+                    }
+                    if target.isHelpful == false {
+                        Button("Clear feedback", role: .destructive) {
+                            feedbackTargetMessage = nil
+                            do { try AssistantStore.clearFeedback(for: target, in: modelContext) }
+                            catch { reportCompanionError("Couldn't clear feedback.") }
+                        }
+                    }
+                    Button("Cancel", role: .cancel) { feedbackTargetMessage = nil }
+                }
+            } message: {
+                Text("Choosing a style option saves a local response preference in Memories and regenerates this reply.")
+            }
         }
     }
 
@@ -220,11 +223,12 @@ struct ChatView: View {
     private var emptyStateView: some View {
         ScrollView {
             VStack(spacing: 30) {
-                Spacer(minLength: 40)
+                Spacer(minLength: 24)
 
-                Image(systemName: "brain.head.profile")
-                    .font(.system(size: 60))
-                    .foregroundStyle(.indigo.gradient)
+                FiboCompanion(
+                    state: companionState,
+                    isActive: isChatVisible && scenePhase == .active,
+                    diameter: 76)
 
                 VStack(spacing: 8) {
                     Text("Your Personal AI")
@@ -265,7 +269,7 @@ struct ChatView: View {
                 Spacer(minLength: 100)
             }
         }
-        .contentMargins(.top, 72, for: .scrollContent)
+        .contentMargins(.top, 16, for: .scrollContent)
         .accessibilityIdentifier("ChatContent")
         .clipped()
     }
@@ -275,9 +279,10 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 16) {
-                    ForEach(messages) { message in
+                    ForEach(messages.filter { !$0.isDetachedFromStore }) { message in
                         MessageBubble(
                             message: message,
+                            isFeedbackDisabled: isLoading,
                             onShowContext: {
                                 let contexts = AssistantStore.references(for: message)
                                 if !contexts.isEmpty {
@@ -308,6 +313,7 @@ struct ChatView: View {
                                 role: MessageRole.assistant.rawValue,
                                 conversationId: currentConversation?.id ?? UUID()
                             ),
+                            isFeedbackDisabled: true,
                             onShowContext: {},
                             onFeedback: { _ in }
                         )
@@ -370,14 +376,22 @@ struct ChatView: View {
             HStack(alignment: .bottom, spacing: 12) {
                 Menu {
                     Button("Choose files", systemImage: "folder") { showingFileImporter = true }
+                        .disabled(attachments.count >= 4)
                     PhotosPicker(selection: $selectedPhotos, maxSelectionCount: max(1, 4 - attachments.count), matching: .images) {
                         Label("Photo Library", systemImage: "photo")
                     }
+                    .disabled(attachments.count >= 4)
+                    Divider()
+                    Button { showingWebSearch = true } label: {
+                        Label("Online search", systemImage: "globe")
+                    }
                 } label: {
-                    Image(systemName: "paperclip").font(.title2).frame(width: 36, height: 44)
+                    Image(systemName: "plus")
+                        .font(.title2)
+                        .frame(width: 36, height: 44)
                 }
                 .accessibilityLabel("Attach files")
-                .disabled(isLoading || isImportingAttachments || attachments.count >= 4)
+                .disabled(isLoading || isImportingAttachments)
                 // Microphone button for voice input
                 Button {
                     toggleVoiceInput()
@@ -439,7 +453,7 @@ struct ChatView: View {
     }
 
     // MARK: - Functions
-    private func sendMessage(webQuery approvedWebQuery: String? = nil) {
+    private func sendMessage() {
         guard !isImportingAttachments, !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
         guard ragService.isReady else { return }
         clearCompanionFeedback()
@@ -448,7 +462,7 @@ struct ChatView: View {
         if currentConversation == nil { restoreConversation() }
         guard currentConversation != nil else { return }
 
-        let sentAttachments = approvedWebQuery == nil ? attachments : []
+        let sentAttachments = attachments
         if !sentAttachments.isEmpty { actions.reset() }
         let userMessage = inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Summarize the attached files." : inputText
         inputText = ""
@@ -483,8 +497,23 @@ struct ChatView: View {
         }
 
         let conversationID = currentConversation!.id
-        let days = dateScope == "Past 7 days" ? 7 : (dateScope == "Past 30 days" ? 30 : 0)
-        let since = days > 0 ? Calendar.current.date(byAdding: .day, value: -days, to: Date()) : nil
+        streamAssistantReply(
+            for: userMessage,
+            conversationID: conversationID,
+            history: history,
+            attachmentIDs: sentAttachments.map(\.fileId))
+    }
+
+    private func streamAssistantReply(
+        for userMessage: String,
+        conversationID: UUID,
+        history: [(role: String, content: String)],
+        attachmentIDs: [String],
+        styleAdjustment: String? = nil,
+        allowChatActions: Bool = true,
+        replacing targetMessage: ChatMessage? = nil,
+        insertIndex: Int? = nil
+    ) {
         // Stream the assistant response.
         isLoading = true
         streamingText = ""
@@ -494,17 +523,13 @@ struct ChatView: View {
             var collected: [ChatContext] = []
             var accumulated = ""
             do {
-                var webResults: [WebSearchResult] = []
-                if let approvedWebQuery {
-                    isSearchingWeb = true
-                    let key = (try? KeychainService.shared.retrieveAPIKey(for: "brave-search")) ?? ""
-                    webResults = try await WebSearchService.search(query: approvedWebQuery, key: key)
-                    isSearchingWeb = false
-                }
                 if let refusal = AssistantSafety.refusal(for: userMessage) {
                     actions.reset()
                     accumulated = refusal
-                } else if approvedWebQuery == nil, sentAttachments.isEmpty, let reply = try await actions.respond(to: userMessage, in: modelContext, planner: { prompt, message in
+                } else if let direct = ConversationRouter.directReply(for: userMessage) {
+                    accumulated = direct
+                } else if allowChatActions, attachmentIDs.isEmpty, !ConversationRouter.isExplicitSearchRequest(userMessage),
+                          let reply = try await actions.respond(to: userMessage, in: modelContext, planner: { prompt, message in
                     try await LLMService.activeProvider.complete(
                         systemPrompt: prompt, userMessage: message, history: [])
                 }) {
@@ -515,10 +540,50 @@ struct ChatView: View {
                     }
                     accumulated = reply.text
                 } else {
-                    isReadingSources = !sentAttachments.isEmpty || ConversationRouter.route(userMessage) == .retrieve
+                    var webResults: [WebSearchResult] = []
+                    let route = ConversationRouter.route(userMessage)
+                    let explicitSearch = ConversationRouter.isExplicitSearchRequest(userMessage)
+                    let needsLive = ConversationRouter.needsCurrentInformation(userMessage)
+                    let previousUser = history.last(where: { $0.role == MessageRole.user.rawValue })?.content
+                    let personalFollowUp = route == .followUp && previousUser.map { ConversationRouter.route($0) == .retrieve } == true
+                    let localFulfilled: Bool
+                    if explicitSearch || needsLive || route == .smallTalk || route == .retrieve || personalFollowUp {
+                        localFulfilled = false
+                    } else {
+                        localFulfilled = await ragService.hasRelevantLocalMatch(
+                            for: userMessage,
+                            sourceType: nil,
+                            since: nil,
+                            minimumScore: 0.65)
+                    }
+                    let shouldTryOnlineSearch = !PrivacyPolicy.isStrict && attachmentIDs.isEmpty && !localFulfilled && (
+                        explicitSearch || needsLive || route == .general || (route == .followUp && !personalFollowUp)
+                    )
+                    if shouldTryOnlineSearch {
+                        let mode = WebSearchService.savedMode
+                        let key = (try? KeychainService.shared.retrieveAPIKey(for: WebSearchService.tavilyKeyAccount)) ?? ""
+                        let provider = WebSearchService.resolveProvider(query: userMessage, intent: userMessage, mode: mode)
+                        if !(provider == .tavily && key.isEmpty) {
+                            isSearchingWeb = true
+                            defer { isSearchingWeb = false }
+                            if let builtQuery = await WebSearchService.buildSearchQuery(for: userMessage, history: history, planner: { prompt, input in
+                                try await LLMService.activeProvider.complete(
+                                    systemPrompt: prompt, userMessage: input, history: [])
+                            }) {
+                                do {
+                                    webResults = try await WebSearchService.search(
+                                        query: builtQuery, intent: userMessage, mode: mode, key: key)
+                                } catch {
+                                    if explicitSearch || needsLive { throw error }
+                                }
+                            }
+                        }
+                    }
+                    isReadingSources = !attachmentIDs.isEmpty || (route == .retrieve && !explicitSearch)
                     for try await event in ragService.streamResponse(
-                        to: userMessage, history: history, sourceType: sourceType == "all" ? nil : sourceType,
-                        since: since, attachmentIDs: sentAttachments.map(\.fileId), webResults: webResults)
+                        to: userMessage, history: history, sourceType: nil,
+                        since: nil, attachmentIDs: attachmentIDs, webResults: webResults,
+                        styleAdjustment: styleAdjustment)
                     {
                         switch event {
                         case .sources(let contexts):
@@ -541,20 +606,39 @@ struct ChatView: View {
             }
 
             guard !Task.isCancelled, recallRevision == AssistantStore.recallRevision else { return }
-            let assistantMessage = ChatMessage(
-                content: accumulated,
-                role: MessageRole.assistant.rawValue,
-                conversationId: conversationID,
-                contextIds: collected.map { $0.documentId },
-                contextSnippets: collected.map { $0.snippet },
-                contextTitles: collected.map { $0.title },
-                contextTypes: collected.map { $0.documentType },
-                contextScores: collected.map { $0.relevanceScore }
-            )
-            assistantMessage.contextData = try? JSONEncoder().encode(collected)
-            assistantMessage.contextDates = collected.map(\.date)
-            modelContext.insert(assistantMessage)
-            messages.append(assistantMessage)
+            let contextData = try? JSONEncoder().encode(collected)
+            let contextDates = collected.map(\.date)
+            if let targetMessage, !targetMessage.isDetachedFromStore {
+                targetMessage.content = accumulated
+                targetMessage.contextIds = collected.map { $0.documentId }
+                targetMessage.contextSnippets = collected.map { $0.snippet }
+                targetMessage.contextTitles = collected.map { $0.title }
+                targetMessage.contextTypes = collected.map { $0.documentType }
+                targetMessage.contextScores = collected.map { $0.relevanceScore }
+                targetMessage.contextData = contextData
+                targetMessage.contextDates = contextDates
+                targetMessage.isHelpful = nil
+                targetMessage.feedback = nil
+                if !messages.contains(where: { $0.id == targetMessage.id }) {
+                    let targetIndex = min(insertIndex ?? messages.count, messages.count)
+                    messages.insert(targetMessage, at: targetIndex)
+                }
+            } else {
+                let assistantMessage = ChatMessage(
+                    content: accumulated,
+                    role: MessageRole.assistant.rawValue,
+                    conversationId: conversationID,
+                    contextIds: collected.map { $0.documentId },
+                    contextSnippets: collected.map { $0.snippet },
+                    contextTitles: collected.map { $0.title },
+                    contextTypes: collected.map { $0.documentType },
+                    contextScores: collected.map { $0.relevanceScore }
+                )
+                assistantMessage.contextData = contextData
+                assistantMessage.contextDates = contextDates
+                modelContext.insert(assistantMessage)
+                messages.append(assistantMessage)
+            }
 
             streamingText = ""
             isReadingSources = false
@@ -602,6 +686,10 @@ struct ChatView: View {
     }
 
     private func restoreConversation() {
+        if currentConversation?.isDeleted == true || messages.contains(where: \.isDetachedFromStore) {
+            currentConversation = nil
+            messages = []
+        }
         guard currentConversation == nil, !isLoading else { return }
         do {
             let restored = try ContinuousChatStore.resume(in: modelContext)
@@ -653,7 +741,55 @@ struct ChatView: View {
     }
 
     private func provideFeedback(message: ChatMessage, isHelpful: Bool) {
-        message.isHelpful = isHelpful
+        guard !isLoading else { return }
+        if isHelpful {
+            do {
+                if try AssistantStore.toggleHelpfulFeedback(for: message, in: modelContext) == true {
+                    showCompanionFeedback(.success)
+                }
+            } catch {
+                reportCompanionError("Couldn't save feedback. Please try again.")
+            }
+        } else {
+            message.isHelpful = false
+            try? modelContext.save()
+            feedbackTargetMessage = message
+        }
+    }
+
+    private func applyFeedbackAdjustment(_ option: ResponseFeedbackOption, to assistantMessage: ChatMessage) {
+        Task {
+            do {
+                try await AssistantStore.applyNegativeFeedback(option, to: assistantMessage, in: modelContext)
+                if option != .tryAgain { showCompanionFeedback(.success) }
+            } catch {
+                reportCompanionError("Couldn't save your response preference.")
+                return
+            }
+            regenerateResponse(for: assistantMessage, adjustment: option.regenerationHint)
+        }
+    }
+
+    private func regenerateResponse(for assistantMessage: ChatMessage, adjustment: String?) {
+        guard !isLoading, ragService.isReady else { return }
+        guard let assistantIndex = messages.firstIndex(where: { $0.id == assistantMessage.id }),
+              let userIndex = messages[..<assistantIndex].lastIndex(where: { $0.isUser }) else { return }
+        let userMessage = messages[userIndex].content
+        let attachmentIDs = AssistantStore.references(for: messages[userIndex]).map(\.documentId)
+        let history: [(role: String, content: String)] = messages[..<userIndex]
+            .suffix(10)
+            .map { (role: $0.role, content: $0.content) }
+        let conversationID = assistantMessage.conversationId
+        messages.remove(at: assistantIndex)
+        streamAssistantReply(
+            for: userMessage,
+            conversationID: conversationID,
+            history: history,
+            attachmentIDs: attachmentIDs,
+            styleAdjustment: adjustment,
+            allowChatActions: false,
+            replacing: assistantMessage,
+            insertIndex: assistantIndex)
     }
 
     private func toggleVoiceInput() {
@@ -766,6 +902,7 @@ private struct MacChatTextView: UIViewRepresentable {
 // MARK: - Message Bubble
 struct MessageBubble: View {
     let message: ChatMessage
+    var isFeedbackDisabled = false
     let onShowContext: () -> Void
     let onFeedback: (Bool) -> Void
 
@@ -773,6 +910,14 @@ struct MessageBubble: View {
     @StateObject private var textToSpeech = TextToSpeechService.shared
 
     var body: some View {
+        if message.isDetachedFromStore {
+            EmptyView()
+        } else {
+            bubbleContent
+        }
+    }
+
+    private var bubbleContent: some View {
         HStack(alignment: .top) {
             if message.isUser {
                 Spacer(minLength: 60)
@@ -831,7 +976,9 @@ struct MessageBubble: View {
                                 )
                                 .font(.caption)
                             }
+                            .accessibilityLabel("Helpful reply")
                             .foregroundStyle(message.isHelpful == true ? .green : .secondary)
+                            .disabled(isFeedbackDisabled)
 
                             Button {
                                 onFeedback(false)
@@ -842,7 +989,9 @@ struct MessageBubble: View {
                                 )
                                 .font(.caption)
                             }
+                            .accessibilityLabel("Adjust reply")
                             .foregroundStyle(message.isHelpful == false ? .red : .secondary)
+                            .disabled(isFeedbackDisabled)
                         }
                     }
                 }

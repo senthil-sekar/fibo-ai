@@ -65,6 +65,10 @@ final class ChatMessage {
     var isAssistant: Bool {
         role == MessageRole.assistant.rawValue
     }
+
+    var isDetachedFromStore: Bool {
+        isDeleted || (modelContext == nil && persistentModelID.storeIdentifier != nil)
+    }
 }
 
 @Model

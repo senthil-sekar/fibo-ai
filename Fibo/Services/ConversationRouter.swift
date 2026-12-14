@@ -76,17 +76,70 @@ enum ConversationRouter {
 
     static func isActionRequest(_ message: String) -> Bool {
         let text = normalizedTokens(message).joined(separator: " ")
-        let verbs = ["add", "save", "remember", "journal", "log", "create", "update", "edit", "delete", "remove", "forget", "mark", "list", "show"]
+        let verbs = ["add", "save", "remember", "journal", "log", "create", "update", "edit", "delete", "remove", "forget", "mark", "list", "show", "remind", "schedule", "set"]
         let words = Set(normalizedTokens(message))
-        let records: Set<String> = ["skill", "skills", "journal", "journals", "entry", "entries", "memory", "memories", "goal", "goals", "task", "tasks", "profile", "education", "experience", "certification", "certifications"]
-        return ["remember ", "journal ", "delete ", "remove ", "forget ", "mark ", "update ", "edit "].contains(where: text.hasPrefix)
+        let records: Set<String> = ["skill", "skills", "journal", "journals", "entry", "entries", "memory", "memories", "goal", "goals", "task", "tasks", "profile", "education", "experience", "certification", "certifications", "reminder", "reminders", "routine", "routines"]
+        return ["remember ", "journal ", "delete ", "remove ", "forget ", "mark ", "update ", "edit ", "remind ", "schedule "].contains(where: text.hasPrefix)
             || (!words.isDisjoint(with: verbs) && (!words.isDisjoint(with: records) || words.contains("my")))
     }
 
+    static func isExplicitSearchRequest(_ message: String) -> Bool {
+        let text = normalizedTokens(message).joined(separator: " ")
+        let phrases = [
+            "search the web", "search online", "web search", "live search",
+            "search wikipedia", "search wiki", "look up on wikipedia", "on wikipedia",
+            "search duckduckgo", "look up online", "look it up online", "find online",
+        ]
+        return phrases.contains(where: text.contains)
+    }
+
     static func needsCurrentInformation(_ message: String) -> Bool {
-        let words = Set(normalizedTokens(message))
-        return !words.isDisjoint(with: ["latest", "current", "currently", "news", "weather", "forecast", "today", "tonight", "price", "score", "president", "ceo"])
-            || message.lowercased().contains("search the web") || message.lowercased().contains("search online")
+        let tokens = normalizedTokens(message)
+        let words = Set(tokens)
+        let liveWords: Set<String> = [
+            "latest", "current", "currently", "news", "weather", "forecast",
+            "today", "tonight", "price", "prices", "score", "scores",
+            "stock", "stocks", "live", "president", "ceo", "breaking", "recent",
+        ]
+        if !words.isDisjoint(with: liveWords) { return true }
+        let text = tokens.joined(separator: " ")
+        let livePhrases = [
+            "search the web", "search online", "web search", "live search",
+            "look up online", "look it up online", "find online", "right now",
+        ]
+        return livePhrases.contains(where: text.contains)
+    }
+
+    static func fallbackSearchQuery(from message: String) -> String {
+        let tokens = normalizedTokens(message)
+        let prefixes: [[String]] = [
+            ["can", "you", "search", "wikipedia", "for"],
+            ["can", "you", "search", "the", "web", "for"],
+            ["can", "you", "search", "online", "for"],
+            ["please", "search", "wikipedia", "for"],
+            ["please", "search", "the", "web", "for"],
+            ["please", "search", "online", "for"],
+            ["search", "wikipedia", "for"],
+            ["search", "wiki", "for"],
+            ["search", "the", "web", "for"],
+            ["search", "online", "for"],
+            ["look", "up", "on", "wikipedia"],
+            ["look", "up", "online"],
+            ["look", "up"],
+            ["can", "you", "tell", "me", "about"],
+            ["tell", "me", "about"],
+            ["what", "is", "the"],
+            ["what", "are", "the"],
+            ["what", "is"],
+            ["what", "are"],
+            ["who", "was"],
+            ["who", "is"],
+            ["explain"],
+        ]
+        for prefix in prefixes where tokens.count > prefix.count && Array(tokens.prefix(prefix.count)) == prefix {
+            return tokens.dropFirst(prefix.count).prefix(8).joined(separator: " ")
+        }
+        return tokens.prefix(8).joined(separator: " ")
     }
 
     /// Self-contained social messages don't need prior task advice in the model's input.
