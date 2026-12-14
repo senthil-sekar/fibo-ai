@@ -6,9 +6,7 @@ struct TodayView: View {
     @Environment(\.modelContext) private var context
     @Query(sort: \AssistantRecord.updatedAt, order: .reverse) private var records: [AssistantRecord]
     @State private var refreshed = Date()
-    @State private var newKind: RecordKind?
     @State private var showingSettings = false
-    @State private var showingWorkflow = false
     @State private var runningSchedules = false
     @State private var error: String?
     private var tasks: [AssistantRecord] { records.filter { $0.kind == "task" && !$0.isCompleted } }
@@ -21,12 +19,12 @@ struct TodayView: View {
                 Section {
                     Label(
                         PrivacyPolicy.isStrict
-                            ? "Strict Local · AI on this device" : Configuration.llmMode.privacyLabel,
+                            ? "Strict Local · AI on this device" : "Connected · AI on this device",
                         systemImage: PrivacyPolicy.isStrict ? "lock.shield" : "network")
                     Text("Updated \(refreshed.formatted(date: .abbreviated, time: .shortened))").font(
                         .caption
                     ).foregroundStyle(.secondary)
-                    if Configuration.llmMode == .localLLM && !RAGService.shared.isReady {
+                    if !RAGService.shared.isReady {
                         NavigationLink("Set up an on-device model") { ModelBrowserView() }
                     }
                 }
@@ -72,13 +70,20 @@ struct TodayView: View {
                     }
                 }
                 Section("Next steps") {
-                    ForEach(tasks.filter { !AssistantRules.isDue($0.dueDate, now: refreshed) }.prefix(10)) {
+                    let upcoming = Array(tasks.filter { !AssistantRules.isDue($0.dueDate, now: refreshed) }.prefix(10))
+                    if upcoming.isEmpty {
+                        Text("Ask Fibo in Chat to add a task or reminder.").foregroundStyle(.secondary)
+                    }
+                    ForEach(upcoming) {
                         record in taskRow(record)
                     }
-                    Button("Add a task", systemImage: "plus") { newKind = .task }
                 }
                 Section("Goals") {
-                    ForEach(records.filter { $0.kind == "goal" && !$0.isCompleted }) { goal in
+                    let activeGoals = records.filter { $0.kind == "goal" && !$0.isCompleted }
+                    if activeGoals.isEmpty {
+                        Text("Ask Fibo in Chat to set a goal.").foregroundStyle(.secondary)
+                    }
+                    ForEach(activeGoals) { goal in
                         NavigationLink {
                             RecordDetailView(record: goal)
                         } label: {
@@ -91,10 +96,8 @@ struct TodayView: View {
                             }
                         }
                     }
-                    Button("Add a goal", systemImage: "target") { newKind = .goal }
                 }
                 Section("Reflect and prepare") {
-                    Button("Create a review or brief", systemImage: "sparkles") { showingWorkflow = true }
                     NavigationLink("Workflows and saved outputs") { AssistantLibraryView() }
                 }
                 if let error { Section { Text(error).foregroundStyle(.red) } }
@@ -112,9 +115,7 @@ struct TodayView: View {
                 }
             }
             .toolbar { Button("Settings", systemImage: "gear") { showingSettings = true } }
-            .sheet(item: $newKind) { RecordEditorView(kind: $0) }
             .sheet(isPresented: $showingSettings) { SettingsView() }
-            .sheet(isPresented: $showingWorkflow) { WorkflowComposerView() }
         }
     }
     private func taskRow(_ record: AssistantRecord) -> some View {
@@ -151,7 +152,6 @@ struct AssistantLibraryView: View {
     @State private var query = ""
     @State private var filter = "All"
     @State private var editorKind: RecordKind?
-    @State private var showCapture = false
     @State private var showImport = false
     @State private var showWorkflow = false
     @State private var importing = false
@@ -162,7 +162,23 @@ struct AssistantLibraryView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section { NavigationLink("Review shared captures") { SharedInboxView() } }
+                Section("Collections") {
+                    NavigationLink {
+                        JournalView()
+                    } label: {
+                        Label("Journal", systemImage: "book.fill")
+                    }
+                    NavigationLink {
+                        ProfileView()
+                    } label: {
+                        Label("Profile", systemImage: "person.fill")
+                    }
+                    NavigationLink {
+                        SharedInboxView()
+                    } label: {
+                        Label("Shared captures", systemImage: "tray.and.arrow.down")
+                    }
+                }
                 Section("Connected sources") {
                     NavigationLink {
                         EmailListView()
@@ -227,9 +243,8 @@ struct AssistantLibraryView: View {
             .searchable(text: $query, prompt: "Search titles and saved text")
             .toolbar {
                 Menu {
-                    Button("Capture note or voice", systemImage: "square.and.pencil") { showCapture = true }
                     Button("Import file or scan", systemImage: "square.and.arrow.down") { showImport = true }
-                    ForEach([RecordKind.memory, .goal, .task, .output, .workflow]) { kind in
+                    ForEach([RecordKind.memory, .goal, .task]) { kind in
                         Button("Add \(kind.rawValue)", systemImage: kind.icon) { editorKind = kind }
                     }
                     Button("Run a workflow", systemImage: "sparkles") { showWorkflow = true }
@@ -238,7 +253,6 @@ struct AssistantLibraryView: View {
                 }
             }
             .sheet(item: $editorKind) { RecordEditorView(kind: $0) }
-            .sheet(isPresented: $showCapture) { QuickCaptureView() }
             .sheet(isPresented: $showWorkflow) { WorkflowComposerView() }
             .fileImporter(
                 isPresented: $showImport, allowedContentTypes: DocumentCapture.supportedTypes,

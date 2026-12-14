@@ -3,8 +3,7 @@
 //  Fibo
 //
 //  On-device Retrieval-Augmented Generation. Orchestrates VectorDBService
-//  (retrieval, always on-device in both AI modes) and the active LLMProvider
-//  (generation — on-device MLX or OpenAI BYOK, per Settings → AI Mode).
+//  (retrieval, always on-device) and LocalLLMProvider (on-device MLX generation).
 //
 
 import Foundation
@@ -33,7 +32,7 @@ final class RAGService: ObservableObject {
         case modelsNotReady
         var errorDescription: String? {
             switch self {
-            case .modelsNotReady: return "The AI model isn't ready. Check Settings → AI Mode."
+            case .modelsNotReady: return "The on-device AI model isn't ready. Check Settings → On-Device Model."
             }
         }
     }
@@ -47,10 +46,10 @@ final class RAGService: ObservableObject {
 
     // MARK: - Readiness
 
-    /// Model files and credentials can become accessible again after unlocking,
+    /// Model files can become accessible again after unlocking,
     /// without a model-path preference changing. Refresh views of computed isReady.
     func refreshReadiness() {
-        _ = localAvailability.assessment(path: Configuration.BYOK.localModelPath, refresh: true)
+        _ = localAvailability.assessment(path: Configuration.LocalModel.path, refresh: true)
         objectWillChange.send()
     }
 
@@ -65,18 +64,12 @@ final class RAGService: ObservableObject {
     }
 
     var localModelAssessment: ModelFileAssessment {
-        localAvailability.assessment(path: Configuration.BYOK.localModelPath)
+        localAvailability.assessment(path: Configuration.LocalModel.path)
     }
 
-    /// Whether the active AI mode's provider is ready to generate (BYOK: a key
-    /// is saved; On-Device: a model is downloaded and selected).
+    /// Whether an on-device model is downloaded and selected for generation.
     var isReady: Bool {
-        switch Configuration.llmMode {
-        case .openAI:
-            return !((try? KeychainService.shared.retrieveAPIKey(for: "openai")) ?? "").isEmpty
-        case .localLLM:
-            return localModelAssessment == .available
-        }
+        localModelAssessment == .available
     }
 
     // MARK: - Indexing

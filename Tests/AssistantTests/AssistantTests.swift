@@ -34,17 +34,12 @@ final class AssistantTests: XCTestCase {
                     schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
             ])
     }
-    func testStrictLocalBlocksDirectCloudProviderAndConnector() async throws {
-        XCTAssertEqual(Configuration.llmMode, .localLLM)
+    func testStrictLocalBlocksNetworkAndUsesLocalProviderOnly() async throws {
+        XCTAssertTrue(LLMService.activeProvider is LocalLLMProvider)
         do {
             _ = try await NetworkAccess.shared.data(
                 from: URL(string: "https://example.invalid/private")!)
             XCTFail("Network request should be rejected before sending")
-        } catch { XCTAssertTrue(error is PrivacyPolicy.PolicyError) }
-        do {
-            _ = try await OpenAIDirectProvider(apiKey: "not-a-real-key", model: "unused").complete(
-                systemPrompt: "test", userMessage: "private", history: [])
-            XCTFail("A direct provider call must also be blocked")
         } catch { XCTAssertTrue(error is PrivacyPolicy.PolicyError) }
     }
     func testBackupAuthenticationAndWrongKey() throws {
@@ -487,7 +482,7 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(chunks.last?.hasSuffix("東京.") == true)
     }
 
-    func testStrictLocalDefaultOverridesPreviouslySelectedCloudMode() {
+    func testLocalModelOnlyEvenIfLegacyCloudPreferenceExists() {
         let previousMode = UserDefaults.standard.object(forKey: "llmMode")
         defer {
             if let previousMode {
@@ -497,9 +492,9 @@ final class AssistantTests: XCTestCase {
             }
         }
         UserDefaults.standard.removeObject(forKey: "strictLocalMode")
-        UserDefaults.standard.set(LLMProviderMode.openAI.rawValue, forKey: "llmMode")
+        UserDefaults.standard.set("openai", forKey: "llmMode")
         XCTAssertTrue(PrivacyPolicy.isStrict)
-        XCTAssertEqual(Configuration.llmMode, .localLLM)
+        XCTAssertTrue(LLMService.activeProvider is LocalLLMProvider)
         XCTAssertThrowsError(try PrivacyPolicy.requireConnection())
     }
 

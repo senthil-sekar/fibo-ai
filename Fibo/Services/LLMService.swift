@@ -2,20 +2,14 @@
 //  LLMService.swift
 //  Fibo
 //
-//  Resolves the LLM provider that matches the user's current AI Mode setting.
+//  Resolves the on-device LLM provider.
 //
 
 import Foundation
 
 enum LLMService {
-    /// Returns the provider that matches the user's current AI Mode setting.
+    /// Returns the strictly local on-device LLM provider.
     static var activeProvider: any LLMProvider {
-        switch Configuration.llmMode {
-        case .openAI:
-            let key = (try? KeychainService.shared.retrieveAPIKey(for: "openai")) ?? ""
-            return OpenAIDirectProvider(apiKey: key, model: Configuration.BYOK.openAIModel)
-        case .localLLM:
-            return LocalLLMProvider(modelPath: Configuration.BYOK.localModelPath)
-        }
+        LocalLLMProvider(modelPath: Configuration.LocalModel.path)
     }
 }

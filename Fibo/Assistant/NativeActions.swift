@@ -171,29 +171,6 @@ struct NativeActionReviewView: View {
 }
 
 @MainActor
-enum OpeningReminder {
-    static func schedule(hour: Int, minute: Int) async throws {
-        let center = UNUserNotificationCenter.current()
-        guard try await center.requestAuthorization(options: [.alert, .sound]) else {
-            throw AssistantError.permissionDenied
-        }
-        let content = UNMutableNotificationContent()
-        content.title = "Your private Fibo"
-        content.body = "Open Fibo to review your day."
-        let trigger = UNCalendarNotificationTrigger(
-            dateMatching: DateComponents(hour: hour, minute: minute), repeats: true)
-        try await center.add(
-            UNNotificationRequest(identifier: "fibo-opening-reminder", content: content, trigger: trigger)
-        )
-    }
-    static func cancel() {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [
-            "fibo-opening-reminder"
-        ])
-    }
-}
-
-@MainActor
 enum LocalScheduleService {
     static let refreshTaskIdentifier = "com.fibo.personalai.schedule-refresh"
 
@@ -298,10 +275,7 @@ enum LocalScheduleService {
                 guard allowGeneration, !WorkflowService.shared.isRunning, !record.references.isEmpty else {
                     continue
                 }
-                let canGenerate = Configuration.llmMode == .openAI
-                    ? !PrivacyPolicy.isStrict
-                    : RAGService.shared.isReady
-                guard canGenerate else { continue }
+                guard RAGService.shared.isReady else { continue }
                 do {
                     _ = try await WorkflowService.shared.run(
                         title: record.title, instruction: record.content,

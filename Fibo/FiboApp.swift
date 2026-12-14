@@ -143,20 +143,12 @@ class AppState: ObservableObject {
         case chat = "AI Chat"
         case today = "Today"
         case library = "Library"
-        case journal = "Journal"
-        case email = "Email"
-        case drive = "Drive"
-        case profile = "Profile"
 
         var icon: String {
             switch self {
             case .today: return "sun.max.fill"
             case .library: return "square.stack.3d.up.fill"
-            case .journal: return "book.fill"
             case .chat: return "bubble.left.and.bubble.right.fill"
-            case .email: return "envelope.fill"
-            case .drive: return "externaldrive.fill"
-            case .profile: return "person.fill"
             }
         }
     }

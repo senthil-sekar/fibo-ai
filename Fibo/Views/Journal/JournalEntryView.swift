@@ -17,7 +17,6 @@ struct JournalEntryView: View {
     @State private var showingEditor = false
     @State private var showingDeleteAlert = false
     @State private var deletionError: String?
-    @StateObject private var ragService = RAGService.shared
     
     var body: some View {
         NavigationStack {
@@ -39,9 +38,6 @@ struct JournalEntryView: View {
                     
                     // Metadata
                     metadataSection
-                    
-                    // AI Status
-                    aiStatusSection
                 }
                 .padding()
             }
@@ -75,18 +71,6 @@ struct JournalEntryView: View {
                             shareEntry()
                         } label: {
                             Label("Share", systemImage: "square.and.arrow.up")
-                        }
-                        
-                        Divider()
-                        
-                        if !entry.isEmbedded {
-                            Button {
-                                Task {
-                                    await embedEntry()
-                                }
-                            } label: {
-                                Label("Sync to AI", systemImage: "brain")
-                            }
                         }
                         
                         Divider()
@@ -212,42 +196,6 @@ struct JournalEntryView: View {
         }
     }
     
-    // MARK: - AI Status Section
-    private var aiStatusSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("AI Integration")
-                .font(.headline)
-            
-            HStack {
-                Image(systemName: entry.isEmbedded ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(entry.isEmbedded ? .green : .secondary)
-                
-                VStack(alignment: .leading) {
-                    Text(entry.isEmbedded ? "Synced to AI" : "Not synced")
-                        .font(.subheadline)
-                    Text(entry.isEmbedded ? "Your AI assistant can access this entry" : "Sync to enable AI to learn from this entry")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                
-                Spacer()
-                
-                if !entry.isEmbedded {
-                    Button("Sync") {
-                        Task {
-                            await embedEntry()
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.indigo)
-                }
-            }
-            .padding()
-            .background(Color(.systemGray6))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-        }
-    }
-    
     // MARK: - Helper Functions
     private func categoryColor(_ category: Category) -> Color {
         switch category.color {
@@ -286,10 +234,6 @@ struct JournalEntryView: View {
            let rootVC = window.rootViewController {
             rootVC.present(activityVC, animated: true)
         }
-    }
-    
-    private func embedEntry() async {
-        await ragService.embedJournalEntry(entry)
     }
     
     private func deleteEntry() {

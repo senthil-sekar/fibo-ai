@@ -138,44 +138,34 @@ struct SuggestedQuestion: Identifiable {
     
     static let defaults: [SuggestedQuestion] = [
         SuggestedQuestion(
-            question: "What are my top skills?",
-            category: "Skills",
+            question: "Remember that I prefer concise replies",
+            category: "Memory",
+            icon: "brain"
+        ),
+        SuggestedQuestion(
+            question: "Remind me daily at 9am to plan my day",
+            category: "Schedule",
+            icon: "calendar.badge.clock"
+        ),
+        SuggestedQuestion(
+            question: "Add Swift to my skills",
+            category: "Profile",
             icon: "star.fill"
         ),
         SuggestedQuestion(
-            question: "Summarize my career journey",
-            category: "Career",
-            icon: "briefcase.fill"
-        ),
-        SuggestedQuestion(
-            question: "What were my goals this year?",
-            category: "Goals",
-            icon: "target"
-        ),
-        SuggestedQuestion(
-            question: "What makes me unique?",
-            category: "Personal",
-            icon: "person.fill"
-        ),
-        SuggestedQuestion(
-            question: "What have I learned recently?",
-            category: "Learning",
+            question: "Journal: Today I wrapped up a big milestone",
+            category: "Journal",
             icon: "book.fill"
         ),
         SuggestedQuestion(
-            question: "What are my happiest memories?",
-            category: "Memories",
-            icon: "heart.fill"
+            question: "What's due today?",
+            category: "Today",
+            icon: "checklist"
         ),
         SuggestedQuestion(
-            question: "Am I qualified for a senior developer role?",
-            category: "Career",
-            icon: "checkmark.seal.fill"
-        ),
-        SuggestedQuestion(
-            question: "What patterns do you see in my journal?",
-            category: "Insights",
-            icon: "chart.line.uptrend.xyaxis"
+            question: "What do you remember about me?",
+            category: "Recall",
+            icon: "sparkles"
         )
     ]
 }

@@ -179,70 +179,6 @@ struct DocumentDetailView: View {
     }
 }
 
-struct QuickCaptureView: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.modelContext) private var context
-    @ObservedObject private var speech = SpeechRecognitionService.shared
-    @State private var title = ""
-    @State private var text = ""
-    @State private var prefix = ""
-    @State private var saving = false
-    @State private var error: String?
-    var body: some View {
-        NavigationStack {
-            Form {
-                TextField("Title", text: $title)
-                TextEditor(text: $text).frame(minHeight: 240)
-                Button(
-                    speech.isRecording ? "Stop dictation" : "Dictate on device",
-                    systemImage: speech.isRecording ? "stop.circle" : "mic"
-                ) {
-                    Task {
-                        if speech.isRecording {
-                            speech.stopRecording()
-                            return
-                        }
-                        guard await speech.requestAuthorization() else {
-                            error = "Allow speech and microphone access in iOS Settings."
-                            return
-                        }
-                        prefix = text.isEmpty ? "" : text + "\n"
-                        do { try speech.startRecording() } catch { self.error = error.localizedDescription }
-                    }
-                }
-                Text("PDF, text, CSV, Markdown and image imports are also available from Library → Add.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if let error = error ?? speech.errorMessage { Text(error).foregroundStyle(.red) }
-            }
-            .navigationTitle("Quick capture")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(saving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        speech.stopRecording()
-                        saving = true
-                        Task {
-                            do {
-                                _ = try await DocumentCapture.store(
-                                    data: Data(text.utf8), name: title.isEmpty ? "Quick note" : title,
-                                    mimeType: "text/plain", in: context)
-                                dismiss()
-                            } catch { self.error = error.localizedDescription }
-                            saving = false
-                        }
-                    }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
-                }
-            }
-            .onChange(of: speech.recognizedText) { _, value in if !value.isEmpty { text = prefix + value }
-            }
-            .onDisappear { speech.stopRecording() }
-            .interactiveDismissDisabled(saving)
-        }
-    }
-}
-
 struct WorkflowComposerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
@@ -280,11 +216,7 @@ struct WorkflowComposerView: View {
                 ForEach(Array(references.enumerated()), id: \.offset) { _, ref in
                     Text(ref.title).font(.caption)
                 }
-                Text(
-                    Configuration.llmMode == .openAI
-                        ? "Cloud mode sends these sources and instructions to OpenAI. This creates a draft only."
-                        : "These sources are processed on this device. This creates a draft only."
-                )
+                Text("These sources are processed on this device. This creates a draft only.")
                 .font(.caption).foregroundStyle(.secondary)
                 Button("Generate saved output") {
                     Task {

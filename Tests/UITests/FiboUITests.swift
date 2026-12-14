@@ -116,8 +116,10 @@ final class FiboUITests: XCTestCase {
 
     func testJournalCreateReadEditAndDelete() {
         let app = launchLocalApp()
-        app.tabBars.buttons["Journal"].tap()
-        app.navigationBars["Journal"].buttons.element(boundBy: 1).tap()
+        app.tabBars.buttons["Library"].tap()
+        app.buttons["Journal"].tap()
+        XCTAssertTrue(app.navigationBars["Journal"].waitForExistence(timeout: 5))
+        app.navigationBars["Journal"].buttons["New entry"].tap()
         XCTAssertTrue(app.navigationBars["New Entry"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.navigationBars.buttons["Save"].isEnabled)
         let title = "Sandbox journal " + UUID().uuidString.prefix(6)
@@ -129,7 +131,8 @@ final class FiboUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 10))
         app.terminate()
         app.launch()
-        app.tabBars.buttons["Journal"].tap()
+        app.tabBars.buttons["Library"].tap()
+        app.buttons["Journal"].tap()
         XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5))
         app.staticTexts[title].tap()
         XCTAssertTrue(app.navigationBars["Entry"].waitForExistence(timeout: 5))
@@ -156,35 +159,23 @@ final class FiboUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts[title].exists)
         app.terminate()
         app.launch()
-        app.tabBars.buttons["Journal"].tap()
+        app.tabBars.buttons["Library"].tap()
+        app.buttons["Journal"].tap()
         XCTAssertFalse(app.staticTexts[title].exists)
     }
 
-    func testCaptureReadAndDeleteLocalDocument() {
+    func testChatAttachmentMenuExcludesSettingsAndQuickCapture() {
         let app = launchLocalApp()
+        app.buttons["Attach files"].tap()
+        XCTAssertTrue(app.buttons["Choose files"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Photo Library"].exists)
+        XCTAssertFalse(app.buttons["Online search"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
         app.tabBars.buttons["Library"].tap()
-        app.buttons["Add"].tap()
-        app.buttons["Capture note or voice"].tap()
-        XCTAssertFalse(app.navigationBars.buttons["Save"].isEnabled)
-        let title = "Disposable note " + UUID().uuidString.prefix(6)
-        let content = "Protected local source " + UUID().uuidString
-        app.textFields["Title"].tap()
-        app.textFields["Title"].typeText(title)
-        app.textViews.firstMatch.tap()
-        app.textViews.firstMatch.typeText(content)
-        app.navigationBars.buttons["Save"].tap()
-        let note = app.staticTexts[title]
-        reveal(note, in: app)
-        note.tap()
-        app.buttons["Read original text"].tap()
-        XCTAssertTrue(app.staticTexts[content].waitForExistence(timeout: 5))
-        app.navigationBars["Source"].buttons.element(boundBy: 0).tap()
-        let delete = app.buttons["Delete local copy"]
-        reveal(delete, in: app)
-        delete.tap()
-        app.buttons["Delete"].tap()
         XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts[title].exists)
+        app.buttons["Add"].tap()
+        XCTAssertFalse(app.buttons["Capture note or voice"].exists)
+        XCTAssertTrue(app.buttons["Add memory"].exists)
     }
 
     func testWorkflowSourceRequirementAndBlankTitleValidation() {
@@ -224,13 +215,15 @@ final class FiboUITests: XCTestCase {
 
     func testWebSearchRequiresExplicitPrivacyChoice() {
         let app = launchLocalApp()
-        app.buttons["Attach files"].tap()
+        app.buttons["Settings"].tap()
         XCTAssertTrue(app.buttons["Online search"].waitForExistence(timeout: 5))
         app.buttons["Online search"].tap()
         XCTAssertTrue(app.navigationBars["Online search"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Privacy settings"].exists)
-        XCTAssertFalse(app.textFields["Search query"].exists)
-        app.navigationBars.buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@", "Strict Local blocks online search")
+        ).firstMatch.exists)
+        app.navigationBars["Online search"].buttons.element(boundBy: 0).tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
         XCTAssertTrue(app.images["FiboCompanion"].isHittable)
     }
 
@@ -240,17 +233,19 @@ final class FiboUITests: XCTestCase {
             "-isOnboarded", "YES", "-strictLocalMode", "NO", "-appLockEnabled", "NO", "-localModelPath", "",
         ]
         app.launch()
-        XCTAssertTrue(app.buttons["Attach files"].waitForExistence(timeout: 10))
-        app.buttons["Attach files"].tap()
+        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10))
+        app.buttons["Settings"].tap()
         XCTAssertTrue(app.buttons["Online search"].waitForExistence(timeout: 5))
         app.buttons["Online search"].tap()
         XCTAssertTrue(app.navigationBars["Online search"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Privacy settings"].exists)
-        XCTAssertFalse(app.textFields["Search query"].exists)
+        XCTAssertFalse(app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@", "Strict Local blocks online search")
+        ).firstMatch.exists)
         XCTAssertTrue(app.buttons["Save Tavily key"].exists)
         XCTAssertFalse(app.buttons["Save Tavily key"].isEnabled)
         attachScreen(app, name: "Online search settings sheet")
-        app.navigationBars.buttons["Done"].tap()
+        app.navigationBars["Online search"].buttons.element(boundBy: 0).tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
     }
 
     func testChatHeaderFloatsOverScrollingContent() {
@@ -270,6 +265,7 @@ final class FiboUITests: XCTestCase {
     func testChatModelSetupGateAndAboutAttribution() {
         let app = launchLocalApp()
         XCTAssertTrue(app.images["FiboCompanion"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.tabBars.buttons.count, 3, "App should show 3 core tabs: Chat, Today, Library")
         XCTAssertEqual(app.tabBars.buttons.element(boundBy: 0).label, "AI Chat")
         XCTAssertEqual(app.tabBars.staticTexts.count, 0, "Tab bar should show icons only")
         XCTAssertFalse(app.navigationBars.buttons["clock.arrow.circlepath"].exists)
@@ -298,8 +294,10 @@ final class FiboUITests: XCTestCase {
 
     func testProfileSkillCreateAndDelete() {
         let app = launchLocalApp()
-        app.tabBars.buttons["Profile"].tap()
-        app.navigationBars["Profile"].buttons.element(boundBy: 1).tap()
+        app.tabBars.buttons["Library"].tap()
+        app.buttons["Profile"].tap()
+        XCTAssertTrue(app.navigationBars["Profile"].waitForExistence(timeout: 5))
+        app.navigationBars["Profile"].buttons["New profile item"].tap()
         XCTAssertFalse(app.navigationBars.buttons["Save"].isEnabled)
         let title = "Sandbox skill " + UUID().uuidString.prefix(6)
         let field = app.textFields.firstMatch
@@ -309,7 +307,8 @@ final class FiboUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 10))
         app.terminate()
         app.launch()
-        app.tabBars.buttons["Profile"].tap()
+        app.tabBars.buttons["Library"].tap()
+        app.buttons["Profile"].tap()
         XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5))
         app.staticTexts[title].tap()
         app.navigationBars["Skill"].buttons.element(boundBy: 1).tap()
@@ -319,7 +318,8 @@ final class FiboUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts[title].exists)
         app.terminate()
         app.launch()
-        app.tabBars.buttons["Profile"].tap()
+        app.tabBars.buttons["Library"].tap()
+        app.buttons["Profile"].tap()
         XCTAssertFalse(app.staticTexts[title].exists)
     }
 
@@ -365,17 +365,6 @@ final class FiboUITests: XCTestCase {
         app.staticTexts[title].tap()
         XCTAssertTrue(app.staticTexts["Confirmed memory"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.buttons["Add"].tap()
-        app.buttons["Capture note or voice"].tap()
-        let note = "UI capture " + UUID().uuidString.prefix(6)
-        app.textFields["Title"].tap()
-        app.textFields["Title"].typeText(note)
-        app.textViews.firstMatch.tap()
-        app.textViews.firstMatch.typeText("Offline capture fixture " + UUID().uuidString)
-        app.navigationBars.buttons["Save"].tap()
-        let savedNote = app.staticTexts[note]
-        for _ in 0..<8 where !savedNote.exists { app.swipeUp() }
-        XCTAssertTrue(savedNote.waitForExistence(timeout: 10))
         app.tabBars.buttons["Today"].tap()
         XCTAssertTrue(
             app.staticTexts["Strict Local · AI on this device"].waitForExistence(timeout: 5))

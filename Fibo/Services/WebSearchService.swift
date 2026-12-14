@@ -394,7 +394,6 @@ enum WebSearchService {
 }
 
 struct OnlineSearchForm: View {
-    let allowPrivacyLink: Bool
     @AppStorage("strictLocalMode") private var strictLocal = true
     @AppStorage(WebSearchService.modeKey) private var modeRaw = WebSearchService.SearchMode.automatic.rawValue
     @State private var key = ""
@@ -428,10 +427,7 @@ struct OnlineSearchForm: View {
         Form {
             if strictLocal {
                 Section("Privacy status") {
-                    Text("Strict Local blocks online search. Fibo answers using only your local sources and on-device model until you change your privacy settings.")
-                    if allowPrivacyLink {
-                        NavigationLink("Privacy settings") { SettingsView() }
-                    }
+                    Text("Strict Local blocks online search. Fibo answers using only your local sources and on-device model until you turn off Strict Local mode.")
                 }
             }
             Section("Automatic online search") {
@@ -476,17 +472,5 @@ struct OnlineSearchForm: View {
             if let error { Text(error).foregroundStyle(.red) }
         }
         .onAppear { hasSavedKey = ((try? KeychainService.shared.retrieveAPIKey(for: WebSearchService.tavilyKeyAccount)) ?? "").isEmpty == false }
-    }
-}
-
-struct WebSearchReview: View {
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            OnlineSearchForm(allowPrivacyLink: true)
-                .navigationTitle("Online search")
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-        }
     }
 }

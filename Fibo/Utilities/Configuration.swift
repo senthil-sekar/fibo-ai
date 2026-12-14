@@ -35,23 +35,10 @@ enum Configuration {
         static var driveRedirectURI: String { "\(reversedClientID):/oauth2redirect" }
     }
 
-    // MARK: - LLM Provider Mode
+    // MARK: - Local Model Settings
 
-    /// Defaults to On-Device: the privacy-first choice, and the one that needs
-    /// no setup (no API key to enter) the first time the app runs.
-    static var llmMode: LLMProviderMode {
-        if PrivacyPolicy.isStrict { return .localLLM }
-        let raw = UserDefaults.standard.string(forKey: "llmMode") ?? LLMProviderMode.localLLM.rawValue
-        return LLMProviderMode(rawValue: raw) ?? .localLLM
-    }
-
-    // MARK: - BYOK / Local Model Settings
-
-    enum BYOK {
-        static var openAIModel: String {
-            UserDefaults.standard.string(forKey: "openAIModel") ?? "gpt-4o-mini"
-        }
-        static var localModelPath: String {
+    enum LocalModel {
+        static var path: String {
             let stored = UserDefaults.standard.string(forKey: "localModelPath") ?? ""
             return ModelFiles.selectedPath(stored,
                 documents: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0],

@@ -44,43 +44,22 @@ struct EmailListView: View {
                         }
                         
                         if let account = accounts.first {
-                            // Quick sync (latest 50 emails)
                             Button {
                                 syncEmails(for: account)
                             } label: {
-                                Label("Quick Sync", systemImage: "arrow.clockwise")
+                                Label("Sync Emails", systemImage: "arrow.clockwise")
                             }
                             .disabled(emailService.isSyncing)
-                            
-                            // Full sync (latest 200 emails)
-                            Button {
-                                fullSyncEmails(for: account)
-                            } label: {
-                                Label("Full Sync (200 emails)", systemImage: "arrow.triangle.2.circlepath")
-                            }
-                            .disabled(emailService.isSyncing)
-                            
-                            Divider()
-                            
-                            // Cleanup deleted emails
-                            Button {
-                                cleanupDeletedEmails(for: account)
-                            } label: {
-                                Label("Cleanup Deleted", systemImage: "trash.circle")
-                            }
-                            .disabled(emailService.isSyncing)
-                            
-                            // Clear all & resync
+
                             Button(role: .destructive) {
                                 clearAllAndResync(for: account)
                             } label: {
                                 Label("Clear All & Resync", systemImage: "trash.fill")
                             }
                             .disabled(emailService.isSyncing)
-                            
+
                             Divider()
-                            
-                            // Auto-sync toggle
+
                             Button {
                                 emailService.toggleAutoSync(for: account)
                             } label: {
@@ -89,17 +68,9 @@ struct EmailListView: View {
                                     systemImage: emailService.autoSyncEnabled ? "clock.badge.checkmark" : "clock"
                                 )
                             }
-                            
-                            Divider()
-                            
-                            Button {
-                                processEmailsForAI(for: account)
-                            } label: {
-                                Label("Process for AI", systemImage: "brain")
-                            }
 
                             Divider()
-                            
+
                             // Disconnect account
                             Button(role: .destructive) {
                                 disconnectAccount(account)
@@ -285,8 +256,7 @@ struct EmailListView: View {
                         .foregroundStyle(emailService.lastError == nil ? Color.secondary : Color.orange)
                 }
                 if unindexed > 0 {
-                    Label("\(messages.count) saved · \(unindexed) not yet searchable "
-                          + "(Settings → AI Index → Index new items)",
+                    Label("\(messages.count) saved · \(unindexed) queued for indexing",
                           systemImage: "clock")
                         .foregroundStyle(.secondary)
                 }

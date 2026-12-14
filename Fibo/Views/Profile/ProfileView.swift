@@ -15,7 +15,6 @@ struct ProfileView: View {
     @State private var selectedType: ProfileType = .skill
     @State private var showingEditor = false
     @State private var selectedItem: ProfileItem?
-    @State private var showingSettings = false
     @State private var deletionError: String?
 
     var filteredItems: [ProfileItem] {
@@ -58,14 +57,6 @@ struct ProfileView: View {
                 if let deletionError { Text(deletionError).foregroundStyle(.red).padding() }
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        showingSettings = true
-                    } label: {
-                        Image(systemName: "gear")
-                    }
-                }
-
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         selectedItem = nil
@@ -74,6 +65,7 @@ struct ProfileView: View {
                         Image(systemName: "plus.circle.fill")
                             .font(.title2)
                     }
+                    .accessibilityLabel("New profile item")
                 }
             }
             .sheet(isPresented: $showingEditor) {
@@ -81,9 +73,6 @@ struct ProfileView: View {
             }
             .sheet(item: $selectedItem) { item in
                 ProfileItemDetailView(item: item)
-            }
-            .sheet(isPresented: $showingSettings) {
-                SettingsView()
             }
         }
     }
@@ -114,20 +103,6 @@ struct ProfileView: View {
                     title: "Education",
                     count: profileItems.filter { $0.type == ProfileType.education.rawValue }.count)
             }
-
-            // AI Sync Status
-            let embeddedCount = profileItems.filter { $0.isEmbedded }.count
-            HStack {
-                Image(systemName: "brain")
-                    .foregroundStyle(.green)
-                Text("\(embeddedCount)/\(profileItems.count) synced to AI")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(.green.opacity(0.1))
-            .clipShape(Capsule())
         }
         .padding()
         .background(
@@ -385,23 +360,15 @@ struct SettingsView: View {
     @AppStorage("strictLocalMode") private var strictLocal = true
     @AppStorage("appLockEnabled") private var appLockEnabled = false
     @State private var confirmConnected = false
-    @State private var reminderTime = Date()
-    @State private var privacyStatus: String?
-    @AppStorage("autoSync") private var autoSync = true
-    @AppStorage("llmMode") private var llmModeRaw = LLMProviderMode.localLLM.rawValue
+    #if DEBUG
+    @State private var notificationStatus: String?
+    #endif
 
     @StateObject private var rag = RAGService.shared
     @ObservedObject private var vectorStore = LocalVectorStore.shared
     @State private var showEmailConnection = false
     @State private var showEmailList = false
-    @State private var showClearConfirm = false
     @State private var indexStatus: String?
-    @State private var openAIKeyInput = ""
-    @State private var openAIKeySaved = false
-
-    private var llmMode: LLMProviderMode {
-        LLMProviderMode(rawValue: llmModeRaw) ?? .localLLM
-    }
 
     var body: some View {
         NavigationStack {
@@ -414,7 +381,6 @@ struct SettingsView: View {
                             set: { value in
                                 if value {
                                     strictLocal = true
-                                    llmModeRaw = LLMProviderMode.localLLM.rawValue
                                     NetworkAccess.shared.cancelRemoteRequests()
                                     EmailService.placeholder.stopAutoSync()
                                 } else {
@@ -423,127 +389,71 @@ struct SettingsView: View {
                             }))
                     Toggle("Require Face ID or device passcode", isOn: $appLockEnabled)
                     NavigationLink("Online search") {
-                        OnlineSearchForm(allowPrivacyLink: false)
+                        OnlineSearchForm()
                             .navigationTitle("Online search")
                     }
                     Text(
-                        "Strict Local blocks cloud AI, Google refresh, and writes to synced calendars. Model downloads need internet and a separate tap. Exports and device backups depend on your chosen destinations."
+                        "Strict Local blocks online search, Google refresh, and writes to synced calendars. AI models always run on this device. Model downloads need internet and a separate tap."
                     ).font(.caption)
-                    DatePicker(
-                        "Opening reminder", selection: $reminderTime, displayedComponents: .hourAndMinute)
-                    Button("Enable daily opening reminder") {
-                        Task {
-                            let parts = Calendar.current.dateComponents([.hour, .minute], from: reminderTime)
-                            do {
-                                try await OpeningReminder.schedule(hour: parts.hour ?? 9, minute: parts.minute ?? 0)
-                                privacyStatus =
-                                    "Reminder enabled. It invites you to open Fibo; AI refresh runs when opened."
-                            } catch { privacyStatus = error.localizedDescription }
-                        }
-                    }
-                    Button("Disable opening reminder") {
-                        OpeningReminder.cancel()
-                        privacyStatus = "Reminder disabled."
-                    }
+                }
+
+                Section("Notifications") {
+                    #if DEBUG
                     Button("Send test notification") {
                         Task {
                             do {
                                 try await LocalScheduleService.sendTestNotification()
-                                privacyStatus = "Test notification scheduled for 2 seconds from now."
+                                notificationStatus = "Test notification scheduled for 2 seconds from now."
                             } catch {
-                                privacyStatus = error.localizedDescription
+                                notificationStatus = error.localizedDescription
                             }
                         }
                     }
-                    if let privacyStatus { Text(privacyStatus).font(.caption) }
+                    if let notificationStatus { Text(notificationStatus).font(.caption) }
+                    #endif
+                    Text("Ask Fibo in Chat to schedule reminders or recurring local routines.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Section("Email Accounts") {
 
-                    if emailAccounts.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
+                if !strictLocal || !emailAccounts.isEmpty {
+                    Section("Email Accounts") {
+                        if emailAccounts.isEmpty {
                             Button {
                                 showEmailConnection = true
                             } label: {
                                 Label("Connect Email Account", systemImage: "envelope.badge.fill")
                             }
-
-                            Text(
-                                "Connect your email to automatically import and analyze your emails. Google stores the source mailbox; imported copies and retrieval stay local. Cloud AI mode sends selected personal context to OpenAI."
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        ForEach(emailAccounts) { account in
-                            EmailAccountRow(account: account) {
-                                showEmailList = true
+                        } else {
+                            ForEach(emailAccounts) { account in
+                                EmailAccountRow(account: account) {
+                                    showEmailList = true
+                                }
+                            }
+                            Button {
+                                showEmailConnection = true
+                            } label: {
+                                Label("Add Another Account", systemImage: "plus")
                             }
                         }
-
-                        Button {
-                            showEmailConnection = true
-                        } label: {
-                            Label("Add Another Account", systemImage: "plus")
-                        }
                     }
                 }
 
                 Section {
-                    Picker("AI Mode", selection: $llmModeRaw) {
-                        ForEach(LLMProviderMode.allCases, id: \.rawValue) { mode in
-                            Text(mode.displayName).tag(mode.rawValue)
-                        }
+                    NavigationLink("Browse Models") {
+                        ModelBrowserView()
                     }
-
-                    .disabled(strictLocal)
-
-                    if llmMode == .localLLM {
-                        NavigationLink("Browse Models") {
-                            ModelBrowserView()
-                        }
-                        modelStatusRow
-                    } else {
-                        SecureField("OpenAI API Key", text: $openAIKeyInput)
-                            .onSubmit(saveOpenAIKey)
-                        Button("Save Key", action: saveOpenAIKey)
-                            .disabled(openAIKeyInput.isEmpty)
-                        if openAIKeySaved {
-                            Label("Key saved", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                                .font(.caption)
-                        }
-                    }
+                    modelStatusRow
                 } header: {
-                    Text("AI Mode")
+                    Text("On-Device Model")
                 } footer: {
-                    Text(llmMode.description)
-                }
-                .onAppear {
-                    if strictLocal { llmModeRaw = LLMProviderMode.localLLM.rawValue }
-                    openAIKeyInput = (try? KeychainService.shared.retrieveAPIKey(for: "openai")) ?? ""
-                    openAIKeySaved = !openAIKeyInput.isEmpty
+                    Text("Fibo runs AI inference and embeddings strictly on this device.")
                 }
 
-                Section {
-                    Toggle("Auto-index new entries", isOn: $autoSync)
+                Section("Data") {
+                    NavigationLink("Encrypted backup and restore") { BackupView() }
 
-                    Button("Index new items") {
-                        Task {
-                            let result = await RAGService.shared.syncAllEntries(
-                                entries: journalEntries,
-                                items: allProfileItems,
-                                emails: allEmails,
-                                documents: allDocuments
-                            )
-                            indexStatus =
-                                result.failed == 0
-                                ? "Indexed \(result.success) new item\(result.success == 1 ? "" : "s")"
-                                : "Indexed \(result.success), \(result.failed) failed"
-                        }
-                    }
-                    .disabled(!rag.isReady || rag.isProcessing)
-
-                    Button("Rebuild index from saved items") {
+                    Button("Rebuild search index") {
                         Task {
                             let report = await RAGService.shared.rebuildIndex(
                                 entries: journalEntries,
@@ -568,21 +478,6 @@ struct SettingsView: View {
                         Label(persistError, systemImage: "exclamationmark.triangle.fill")
                             .font(.caption).foregroundStyle(.red)
                     }
-
-                    Button("Clear AI Index", role: .destructive) {
-                        showClearConfirm = true
-                    }
-                } header: {
-                    Text("AI Index")
-                } footer: {
-                    Text(
-                        "Rebuilding works offline from the copies saved on this device. "
-                            + "Search keeps working while it runs, and anything that fails keeps its previous version."
-                    )
-                }
-
-                Section("Data") {
-                    NavigationLink("Encrypted backup and restore") { BackupView() }
                 }
 
                 Section("About") {
@@ -593,8 +488,9 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    Link("Privacy Policy", destination: URL(string: "https://fibo.app/privacy")!)
-                    Link("Terms of Service", destination: URL(string: "https://fibo.app/terms")!)
+                    Text("All memories, chat history, and imported files stay stored on this device.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     Text("Fibo by Senthil Sekar")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -620,15 +516,7 @@ struct SettingsView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text(
-                    "Google connections use the network. If you separately select OpenAI mode, your question, retrieved personal text, and recent chat history are sent to OpenAI. On-device generation remains available."
-                )
-            }
-            .alert("Clear AI Index?", isPresented: $showClearConfirm) {
-                Button("Clear", role: .destructive) { clearIndex() }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(
-                    "This deletes all on-device embeddings. Your journal, profile, emails, and documents stay — you can re-index them anytime."
+                    "Connected services enable optional Google sync and online web search. Your AI model always runs on this device."
                 )
             }
         }
@@ -638,7 +526,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var modelStatusRow: some View {
-        if rag.isReady && ModelReadiness.shared.checkedPath == Configuration.BYOK.localModelPath {
+        if rag.isReady && ModelReadiness.shared.checkedPath == Configuration.LocalModel.path {
             Label("Ready · running on device", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
                 .font(.caption)
@@ -651,32 +539,6 @@ struct SettingsView: View {
             .foregroundStyle(.secondary)
             .font(.caption)
         }
-    }
-
-    private func saveOpenAIKey() {
-        guard !openAIKeyInput.isEmpty else { return }
-        try? KeychainService.shared.saveAPIKey(openAIKeyInput, for: "openai")
-        openAIKeySaved = true
-    }
-
-    private func clearIndex() {
-        RAGService.shared.clearIndex()
-        for entry in journalEntries {
-            entry.isEmbedded = false
-            entry.embeddingId = nil
-        }
-        for item in allProfileItems {
-            item.isEmbedded = false
-            item.embeddingId = nil
-        }
-        for email in allEmails {
-            email.isProcessedForAI = false
-        }
-        for doc in allDocuments {
-            doc.isProcessedForAI = false
-            doc.chunksCount = 0
-        }
-        indexStatus = "Index cleared. Use \"Rebuild index from saved items\" to restore search."
     }
 }
 

@@ -327,7 +327,6 @@ struct ProfileItemDetailView: View {
     @State private var showingEditor = false
     @State private var showingDeleteAlert = false
     @State private var deletionError: String?
-    @StateObject private var ragService = RAGService.shared
     
     var itemType: ProfileType {
         ProfileType(rawValue: item.type) ?? .skill
@@ -357,9 +356,6 @@ struct ProfileItemDetailView: View {
                     if item.startDate != nil {
                         dateSection
                     }
-                    
-                    // AI Status
-                    aiStatusSection
                 }
                 .padding()
             }
@@ -378,16 +374,6 @@ struct ProfileItemDetailView: View {
                             showingEditor = true
                         } label: {
                             Label("Edit", systemImage: "pencil")
-                        }
-                        
-                        if !item.isEmbedded {
-                            Button {
-                                Task {
-                                    await ragService.embedProfileItem(item)
-                                }
-                            } label: {
-                                Label("Sync to AI", systemImage: "brain")
-                            }
                         }
                         
                         Divider()
@@ -546,42 +532,6 @@ struct ProfileItemDetailView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-        }
-    }
-    
-    // MARK: - AI Status Section
-    private var aiStatusSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("AI Integration")
-                .font(.headline)
-            
-            HStack {
-                Image(systemName: item.isEmbedded ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(item.isEmbedded ? .green : .secondary)
-                
-                VStack(alignment: .leading) {
-                    Text(item.isEmbedded ? "Synced to AI" : "Not synced")
-                        .font(.subheadline)
-                    Text(item.isEmbedded ? "Your AI assistant can use this information" : "Sync to enable AI to learn from this")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                
-                Spacer()
-                
-                if !item.isEmbedded {
-                    Button("Sync") {
-                        Task {
-                            await ragService.embedProfileItem(item)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.indigo)
-                }
-            }
-            .padding()
-            .background(Color(.systemGray6))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
         }
     }
     

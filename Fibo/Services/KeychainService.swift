@@ -75,7 +75,7 @@ class KeychainService {
         }
     }
 
-    // MARK: - API Keys (BYOK)
+    // MARK: - API Keys
 
     func saveAPIKey(_ key: String, for provider: String) throws {
         let account = "apikey_\(provider)"

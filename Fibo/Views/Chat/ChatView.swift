@@ -14,7 +14,6 @@ struct ChatView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("localModelPath") private var selectedModelPath = ""
-    @AppStorage("llmMode") private var selectedAIMode = LLMProviderMode.localLLM.rawValue
     @AppStorage("strictLocalMode") private var strictLocalMode = true
 
     @State private var currentConversation: Conversation?
@@ -46,7 +45,7 @@ struct ChatView: View {
     @State private var isImportingAttachments = false
     @State private var isReadingSources = false
     @State private var isSearchingWeb = false
-    @State private var showingWebSearch = false
+    @State private var showingSettings = false
     @State private var companionFeedback: FiboCompanionState?
     @State private var companionFeedbackTask: Task<Void, Never>?
     @State private var feedbackTargetMessage: ChatMessage?
@@ -79,33 +78,42 @@ struct ChatView: View {
                     if !messages.isEmpty {
                         chatHeader
                     }
+                    HStack {
+                        Spacer()
+                        Button {
+                            showingSettings = true
+                        } label: {
+                            Image(systemName: "gearshape")
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 34, height: 34)
+                                .background(Color(uiColor: .secondarySystemBackground), in: Circle())
+                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+                        }
+                        .accessibilityLabel("Settings")
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
                 }
 
                 if !ragService.isReady {
                     modelStatusBanner
                 }
 
-                if Configuration.llmMode == .openAI {
-                    Text(
-                        "Cloud mode sends your question, retrieved sources, and recent chat history to OpenAI."
-                    )
-                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
-                }
                 inputBarView
 
             }
             .navigationTitle("Fibo")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
-            .sheet(isPresented: $showingWebSearch) {
-                WebSearchReview()
+            .sheet(isPresented: $showingSettings) {
+                SettingsView()
             }
             .onAppear { isChatVisible = true; ragService.refreshReadiness(); restoreConversation() }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { ragService.refreshReadiness() }
             }
             .onChange(of: selectedModelPath) { _, _ in ragService.refreshReadiness() }
-            .onChange(of: selectedAIMode) { _, _ in ragService.refreshReadiness() }
             .onChange(of: strictLocalMode) { _, _ in ragService.refreshReadiness() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                 ragService.refreshReadiness()
@@ -381,10 +389,6 @@ struct ChatView: View {
                         Label("Photo Library", systemImage: "photo")
                     }
                     .disabled(attachments.count >= 4)
-                    Divider()
-                    Button { showingWebSearch = true } label: {
-                        Label("Online search", systemImage: "globe")
-                    }
                 } label: {
                     Image(systemName: "plus")
                         .font(.title2)
@@ -657,7 +661,7 @@ struct ChatView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(readinessTitle).font(.subheadline).fontWeight(.semibold)
                 Text(notReadyMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                if Configuration.llmMode == .localLLM && ragService.localModelAssessment != .notSelected {
+                if ragService.localModelAssessment != .notSelected {
                     Button("Retry model check") { ragService.refreshReadiness() }.font(.caption)
                 }
             }
@@ -668,16 +672,10 @@ struct ChatView: View {
     }
 
     private var notReadyMessage: String {
-        switch Configuration.llmMode {
-        case .openAI:
-            return "Add your OpenAI API key in Profile → Settings → AI Mode."
-        case .localLLM:
-            return ragService.localModelAssessment.message
-        }
+        ragService.localModelAssessment.message
     }
 
     private var readinessTitle: String {
-        guard Configuration.llmMode == .localLLM else { return "AI not ready" }
         switch ragService.localModelAssessment {
         case .unavailable: return "Model temporarily unavailable"
         case .missing, .incomplete: return "Model files need attention"
@@ -912,8 +910,20 @@ struct MessageBubble: View {
     var body: some View {
         if message.isDetachedFromStore {
             EmptyView()
+        } else if message.isUser {
+            bubbleContent
         } else {
             bubbleContent
+                .contextMenu {
+                    Button("Save as output", systemImage: "doc.badge.plus") { saveKind = .output }
+                    Button("Review as memory", systemImage: "brain") { saveKind = .memory }
+                    Button("Create a task", systemImage: "checklist") { saveKind = .task }
+                }
+                .sheet(item: $saveKind) { kind in
+                    RecordEditorView(
+                        kind: kind, title: String(message.content.prefix(60)), content: message.content,
+                        references: AssistantStore.references(for: message))
+                }
         }
     }
 
@@ -1000,17 +1010,7 @@ struct MessageBubble: View {
             if !message.isUser {
                 Spacer(minLength: 60)
             }
-        }.contextMenu {
-            Button("Save as output", systemImage: "doc.badge.plus") { saveKind = .output }
-            Button("Review as memory", systemImage: "brain") { saveKind = .memory }
-            Button("Create a task", systemImage: "checklist") { saveKind = .task }
         }
-        .sheet(item: $saveKind) { kind in
-            RecordEditorView(
-                kind: kind, title: String(message.content.prefix(60)), content: message.content,
-                references: AssistantStore.references(for: message))
-        }
-
     }
 }
 
