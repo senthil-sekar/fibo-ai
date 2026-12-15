@@ -5,12 +5,15 @@
 //  Created with AI assistance
 //
 
+import BackgroundTasks
 import SwiftData
 import SwiftUI
+import UserNotifications
 
 @main
 struct FiboApp: App {
     let modelContainer: ModelContainer
+    @StateObject private var appState = AppState()
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -42,23 +45,90 @@ struct FiboApp: App {
         } catch {
             fatalError("Could not initialize ModelContainer: \(error)")
         }
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            UNUserNotificationCenter.current().delegate = FiboNotificationDelegate.shared
+            let container = modelContainer
+            BGTaskScheduler.shared.register(
+                forTaskWithIdentifier: LocalScheduleService.refreshTaskIdentifier, using: nil
+            ) { task in
+                guard let refresh = task as? BGAppRefreshTask else {
+                    task.setTaskCompleted(success: false)
+                    return
+                }
+                let runner = Task { @MainActor in
+                    _ = await LocalScheduleService.runDueSchedules(
+                        in: container.mainContext, allowGeneration: false)
+                    Self.scheduleBackgroundRefresh(in: container.mainContext)
+                    refresh.setTaskCompleted(success: true)
+                }
+                refresh.expirationHandler = { runner.cancel() }
+            }
+        }
     }
 
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .environmentObject(AppState())
+                .environmentObject(appState)
                 .modifier(PrivacyShield())
+                .onAppear {
+                    FiboNotificationDelegate.shared.onOpenSchedule = {
+                        appState.selectedTab = .today
+                        Task { @MainActor in
+                            _ = await LocalScheduleService.runDueSchedules(
+                                in: modelContainer.mainContext, allowGeneration: true)
+                        }
+                    }
+                }
         }
         .modelContainer(modelContainer)
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .background {
+            if newPhase == .active {
+                Task { @MainActor in
+                    _ = await LocalScheduleService.runDueSchedules(
+                        in: modelContainer.mainContext, allowGeneration: true)
+                }
+            } else if newPhase == .background {
                 SpeechRecognitionService.shared.stopRecording()
                 TextToSpeechService.shared.stop()
                 // Persist any writes still sitting in LocalVectorStore's debounce
                 // window before iOS can suspend or terminate the process.
                 Task { await LocalVectorStore.shared.flush() }
+                if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+                    Self.scheduleBackgroundRefresh(in: modelContainer.mainContext)
+                }
             }
+        }
+    }
+
+    @MainActor
+    private static func scheduleBackgroundRefresh(in context: ModelContext) {
+        let records = (try? AssistantStore.records(in: context)) ?? []
+        let nextDate = records.compactMap { $0.schedule?.isEnabled == true ? $0.schedule?.nextRunAt : nil }.min()
+        guard let nextDate else { return }
+        let request = BGAppRefreshTaskRequest(identifier: LocalScheduleService.refreshTaskIdentifier)
+        request.earliestBeginDate = max(nextDate, Date().addingTimeInterval(15 * 60))
+        try? BGTaskScheduler.shared.submit(request)
+    }
+}
+
+final class FiboNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = FiboNotificationDelegate()
+    var onOpenSchedule: (() -> Void)?
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        await MainActor.run {
+            onOpenSchedule?()
         }
     }
 }
@@ -67,26 +137,18 @@ struct FiboApp: App {
 @MainActor
 class AppState: ObservableObject {
     @Published var isOnboarded: Bool = UserDefaults.standard.bool(forKey: "isOnboarded")
-    @Published var selectedTab: Tab = .today
+    @Published var selectedTab: Tab = .chat
 
     enum Tab: String, CaseIterable {
+        case chat = "AI Chat"
         case today = "Today"
         case library = "Library"
-        case journal = "Journal"
-        case chat = "AI Chat"
-        case email = "Email"
-        case drive = "Drive"
-        case profile = "Profile"
 
         var icon: String {
             switch self {
             case .today: return "sun.max.fill"
             case .library: return "square.stack.3d.up.fill"
-            case .journal: return "book.fill"
             case .chat: return "bubble.left.and.bubble.right.fill"
-            case .email: return "envelope.fill"
-            case .drive: return "externaldrive.fill"
-            case .profile: return "person.fill"
             }
         }
     }

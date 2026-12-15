@@ -33,5 +33,13 @@
 	<string>Unlock your private Fibo library.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Fibo creates reminders only after you review and confirm them.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.fibo.personalai.schedule-refresh</string>
+	</array>
 </dict>
 </plist>

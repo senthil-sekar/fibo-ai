@@ -7,6 +7,14 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		CA7100000000000000000031 /* WebSearchService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000032; };
+		CA7100000000000000000021 /* FiboCompanion.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000022; };
+		CA7100000000000000000011 = {isa = PBXBuildFile; fileRef = CA7100000000000000000012; };
+		CA7100000000000000000013 = {isa = PBXBuildFile; fileRef = CA7100000000000000000014; };
+		CA7100000000000000000041 = {isa = PBXBuildFile; fileRef = CA7100000000000000000042; };
+		CA7100000000000000000043 = {isa = PBXBuildFile; fileRef = CA7100000000000000000044; };
+		CA7100000000000000000003 /* WordDocumentText.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000004; };
+		CA7100000000000000000001 /* ChatActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000002; };
 		D01AD4F8305F84D100841D7A /* LLMProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D01AD4F6305F84D100841D7A /* LLMProvider.swift */; };
 		D01AD4F9305F84D100841D7A /* LocalVectorStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D01AD4F7305F84D100841D7A /* LocalVectorStore.swift */; };
 		D01AD4FC305F927500841D7A /* Tokenizers in Frameworks */ = {isa = PBXBuildFile; productRef = D01AD4FB305F927500841D7A /* Tokenizers */; };
@@ -73,6 +81,14 @@ C00000000000000000000001 = {isa = PBXBuildFile; fileRef = C000000000000000000000
 
 
 /* Begin PBXFileReference section */
+		CA7100000000000000000032 /* WebSearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Services/WebSearchService.swift; sourceTree = SOURCE_ROOT; };
+		CA7100000000000000000022 /* FiboCompanion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Views/Chat/FiboCompanion.swift; sourceTree = SOURCE_ROOT; };
+		CA7100000000000000000012 = {isa = PBXFileReference; lastKnownFileType = file; path = "Tests/Fixtures/chat-attachment.docx"; sourceTree = SOURCE_ROOT; };
+		CA7100000000000000000014 = {isa = PBXFileReference; lastKnownFileType = file; path = "Tests/Fixtures/chat-attachment.doc"; sourceTree = SOURCE_ROOT; };
+		CA7100000000000000000042 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Assistant/GoldenResponseEvaluation.swift; sourceTree = SOURCE_ROOT; };
+		CA7100000000000000000044 = {isa = PBXFileReference; lastKnownFileType = text.json; path = "Tests/Fixtures/golden-responses.json"; sourceTree = SOURCE_ROOT; };
+		CA7100000000000000000004 /* WordDocumentText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WordDocumentText.swift; sourceTree = "<group>"; };
+		CA7100000000000000000002 /* ChatActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatActions.swift; sourceTree = "<group>"; };
 		D01AD4F6305F84D100841D7A /* LLMProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMProvider.swift; sourceTree = "<group>"; };
 		D01AD4F7305F84D100841D7A /* LocalVectorStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalVectorStore.swift; sourceTree = "<group>"; };
 		D01AD500305F9D0600841D7A /* TextChunker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextChunker.swift; sourceTree = "<group>"; };
@@ -202,6 +218,12 @@ B0000000000000000000000C = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147
 		E01234570001 = {
 			isa = PBXGroup;
 			children = (
+				CA7100000000000000000022 /* FiboCompanion.swift */,
+				CA7100000000000000000032 /* WebSearchService.swift */,
+				CA7100000000000000000012,
+				CA7100000000000000000014,
+				CA7100000000000000000042,
+				CA7100000000000000000044,
 				D063C3E4305FC3B100451E65 /* Config.local.xcconfig */,
 				D063C3E3305FC2A900451E65 /* Config.xcconfig */,
 				E01234570002 /* Fibo */,
@@ -323,6 +345,8 @@ A00000000000000000000003,
 			sourceTree = "<group>";
 		};
 		A55A55A55A55A55A55A55A55 /* Assistant */ = {isa = PBXGroup; children = (
+				CA7100000000000000000004 /* WordDocumentText.swift */,
+				CA7100000000000000000002 /* ChatActions.swift */,
 E9352496991C432E6448193D,
 6B19527F13E2D871CCAF26A5,
 				E1C0ADFD4245657DA69235D5,
@@ -371,7 +395,7 @@ B0000000000000000000000B,
 			productReference = E01234560001 /* Fibo.app */;
 			productType = "com.apple.product-type.application";
 		};
-A00000000000000000000004 /* FiboTests */ = {isa = PBXNativeTarget; buildConfigurationList = A00000000000000000000008; buildPhases = (A00000000000000000000005, A00000000000000000000006); buildRules = (); dependencies = (A0000000000000000000000B); name = FiboTests; productName = FiboTests; productReference = A00000000000000000000003; productType = "com.apple.product-type.bundle.unit-test"; };
+A00000000000000000000004 /* FiboTests */ = {isa = PBXNativeTarget; buildConfigurationList = A00000000000000000000008; buildPhases = (A00000000000000000000005, A00000000000000000000006, CA7100000000000000000015); buildRules = (); dependencies = (A0000000000000000000000B); name = FiboTests; productName = FiboTests; productReference = A00000000000000000000003; productType = "com.apple.product-type.bundle.unit-test"; };
 B00000000000000000000004 /* FiboShare */ = {isa = PBXNativeTarget; buildConfigurationList = B00000000000000000000008; buildPhases = (B00000000000000000000005, B00000000000000000000006); buildRules = (); dependencies = (); name = FiboShare; productName = FiboShare; productReference = B00000000000000000000003; productType = "com.apple.product-type.app-extension"; };
 C00000000000000000000004 /* FiboUITests */ = {isa = PBXNativeTarget; buildConfigurationList = C00000000000000000000008; buildPhases = (C00000000000000000000005, C00000000000000000000006); buildRules = (); dependencies = (C0000000000000000000000B); name = FiboUITests; productName = FiboUITests; productReference = C00000000000000000000003; productType = "com.apple.product-type.bundle.ui-testing"; };
 /* End PBXNativeTarget section */
@@ -420,11 +444,13 @@ B00000000000000000000004,
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		CA7100000000000000000015 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (CA7100000000000000000011, CA7100000000000000000013); runOnlyForDeploymentPostprocessing = 0; };
 		E01234580003 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				E01234562003 /* Assets.xcassets in Resources */,
+				CA7100000000000000000043,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -461,6 +487,8 @@ FB46AD51F56A59E852242825,
 				54B20D9394EB5D2A06779EBB /* AssistantModels.swift in Sources */,
 				28C31746A627428A1F0BCE1E /* AssistantRules.swift in Sources */,
 				DD44F7871EED170403709889 /* AssistantStore.swift in Sources */,
+				CA7100000000000000000003 /* WordDocumentText.swift in Sources */,
+				CA7100000000000000000001 /* ChatActions.swift in Sources */,
 				4FAA2A531803730652756CDF /* AssistantViews.swift in Sources */,
 				BEE808EE7AB8EBFFEA7E2D0F /* BackupService.swift in Sources */,
 				BEF16F017CB8FB707A5E4BFF /* BackupView.swift in Sources */,
@@ -492,6 +520,9 @@ FB46AD51F56A59E852242825,
 				E01234562008 /* JournalEntryView.swift in Sources */,
 				E01234562009 /* JournalEditorView.swift in Sources */,
 				E01234562010 /* ChatView.swift in Sources */,
+				CA7100000000000000000021 /* FiboCompanion.swift in Sources */,
+				CA7100000000000000000031 /* WebSearchService.swift in Sources */,
+				CA7100000000000000000041,
 				D01AD507305F9FF200841D7A /* ModelCatalog.swift in Sources */,
 				E01234562011 /* ProfileView.swift in Sources */,
 				E01234562012 /* SkillsView.swift in Sources */,
@@ -632,7 +663,7 @@ C00000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 214748
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
-				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = YES;
 				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_ENABLE_EXTENSION_MACROS = YES;
@@ -672,7 +703,7 @@ C00000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 214748
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
-				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = YES;
 				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_ENABLE_EXTENSION_MACROS = YES;

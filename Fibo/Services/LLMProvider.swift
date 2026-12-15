@@ -2,51 +2,10 @@
 //  LLMProvider.swift
 //  Fibo
 //
-//  LLM provider abstraction. Fibo has no self-hosted backend — every mode
-//  runs entirely on-device except the generation call in BYOK mode, which goes
-//  straight from this device to the provider's API.
+//  On-device LLM provider abstraction. Fibo runs inference strictly on this device.
 //
 
 import Foundation
-
-// MARK: - Provider Mode
-
-enum LLMProviderMode: String, CaseIterable {
-    case openAI = "openai"
-    case localLLM = "local"
-
-    var displayName: String {
-        switch self {
-        case .openAI: return "OpenAI (BYOK)"
-        case .localLLM: return "On-Device Model"
-        }
-    }
-
-    var description: String {
-        switch self {
-        case .openAI:
-            return
-                "Sends your question, retrieved personal context, and recent chat history directly to OpenAI with your key. Requires connected services."
-        case .localLLM:
-            return
-                "AI runs on this device. Strict Local blocks connectors and cloud AI; model downloads and chosen export destinations are separate."
-        }
-    }
-
-    var privacyLabel: String {
-        switch self {
-        case .openAI: return "Cloud (OpenAI)"
-        case .localLLM: return "On-Device"
-        }
-    }
-
-    var privacyIcon: String {
-        switch self {
-        case .openAI: return "cloud"
-        case .localLLM: return "iphone.and.arrow.forward"
-        }
-    }
-}
 
 // MARK: - Provider Protocol
 
@@ -57,103 +16,11 @@ protocol LLMProvider: Sendable {
         history: [[String: String]]
     ) async throws -> String
 
-    /// Streaming variant. Providers that can't stream natively (e.g. a single
-    /// POST-and-wait HTTP call) wrap their one result as a one-element stream.
     func streamComplete(
         systemPrompt: String,
         userMessage: String,
         history: [[String: String]]
     ) -> AsyncThrowingStream<String, Error>
-}
-
-// MARK: - OpenAI Direct Provider  (BYOK — generation only; retrieval is always on-device)
-
-struct OpenAIDirectProvider: LLMProvider {
-    let apiKey: String
-    let model: String
-
-    // Minimal Codable types — no SDK needed
-    private struct RequestBody: Encodable {
-        struct Message: Encodable {
-            let role: String
-            let content: String
-        }
-        let model: String
-        let messages: [Message]
-        let max_tokens: Int
-        let temperature: Double
-    }
-
-    private struct CompletionResponse: Decodable {
-        struct Choice: Decodable {
-            struct Message: Decodable { let content: String }
-            let message: Message
-        }
-        let choices: [Choice]
-    }
-
-    func complete(systemPrompt: String, userMessage: String, history: [[String: String]]) async throws -> String {
-        try PrivacyPolicy.requireConnection()
-        guard !apiKey.isEmpty else { throw LLMError.missingAPIKey }
-
-        var messages: [RequestBody.Message] = [.init(role: "system", content: systemPrompt)]
-        for entry in history {
-            if let role = entry["role"], let content = entry["content"] {
-                messages.append(.init(role: role, content: content))
-            }
-        }
-        messages.append(.init(role: "user", content: userMessage))
-
-        let body = RequestBody(
-            model: model,
-            messages: messages,
-            max_tokens: Configuration.LLM.maxTokens,
-            temperature: Configuration.LLM.temperature
-        )
-
-        var req = URLRequest(url: URL(string: "https://api.openai.com/v1/chat/completions")!)
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONEncoder().encode(body)
-        req.timeoutInterval = 60
-
-        let (data, response) = try await NetworkAccess.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse else { throw LLMError.networkError }
-
-        switch http.statusCode {
-        case 200:
-            let decoded = try JSONDecoder().decode(CompletionResponse.self, from: data)
-            guard let content = decoded.choices.first?.message.content else { throw LLMError.emptyResponse }
-            return content
-        case 401:
-            throw LLMError.invalidAPIKey
-        case 429:
-            throw LLMError.rateLimited
-        default:
-            throw LLMError.serverError(http.statusCode)
-        }
-    }
-
-    /// No SSE support here — wraps the single completion as a one-element stream
-    /// so callers have one uniform interface across providers.
-    func streamComplete(
-        systemPrompt: String, userMessage: String, history: [[String: String]]
-    ) -> AsyncThrowingStream<String, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    let text = try await complete(
-                        systemPrompt: systemPrompt, userMessage: userMessage, history: history)
-                    continuation.yield(text)
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
 }
 
 // MARK: - Local LLM Provider  (MLX Swift — on-device inference)
@@ -190,7 +57,7 @@ struct OpenAIDirectProvider: LLMProvider {
 // Limit entitlement to avoid iOS jetsam-killing the app while loading weights:
 // target → Signing & Capabilities → + Capability → "Increased Memory Limit".
 //
-// Models are downloaded in-app via Settings → AI Mode → Browse Models.
+// Models are downloaded in-app via Settings → On-Device Model → Browse Models.
 
 #if canImport(MLXLMCommon)
     import MLXLLM
@@ -206,6 +73,8 @@ struct OpenAIDirectProvider: LLMProvider {
         private var loadedPath: String?
         private var loaded: ModelContainer?
 
+        func containsModel(at path: String) -> Bool { loaded != nil && loadedPath == path }
+
         func container(forModelAt path: String) async throws -> ModelContainer {
             if let loaded, loadedPath == path { return loaded }
             let fresh = try await loadModelContainer(
@@ -214,6 +83,7 @@ struct OpenAIDirectProvider: LLMProvider {
             )
             loaded = fresh
             loadedPath = path
+            await RAGService.shared.didLoadLocalModel(at: path)
             return fresh
         }
 
@@ -244,6 +114,7 @@ enum LocalModelRuntime {
         #if canImport(MLXLMCommon)
             await MLXModelCache.shared.evict()
         #endif
+        await RAGService.shared.didUnloadLocalModel()
     }
 }
 
@@ -272,7 +143,13 @@ struct LocalLLMProvider: LLMProvider {
                     return
                 }
                 let dir = URL(fileURLWithPath: modelPath)
-                guard ModelFiles.validate(at: dir) else {
+                #if canImport(MLXLMCommon)
+                    let resident = await MLXModelCache.shared.containsModel(at: modelPath)
+                #else
+                    let resident = false
+                #endif
+                guard resident || ModelFiles.validate(at: dir) else {
+                    await RAGService.shared.refreshReadiness()
                     continuation.finish(throwing: LLMError.modelFilesMissing)
                     return
                 }
@@ -284,7 +161,10 @@ struct LocalLLMProvider: LLMProvider {
                         try Task.checkCancellation()
                         let container = try await MLXModelCache.shared.container(forModelAt: modelPath)
 
-                        let prior: [Chat.Message] = history.compactMap { entry in
+                        let inference = Configuration.LLM.inference
+                        let boundedHistory = inference.trimHistory(
+                            history, systemPrompt: systemPrompt, userMessage: userMessage)
+                        let prior: [Chat.Message] = boundedHistory.compactMap { entry in
                             guard let role = entry["role"],
                                 let content = entry["content"], !content.isEmpty
                             else { return nil }
@@ -298,8 +178,11 @@ struct LocalLLMProvider: LLMProvider {
                         let session = ChatSession(
                             container, instructions: systemPrompt, history: prior,
                             generateParameters: GenerateParameters(
-                                maxTokens: Configuration.LLM.maxTokens, maxKVSize: 4096,
-                                temperature: Float(Configuration.LLM.temperature)))
+                                maxTokens: inference.maxOutputTokens,
+                                maxKVSize: inference.tokenWindow,
+                                temperature: Float(inference.temperature),
+                                topP: Float(inference.topP),
+                                topK: inference.topK))
                         for try await chunk in session.streamResponse(to: userMessage) {
                             continuation.yield(chunk)
                         }
@@ -320,12 +203,7 @@ struct LocalLLMProvider: LLMProvider {
 
 enum LLMError: LocalizedError {
     case generationBusy
-    case missingAPIKey
-    case invalidAPIKey
-    case rateLimited
     case emptyResponse
-    case networkError
-    case serverError(Int)
     case noModelSelected
     case modelFilesMissing
     case mlxPackageNotInstalled
@@ -334,23 +212,13 @@ enum LLMError: LocalizedError {
         switch self {
         case .generationBusy:
             return "Another on-device response is running. Wait for it to finish before starting a new one."
-        case .missingAPIKey:
-            return "No API key configured. Add your OpenAI key in Settings → AI Mode."
-        case .invalidAPIKey:
-            return "Invalid OpenAI API key. Double-check it in Settings → AI Mode."
-        case .rateLimited:
-            return "OpenAI rate limit reached. Wait a moment and try again."
         case .emptyResponse:
             return "The model returned an empty response."
-        case .networkError:
-            return "Network error. Check your internet connection."
-        case .serverError(let code):
-            return "Server error (\(code)). Try again later."
         case .noModelSelected:
-            return "No local model selected. Choose a model in Settings → AI Mode."
+            return "No local model selected. Choose a model in Settings → On-Device Model."
         case .modelFilesMissing:
             return
-                "The selected model's files are missing or incomplete. Re-download it in Settings → AI Mode → Browse Models."
+                "The selected model's files are missing or incomplete. Re-download it in Settings → On-Device Model → Browse Models."
         case .mlxPackageNotInstalled:
             return
                 "On-device inference isn't linked yet. In Xcode → Add Package Dependencies, add mlx-swift-lm (MLXLLM, MLXLMCommon, MLXHuggingFace) and swift-transformers (Tokenizers)."

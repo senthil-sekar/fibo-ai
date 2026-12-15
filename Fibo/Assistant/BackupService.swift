@@ -144,6 +144,7 @@ enum BackupService {
                         "created": c.createdAt.timeIntervalSince1970,
                         "updated": c.updatedAt.timeIntervalSince1970,
                         "pinned": c.isPinned, "summary": c.summary ?? NSNull() as Any,
+                        "activeAttachments": c.activeAttachmentIDs ?? NSNull() as Any,
                     ]))
         }
         for m in try context.fetch(FetchDescriptor<ChatMessage>()) {
@@ -159,6 +160,7 @@ enum BackupService {
                         "contextData": m.contextData?.base64EncodedString() ?? NSNull() as Any,
                         "dates": (m.contextDates ?? []).map { $0?.timeIntervalSince1970 ?? NSNull() as Any },
                         "helpful": m.isHelpful ?? NSNull() as Any, "feedback": m.feedback ?? NSNull() as Any,
+                        "reminderReply": m.isReminderReply ?? NSNull() as Any,
                     ]))
         }
         for r in try AssistantStore.records(in: context) {
@@ -175,6 +177,7 @@ enum BackupService {
                         "references": r.referenceData?.base64EncodedString() ?? NSNull() as Any,
                         "externalID": r.externalID ?? NSNull() as Any,
                         "externalKind": r.externalKind ?? NSNull() as Any,
+                        "schedule": r.scheduleData?.base64EncodedString() ?? NSNull() as Any,
                     ]))
         }
         let payload = try JSONEncoder().encode(Payload(rows: rows, originals: originals))
@@ -291,7 +294,8 @@ enum BackupService {
                     Conversation(
                         id: id, title: f.string("title"), createdAt: f.date("created") ?? Date(),
                         updatedAt: f.date("updated") ?? Date(),
-                        isPinned: f.bool("pinned"), summary: f["summary"] as? String))
+                        isPinned: f.bool("pinned"), summary: f["summary"] as? String,
+                        activeAttachmentIDs: f["activeAttachments"] as? [String]))
             case "message":
                 let m = ChatMessage(
                     id: id, content: try f.required("content"), role: f.string("role"),
@@ -302,6 +306,7 @@ enum BackupService {
                     contextScores: f["scores"] as? [Float],
                     isHelpful: f["helpful"] as? Bool, feedback: f["feedback"] as? String)
                 m.contextData = (f["contextData"] as? String).flatMap { Data(base64Encoded: $0) }
+                m.isReminderReply = f["reminderReply"] as? Bool
                 m.contextDates = (f["dates"] as? [Any])?.map {
                     ($0 as? Double).map(Date.init(timeIntervalSince1970:))
                 }
@@ -321,6 +326,7 @@ enum BackupService {
                 r.referenceData = (f["references"] as? String).flatMap { Data(base64Encoded: $0) }
                 r.externalID = f["externalID"] as? String
                 r.externalKind = f["externalKind"] as? String
+                r.scheduleData = (f["schedule"] as? String).flatMap { Data(base64Encoded: $0) }
                 context.insert(r)
             default: throw AssistantError.invalidArchive
             }
@@ -341,12 +347,20 @@ enum BackupService {
             }
             // Restore must honor forgotten-source exclusions even if the archive contains older answers.
             let excluded = AssistantStore.excludedIDs(in: context)
-            if !excluded.isEmpty {
+            // Pending memories are excluded from recall until confirmed, but they are
+            // still user data. Only explicit forgetting tombstones justify purging
+            // restored memories and derived content.
+            let forgotten = Set(
+                try AssistantStore.records(in: context).filter { $0.kind == "excluded" }.map(\.content))
+            if !forgotten.isEmpty {
                 for m in try context.fetch(FetchDescriptor<ChatMessage>()) {
                     context.delete(m)
                 }
+                for conversation in try context.fetch(FetchDescriptor<Conversation>()) {
+                    context.delete(conversation)
+                }
                 for r in try AssistantStore.records(in: context)
-                where r.kind == "output" || (r.kind == "memory" && excluded.contains(r.sourceID)) {
+                where r.kind == "output" || (r.kind == "memory" && forgotten.contains(r.sourceID)) {
                     context.delete(r)
                 }
             }

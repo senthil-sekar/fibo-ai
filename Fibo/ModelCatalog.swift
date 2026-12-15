@@ -97,6 +97,16 @@ enum ModelCatalog {
             isRecommended: false
         ),
         CatalogModel(
+            id: "mlx-community/Qwen3-1.7B-4bit",
+            displayName: "Qwen 3 1.7B",
+            family: "Qwen",
+            parameters: "1.7B",
+            approxSizeGB: 1.0,
+            description: "Compact Qwen 3 model. Strong instruction following and JSON accuracy on iPhone.",
+            tier: .fast,
+            isRecommended: false
+        ),
+        CatalogModel(
             id: "mlx-community/Llama-3.2-3B-Instruct-4bit",
             displayName: "Llama 3.2 3B",
             family: "Llama",
@@ -107,12 +117,22 @@ enum ModelCatalog {
             isRecommended: true
         ),
         CatalogModel(
-            id: "mlx-community/Phi-3.5-mini-instruct-4bit",
-            displayName: "Phi 3.5 Mini",
+            id: "mlx-community/Phi-4-mini-instruct-4bit",
+            displayName: "Phi 4 Mini",
             family: "Phi",
             parameters: "3.8B",
             approxSizeGB: 2.2,
-            description: "Microsoft's efficient model. Exceptional reasoning capability per GB.",
+            description: "Microsoft's newer 3.8B reasoning model with strong structured output.",
+            tier: .balanced,
+            isRecommended: false
+        ),
+        CatalogModel(
+            id: "mlx-community/Qwen3-4B-4bit",
+            displayName: "Qwen 3 4B",
+            family: "Qwen",
+            parameters: "4B",
+            approxSizeGB: 2.3,
+            description: "Alibaba's Qwen 3 4B model. High capability for detailed chat and analysis.",
             tier: .balanced,
             isRecommended: false
         ),

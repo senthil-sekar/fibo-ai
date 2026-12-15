@@ -9,7 +9,6 @@ import SwiftUI
 import SwiftData
 
 struct EmailAccountConnectionView: View {
-    @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @StateObject private var emailService: EmailService
     
@@ -23,158 +22,111 @@ struct EmailAccountConnectionView: View {
     
     var body: some View {
         NavigationStack {
-            ZStack {
-                ScrollView {
-                    VStack(spacing: 24) {
-                        // Header
-                        VStack(spacing: 12) {
-                            Image(systemName: "envelope.circle.fill")
-                                .font(.system(size: 64))
-                                .foregroundStyle(.blue.gradient)
-                            
-                            Text("Connect Email Account")
-                                .font(.title2)
-                                .fontWeight(.bold)
-                            
-                            Text("Connect your email to automatically import messages as journal entries")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal)
-                        }
-                        .padding(.top, 32)
-                        
-                        // Provider Selection
-                        VStack(alignment: .leading, spacing: 16) {
-                            Text("Select Email Provider")
-                                .font(.headline)
-                                .padding(.horizontal)
-                            
-                            VStack(spacing: 12) {
-                                ForEach(EmailProvider.allCases, id: \.self) { provider in
-                                    ProviderButton(
-                                        provider: provider,
-                                        isSelected: selectedProvider == provider
-                                    ) {
-                                        selectedProvider = provider
-                                    }
-                                }
-                            }
-                            .padding(.horizontal)
-                        }
-                        
-                        // Features
-                        VStack(alignment: .leading, spacing: 16) {
-                            Text("What you can do")
-                                .font(.headline)
-                                .padding(.horizontal)
-                            
-                            VStack(alignment: .leading, spacing: 12) {
-                                FeatureRow(
-                                    icon: "book.fill",
-                                    title: "Convert to Journal",
-                                    description: "Transform emails into journal entries"
-                                )
-                                
-                                FeatureRow(
-                                    icon: "brain.head.profile",
-                                    title: "AI Insights",
-                                    description: "Get insights from your email conversations"
-                                )
-                                
-                                FeatureRow(
-                                    icon: "lock.shield.fill",
-                                    title: "Secure & Private",
-                                    description: "Your data stays on your device"
-                                )
-                            }
-                            .padding(.horizontal)
-                        }
-                        
-                        Spacer(minLength: 32)
-                        
-                        // Connect Button
-                        VStack(spacing: 12) {
-                            Button(action: connectAccount) {
-                                HStack {
-                                    if emailService.isConnecting {
-                                        ProgressView()
-                                            .tint(.white)
-                                    } else {
-                                        Image(systemName: "link")
-                                        Text("Connect \(selectedProvider.rawValue)")
-                                    }
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding()
-                                .background(selectedProvider == .gmail ? Color.red : Color.blue)
-                                .foregroundColor(.white)
-                                .cornerRadius(12)
-                            }
-                            .disabled(
-                                emailService.isConnecting
-                                || selectedProvider == .outlook || selectedProvider == .icloud || selectedProvider == .other
-                                || (selectedProvider == .gmail && !emailService.isConfigured())
-                            )
+            ScrollView {
+                VStack(spacing: 24) {
+                    // Header
+                    VStack(spacing: 12) {
+                        Image(systemName: "envelope.circle.fill")
+                            .font(.system(size: 64))
+                            .foregroundStyle(.blue.gradient)
 
-                            if selectedProvider != .gmail {
-                                Text("\(selectedProvider.rawValue) support coming soon")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            } else if !emailService.isConfigured() {
-                                Text("Gmail isn't configured for this build — see docs/EMAIL_CONFIGURATION_GUIDE.md.")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
+                        Text("Connect Email Account")
+                            .font(.title2)
+                            .fontWeight(.bold)
+
+                        Text("Ask Fibo to search or summarize Gmail. Connecting doesn't download your inbox.")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
+                    }
+                    .padding(.top, 32)
+
+                    // Provider Selection
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("Select Email Provider")
+                            .font(.headline)
+                            .padding(.horizontal)
+
+                        VStack(spacing: 12) {
+                            ForEach(EmailProvider.allCases, id: \.self) { provider in
+                                ProviderButton(
+                                    provider: provider,
+                                    isSelected: selectedProvider == provider
+                                ) {
+                                    selectedProvider = provider
+                                }
                             }
                         }
                         .padding(.horizontal)
-                        .padding(.bottom, 32)
                     }
-                }
-                
-                if emailService.isConnecting {
-                    Color.black.opacity(0.3)
-                        .ignoresSafeArea()
 
-                    VStack(spacing: 16) {
-                        ProgressView()
-                            .scaleEffect(1.5)
-
-                        Text("Connecting to \(selectedProvider.rawValue)...")
+                    // Features
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("What you can do")
                             .font(.headline)
+                            .padding(.horizontal)
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            FeatureRow(
+                                icon: "magnifyingglass",
+                                title: "Search on demand",
+                                description: "Fetch only the messages relevant to your question"
+                            )
+
+                            FeatureRow(
+                                icon: "lock.shield.fill",
+                                title: "Read-only Gmail access",
+                                description: "Fibo can't send or change email. Answers are generated on this device."
+                            )
+                        }
+                        .padding(.horizontal)
                     }
-                    .padding(32)
-                    .background(Color(uiColor: .systemBackground))
-                    .cornerRadius(16)
-                    .shadow(radius: 20)
-                } else if emailService.isSyncing {
-                    Color.black.opacity(0.3)
-                        .ignoresSafeArea()
 
-                    VStack(spacing: 16) {
-                        ProgressView(value: emailService.syncProgress)
-                            .progressViewStyle(.linear)
-                            .frame(width: 200)
+                    Spacer(minLength: 32)
 
-                        Text("Syncing emails...")
-                            .font(.headline)
+                    // Connect Button
+                    VStack(spacing: 12) {
+                        Button(action: connectAccount) {
+                            HStack {
+                                if emailService.isConnecting {
+                                    ProgressView()
+                                        .tint(.white)
+                                } else {
+                                    Image(systemName: "link")
+                                    Text("Connect \(selectedProvider.rawValue)")
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(selectedProvider == .gmail ? Color.red : Color.blue)
+                            .foregroundColor(.white)
+                            .cornerRadius(12)
+                        }
+                        .disabled(
+                            emailService.isConnecting
+                            || selectedProvider == .outlook || selectedProvider == .icloud || selectedProvider == .other
+                            || (selectedProvider == .gmail && !emailService.isConfigured())
+                        )
 
-                        Text("\(Int(emailService.syncProgress * 100))%")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
+                        if selectedProvider != .gmail {
+                            Text("\(selectedProvider.rawValue) support coming soon")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        } else if !emailService.isConfigured() {
+                            Text("Gmail isn't configured for this build — see docs/EMAIL_CONFIGURATION_GUIDE.md.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
                     }
-                    .padding(32)
-                    .background(Color(uiColor: .systemBackground))
-                    .cornerRadius(16)
-                    .shadow(radius: 20)
+                    .padding(.horizontal)
+                    .padding(.bottom, 32)
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Cancel") {
-                        dismiss()
-                    }
+                    Button("Cancel") { dismiss() }
                     .disabled(emailService.isConnecting)
                 }
             }
@@ -197,17 +149,7 @@ struct EmailAccountConnectionView: View {
                     return
                 }
                 
-                let account = try await emailService.connectGmailAccount(presentationAnchor: window)
-                
-                // Start initial sync
-                do {
-                    try await emailService.syncEmails(for: account, limit: 50)
-                } catch {
-                    // If sync fails after connection, still dismiss but show the account was connected
-                    print("Initial sync failed: \(error.localizedDescription)")
-                    // Don't throw error here - connection succeeded even if sync failed
-                }
-                
+                _ = try await emailService.connectGmailAccount(presentationAnchor: window)
                 dismiss()
             } catch {
                 errorMessage = "Connection failed: \(error.localizedDescription)"
@@ -218,6 +160,29 @@ struct EmailAccountConnectionView: View {
 }
 
 // MARK: - Supporting Views
+
+struct EmailSyncStatusView: View {
+    @ObservedObject var service: EmailService
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(service.syncStatus ?? "Syncing emails…")
+                    .font(.subheadline)
+                Spacer()
+                if service.canCancelSync {
+                    Button("Stop sync") { service.cancelSync() }
+                        .font(.subheadline)
+                }
+            }
+            if service.syncProgress > 0 {
+                ProgressView(value: service.syncProgress)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+    }
+}
 
 struct ProviderButton: View {
     let provider: EmailProvider

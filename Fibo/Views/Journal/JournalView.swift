@@ -17,6 +17,7 @@ struct JournalView: View {
     @State private var showingEditor = false
     @State private var selectedEntry: JournalEntry?
     @State private var showingFilters = false
+    @State private var deletionError: String?
     
     var filteredEntries: [JournalEntry] {
         var result = entries
@@ -47,8 +48,11 @@ struct JournalView: View {
             }
             .navigationTitle("Journal")
             .searchable(text: $searchText, prompt: "Search entries...")
+            .safeAreaInset(edge: .bottom) {
+                if let deletionError { Text(deletionError).foregroundStyle(.red).padding() }
+            }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button {
                             selectedCategory = nil
@@ -74,6 +78,7 @@ struct JournalView: View {
                             }
                         }
                     }
+                    .accessibilityLabel("Filter entries")
                 }
                 
                 ToolbarItem(placement: .topBarTrailing) {
@@ -84,6 +89,7 @@ struct JournalView: View {
                         Image(systemName: "plus.circle.fill")
                             .font(.title2)
                     }
+                    .accessibilityLabel("New entry")
                 }
             }
             .sheet(isPresented: $showingEditor) {
@@ -168,9 +174,13 @@ struct JournalView: View {
     }
     
     private func deleteEntry(_ entry: JournalEntry) {
-        // Drop the embedding first, or the assistant keeps citing deleted entries.
-        Task { await RAGService.shared.deleteEntry(entry) }
+        let sourceID = entry.id.uuidString
         modelContext.delete(entry)
+        do {
+            try modelContext.save()
+            RAGService.shared.removeSource(sourceID)
+            deletionError = nil
+        } catch { deletionError = "Could not delete this entry. \(error.localizedDescription)" }
     }
 }
 

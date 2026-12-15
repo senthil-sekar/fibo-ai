@@ -30,29 +30,18 @@ struct MainTabView: View {
 
     var body: some View {
         TabView(selection: $appState.selectedTab) {
-            TodayView()
-                .tabItem { Label(AppState.Tab.today.rawValue, systemImage: AppState.Tab.today.icon) }
-                .tag(AppState.Tab.today)
-            AssistantLibraryView()
-                .tabItem { Label(AppState.Tab.library.rawValue, systemImage: AppState.Tab.library.icon) }
-                .tag(AppState.Tab.library)
-            JournalView()
-                .tabItem {
-                    Label(AppState.Tab.journal.rawValue, systemImage: AppState.Tab.journal.icon)
-                }
-                .tag(AppState.Tab.journal)
-
             ChatView()
                 .tabItem {
-                    Label(AppState.Tab.chat.rawValue, systemImage: AppState.Tab.chat.icon)
+                    Image(systemName: AppState.Tab.chat.icon).accessibilityLabel(AppState.Tab.chat.rawValue)
                 }
                 .tag(AppState.Tab.chat)
 
-            ProfileView()
-                .tabItem {
-                    Label(AppState.Tab.profile.rawValue, systemImage: AppState.Tab.profile.icon)
-                }
-                .tag(AppState.Tab.profile)
+            TodayView()
+                .tabItem { Image(systemName: AppState.Tab.today.icon).accessibilityLabel(AppState.Tab.today.rawValue) }
+                .tag(AppState.Tab.today)
+            AssistantLibraryView()
+                .tabItem { Image(systemName: AppState.Tab.library.icon).accessibilityLabel(AppState.Tab.library.rawValue) }
+                .tag(AppState.Tab.library)
         }
         .tint(.indigo)
     }
@@ -66,7 +55,7 @@ struct OnboardingView: View {
     let pages: [(title: String, description: String, icon: String)] = [
         (
             "Welcome to Fibo",
-            "Your personal memory and AI run on this device. Strict Local mode blocks cloud AI and connected services. Download a model once to use AI offline.",
+            "Your personal memory and AI run strictly on this device. Strict Local mode blocks connected services and online search. Download a model once to use AI offline.",
             "brain.head.profile"
         ),
         (
@@ -75,7 +64,7 @@ struct OnboardingView: View {
         ),
         (
             "Ask Anything",
-            "Ask about saved information, inspect its sources, and correct what Fibo remembers. Set up a model from Today when you are ready.",
+            "Ask about saved information, inspect its sources, and correct what Fibo remembers. Set up a model from Settings or Today when you are ready.",
             "sparkles"
         ),
     ]

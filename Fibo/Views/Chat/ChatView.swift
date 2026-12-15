@@ -7,119 +7,252 @@
 
 import SwiftData
 import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
 
 struct ChatView: View {
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \Conversation.updatedAt, order: .reverse) private var conversations: [Conversation]
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("localModelPath") private var selectedModelPath = ""
+    @AppStorage("strictLocalMode") private var strictLocalMode = true
 
     @State private var currentConversation: Conversation?
     @State private var messages: [ChatMessage] = []
     @State private var inputText = ""
     @State private var isLoading = false
-    @State private var showingConversationList = false
-    @State private var showingContext = false
-    @State private var currentContext: [ChatContext] = []
+    private struct SourcePresentation: Identifiable {
+        let id = UUID()
+        let contexts: [ChatContext]
+    }
+    @State private var sourcePresentation: SourcePresentation?
 
     @StateObject private var ragService = RAGService.shared
     @StateObject private var speechRecognition = SpeechRecognitionService.shared
     @StateObject private var textToSpeech = TextToSpeechService.shared
     @FocusState private var isInputFocused: Bool
+    @State private var isMacInputFocused = false
     @State private var showingVoicePermissionAlert = false
+    @State private var isStartingVoiceInput = false
+    @State private var voiceDraftPrefix: String?
+    @State private var isChatVisible = false
     @State private var streamingText = ""
     @State private var responseTask: Task<Void, Never>?
-    @State private var sourceType = "all"
-    @State private var dateScope = "Any time"
+    @StateObject private var actions = ChatActionSession()
+    @State private var actionNotice: String?
+    @State private var showingFileImporter = false
+    @State private var selectedPhotos: [PhotosPickerItem] = []
+    @State private var attachments: [DriveDocument] = []
+    @State private var isImportingAttachments = false
+    @State private var isReadingSources = false
+    @State private var isSearchingWeb = false
+    @State private var showingSettings = false
+    @State private var companionFeedback: FiboCompanionState?
+    @State private var companionFeedbackTask: Task<Void, Never>?
+    @State private var feedbackTargetMessage: ChatMessage?
+
+    private var companionState: FiboCompanionState {
+        FiboCompanionState.resolve(
+            listening: speechRecognition.isRecording,
+            searching: isSearchingWeb,
+            reading: isImportingAttachments || isReadingSources,
+            thinking: isStartingVoiceInput || (isLoading && streamingText.isEmpty),
+            replying: isLoading && !streamingText.isEmpty,
+            speaking: textToSpeech.isSpeaking,
+            saving: actions.activity == .saving,
+            waiting: actions.activity == .waiting,
+            feedback: companionFeedback,
+            modelReady: ragService.isReady)
+    }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if messages.isEmpty {
-                    emptyStateView
-                } else {
-                    messageListView
+                ZStack(alignment: .top) {
+                    Group {
+                        if messages.isEmpty {
+                            emptyStateView
+                        } else {
+                            messageListView
+                        }
+                    }
+                    if !messages.isEmpty {
+                        chatHeader
+                    }
+                    HStack {
+                        Spacer()
+                        Button {
+                            showingSettings = true
+                        } label: {
+                            Image(systemName: "gearshape")
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 34, height: 34)
+                                .background(Color(uiColor: .secondarySystemBackground), in: Circle())
+                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+                        }
+                        .accessibilityLabel("Settings")
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
                 }
 
                 if !ragService.isReady {
                     modelStatusBanner
                 }
 
-                DisclosureGroup("Search filters") {
-                    HStack {
-                        Picker("Source", selection: $sourceType) {
-                            Text("All sources").tag("all")
-                            ForEach(["journal", "profile", "email", "document", "memory", "goal", "task"], id: \.self) {
-                                Text($0.capitalized).tag($0)
-                            }
-                        }
-                        Picker("Date", selection: $dateScope) {
-                            ForEach(["Any time", "Past 7 days", "Past 30 days"], id: \.self) { Text($0) }
-                        }
-                    }
-                }.padding(.horizontal).padding(.vertical, 6)
-                if Configuration.llmMode == .openAI {
-                    Text(
-                        "Cloud mode sends your question, retrieved sources, and recent chat history to OpenAI."
-                    )
-                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
-                }
                 inputBarView
 
             }
-            .navigationTitle("AI Assistant")
+            .navigationTitle("Fibo")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        showingConversationList = true
-                    } label: {
-                        Image(systemName: "clock.arrow.circlepath")
-                    }.disabled(isLoading)
+            .toolbar(.hidden, for: .navigationBar)
+            .sheet(isPresented: $showingSettings) {
+                SettingsView()
+            }
+            .onAppear { isChatVisible = true; ragService.refreshReadiness(); restoreConversation() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { ragService.refreshReadiness() }
+            }
+            .task(id: canRetryModelFiles) {
+                // After activation or unlock, protected file access may not be ready for the first check.
+                for delay in [Duration.milliseconds(250), .milliseconds(750), .seconds(2), .seconds(4)] {
+                    guard canRetryModelFiles else { return }
+                    do { try await Task.sleep(for: delay) }
+                    catch { return }
+                    guard !Task.isCancelled, canRetryModelFiles else { return }
+                    ragService.refreshReadiness()
                 }
-
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        startNewConversation()
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                    }.disabled(isLoading)
-                }
+            }
+            .onChange(of: selectedModelPath) { _, _ in ragService.refreshReadiness() }
+            .onChange(of: strictLocalMode) { _, _ in ragService.refreshReadiness() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                ragService.refreshReadiness()
+            }
+            .onChange(of: attachments.map(\.fileId)) { _, ids in
+                currentConversation?.activeAttachmentIDs = ids
+                do { try modelContext.save() }
+                catch { reportCompanionError("I couldn't save the attachment selection. Please try again.") }
+            }
+            .onDisappear {
+                companionFeedbackTask?.cancel()
+                companionFeedback = nil
+                isChatVisible = false
+                if voiceDraftPrefix != nil { speechRecognition.stopRecording(finalize: false) }
+                voiceDraftPrefix = nil
+            }
+            .onChange(of: speechRecognition.errorMessage) { _, message in
+                if voiceDraftPrefix != nil, let message { reportCompanionError(message) }
             }
             .onReceive(NotificationCenter.default.publisher(for: .fiboRecallInvalidated)) { _ in
                 responseTask?.cancel()
+                voiceDraftPrefix = nil
+                speechRecognition.stopRecording(finalize: false)
+                actions.reset()
+                attachments = []
                 currentConversation = nil
                 messages = []
                 streamingText = ""
-                currentContext = []
-                showingContext = false
+                sourcePresentation = nil
                 isLoading = false
+                isReadingSources = false
+                isSearchingWeb = false
+                isMacInputFocused = false
             }
-            .sheet(isPresented: $showingConversationList) {
-                ConversationListView(
-                    conversations: conversations,
-                    onSelect: { conversation in
-                        loadConversation(conversation)
-                    },
-                    onDelete: { conversation in
-                        deleteConversation(conversation)
-                    }
-                )
-            }
-            .sheet(isPresented: $showingContext) {
-                ContextView(contexts: currentContext)
+            .sheet(item: $sourcePresentation) { presentation in
+                ContextView(contexts: presentation.contexts)
                     .presentationDetents([.medium, .large])
             }
+            .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: DocumentCapture.supportedTypes, allowsMultipleSelection: true) { result in
+                switch result {
+                case .success(let urls): importAttachments(urls)
+                case .failure(let error): reportCompanionError(error.localizedDescription)
+                }
+            }
+            .onChange(of: selectedPhotos) { _, items in
+                guard !items.isEmpty else { return }
+                Task {
+                    clearCompanionFeedback()
+                    isImportingAttachments = true
+                    defer { isImportingAttachments = false; selectedPhotos = [] }
+                    guard attachments.count + items.count <= 4 else { reportCompanionError("Attach up to four files per message."); return }
+                    for (index, item) in items.enumerated() {
+                        do {
+                            guard let data = try await item.loadTransferable(type: Data.self) else { throw AssistantError.unsupported }
+                            let type = item.supportedContentTypes.first(where: { $0.conforms(to: .image) }) ?? .png
+                            let doc = try await DocumentCapture.store(data: data, name: "Photo \(index + 1).\(type.preferredFilenameExtension ?? "png")", mimeType: type.preferredMIMEType ?? "image/png", in: modelContext)
+                            if !attachments.contains(where: { $0.fileId == doc.fileId }) { attachments.append(doc) }
+                        } catch { reportCompanionError(error.localizedDescription) }
+                    }
+                }
+            }
+            .alert("Fibo", isPresented: Binding(
+                get: { actionNotice != nil }, set: { if !$0 { actionNotice = nil } }
+            )) { Button("OK") { actionNotice = nil } } message: { Text(actionNotice ?? "") }
+            .confirmationDialog(
+                "What should Fibo adjust?",
+                isPresented: Binding(
+                    get: { feedbackTargetMessage != nil },
+                    set: { if !$0 { feedbackTargetMessage = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let target = feedbackTargetMessage {
+                    let options: [ResponseFeedbackOption] = isReminderRequest(for: target)
+                        ? [.tryAgain] : ResponseFeedbackOption.allCases
+                    ForEach(options) { option in
+                        Button(option.buttonTitle) {
+                            feedbackTargetMessage = nil
+                            applyFeedbackAdjustment(option, to: target)
+                        }
+                    }
+                    if target.isHelpful == false {
+                        Button("Clear feedback", role: .destructive) {
+                            feedbackTargetMessage = nil
+                            do { try AssistantStore.clearFeedback(for: target, in: modelContext) }
+                            catch { reportCompanionError("Couldn't clear feedback.") }
+                        }
+                    }
+                    Button("Cancel", role: .cancel) { feedbackTargetMessage = nil }
+                }
+            } message: {
+                if let target = feedbackTargetMessage, isReminderRequest(for: target) {
+                    Text("Retrying reviews the reminder without scheduling it.")
+                } else {
+                    Text("Choosing a style option saves a local response preference in Memories and regenerates this reply.")
+                }
+            }
         }
+    }
+
+    // Only the capsule is painted; chat scrolls behind the surrounding clear space.
+    private var chatHeader: some View {
+        HStack(spacing: 7) {
+            FiboCompanion(state: companionState, isActive: isChatVisible && scenePhase == .active)
+            Text("Fibo")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("FiboChatTitle")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
+        .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+        .shadow(color: .black.opacity(0.06), radius: 7, y: 2)
+        .padding(.vertical, 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("FiboChatHeader")
     }
 
     // MARK: - Empty State
     private var emptyStateView: some View {
         ScrollView {
             VStack(spacing: 30) {
-                Spacer(minLength: 40)
+                Spacer(minLength: 24)
 
-                Image(systemName: "brain.head.profile")
-                    .font(.system(size: 60))
-                    .foregroundStyle(.indigo.gradient)
+                FiboCompanion(
+                    state: companionState,
+                    isActive: isChatVisible && scenePhase == .active,
+                    diameter: 76)
 
                 VStack(spacing: 8) {
                     Text("Your Personal AI")
@@ -127,7 +260,7 @@ struct ChatView: View {
                         .fontWeight(.bold)
 
                     Text(
-                        "Ask about what you have saved, inspect the sources, or just chat. You can correct or forget personal memories in Library."
+                        "Tell me what you'd like to do: add a skill, write a journal entry, remember something or plan a task. Review and confirm changes right here in chat."
                     )
                     .font(.body)
                     .foregroundStyle(.secondary)
@@ -160,6 +293,9 @@ struct ChatView: View {
                 Spacer(minLength: 100)
             }
         }
+        .contentMargins(.top, 16, for: .scrollContent)
+        .accessibilityIdentifier("ChatContent")
+        .clipped()
     }
 
     // MARK: - Message List
@@ -167,18 +303,30 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 16) {
-                    ForEach(messages) { message in
+                    ForEach(messages.filter { !$0.isDetachedFromStore }) { message in
                         MessageBubble(
                             message: message,
+                            isFeedbackDisabled: isLoading,
                             onShowContext: {
-                                currentContext = AssistantStore.references(for: message)
-                                showingContext = !currentContext.isEmpty
+                                let contexts = AssistantStore.references(for: message)
+                                if !contexts.isEmpty {
+                                    sourcePresentation = SourcePresentation(contexts: contexts)
+                                }
                             },
                             onFeedback: { isHelpful in
                                 provideFeedback(message: message, isHelpful: isHelpful)
                             }
                         )
                         .id(message.id)
+                    }
+
+                    if isLoading {
+                        HStack {
+                            TypingIndicator(isActive: isChatVisible && scenePhase == .active)
+                            Spacer(minLength: 0)
+                        }
+                        .accessibilityIdentifier("FiboWorkingIndicator")
+                        .id("loading")
                     }
 
                     if !streamingText.isEmpty {
@@ -189,21 +337,20 @@ struct ChatView: View {
                                 role: MessageRole.assistant.rawValue,
                                 conversationId: currentConversation?.id ?? UUID()
                             ),
+                            isFeedbackDisabled: true,
                             onShowContext: {},
                             onFeedback: { _ in }
                         )
                         .id("streaming")
-                    } else if isLoading {
-                        HStack {
-                            TypingIndicator()
-                            Spacer()
-                        }
-                        .padding(.horizontal)
-                        .id("loading")
                     }
                 }
                 .padding()
             }
+            .contentMargins(.top, 72, for: .scrollContent)
+            .accessibilityIdentifier("ChatContent")
+            .clipped()
+            .defaultScrollAnchor(.bottom)
+            .onAppear { proxy.scrollTo(messages.last?.id, anchor: .bottom) }
             .onChange(of: messages.count) { _, _ in
                 withAnimation {
                     proxy.scrollTo(messages.last?.id, anchor: .bottom)
@@ -229,7 +376,42 @@ struct ChatView: View {
         VStack(spacing: 0) {
             Divider()
 
+            if isImportingAttachments { ProgressView("Reading attachments on this device…").padding(8) }
+            if !attachments.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(attachments) { document in
+                            HStack(spacing: 6) {
+                                Label(document.name, systemImage: "doc.fill").lineLimit(1)
+                                Button { attachments.removeAll { $0.fileId == document.fileId } } label: { Image(systemName: "xmark.circle.fill") }
+                                    .accessibilityLabel("Remove attachment \(document.name)")
+                            }.font(.caption).padding(8).background(.indigo.opacity(0.1), in: Capsule())
+                        }
+                    }.padding(.horizontal)
+                }
+                Text("Files stay attached until removed and are saved in Library. Images use text recognition; long files use excerpts.")
+                    .font(.caption2).foregroundStyle(.secondary).padding(.horizontal)
+            }
+            if speechRecognition.isRecording {
+                Text("Listening · \(inputText.count) characters kept in your draft")
+                    .font(.caption).foregroundStyle(.secondary).padding(6)
+            }
+
             HStack(alignment: .bottom, spacing: 12) {
+                Menu {
+                    Button("Choose files", systemImage: "folder") { showingFileImporter = true }
+                        .disabled(attachments.count >= 4)
+                    PhotosPicker(selection: $selectedPhotos, maxSelectionCount: max(1, 4 - attachments.count), matching: .images) {
+                        Label("Photo Library", systemImage: "photo")
+                    }
+                    .disabled(attachments.count >= 4)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.title2)
+                        .frame(width: 36, height: 44)
+                }
+                .accessibilityLabel("Attach files")
+                .disabled(isLoading || isImportingAttachments)
                 // Microphone button for voice input
                 Button {
                     toggleVoiceInput()
@@ -243,18 +425,26 @@ struct ChatView: View {
                         )
                         .clipShape(Circle())
                 }
-                .disabled(isLoading || !ragService.isReady)
+                .accessibilityLabel(speechRecognition.isRecording ? "Stop dictation" : "Start dictation")
+                .accessibilityValue(speechRecognition.isRecording ? "Recording" : "Not recording")
+                .disabled(isLoading || !ragService.isReady || isStartingVoiceInput)
 
-                TextField("Ask me anything...", text: $inputText, axis: .vertical)
-                    .textFieldStyle(.plain)
+                Group {
+                    if ProcessInfo.processInfo.isiOSAppOnMac {
+                        MacChatInput(text: $inputText, isFocused: $isMacInputFocused)
+                    } else {
+                        TextField("Ask me anything...", text: $inputText, axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .lineLimit(1...5)
+                            .focused($isInputFocused)
+                    }
+                }
                     .padding(12)
                     .background(Color(.systemGray6))
                     .clipShape(RoundedRectangle(cornerRadius: 20))
-                    .lineLimit(1...5)
-                    .focused($isInputFocused)
                     .onChange(of: speechRecognition.recognizedText) { _, newText in
-                        if speechRecognition.isRecording {
-                            inputText = newText
+                        if let prefix = voiceDraftPrefix, !newText.isEmpty {
+                            inputText = prefix + newText
                         }
                     }
 
@@ -263,9 +453,11 @@ struct ChatView: View {
                 } label: {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 36))
-                        .foregroundStyle(inputText.isEmpty ? .gray : .indigo)
+                        .foregroundStyle(inputText.isEmpty && attachments.isEmpty ? .gray : .indigo)
                 }
-                .disabled(inputText.isEmpty || isLoading || !ragService.isReady)
+                .disabled((inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
+                    || isLoading || isImportingAttachments || !(ragService.isReady || actions.handlesLocalReminder(inputText)
+                        || GmailReadRequest(inputText)?.isLatestLookup == true))
             }
             .padding()
         }
@@ -278,31 +470,34 @@ struct ChatView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Please enable microphone access in Settings to use voice input.")
+            Text("Allow microphone and speech recognition access in Settings to use voice input.")
         }
     }
 
     // MARK: - Functions
     private func sendMessage() {
-        guard !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        guard ragService.isReady else { return }
+        let hasText = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !isLoading, !isImportingAttachments, hasText || !attachments.isEmpty else { return }
+        let userMessage = hasText ? inputText : "Summarize the attached files."
+        let isLocalReminder = actions.handlesLocalReminder(userMessage)
+        let isLatestEmailLookup = GmailReadRequest(userMessage)?.isLatestLookup == true
+        guard ragService.isReady || isLocalReminder || isLatestEmailLookup else { return }
+        clearCompanionFeedback()
+        voiceDraftPrefix = nil
+        speechRecognition.stopRecording(finalize: false)
+        if currentConversation == nil { restoreConversation() }
+        guard currentConversation != nil else { return }
 
-        let userMessage = inputText
+        let sentAttachments = isLocalReminder || isLatestEmailLookup ? [] : attachments
         inputText = ""
         isInputFocused = false
+        isMacInputFocused = false
 
         // Conversation history (prior turns) before we append the new message.
         let history: [(role: String, content: String)] =
             messages
             .suffix(10)
             .map { (role: $0.role, content: $0.content) }
-
-        // Create or get conversation
-        if currentConversation == nil {
-            let conversation = Conversation(title: String(userMessage.prefix(50)))
-            modelContext.insert(conversation)
-            currentConversation = conversation
-        }
 
         // Add user message
         let userChatMessage = ChatMessage(
@@ -311,56 +506,184 @@ struct ChatView: View {
             conversationId: currentConversation!.id
         )
         modelContext.insert(userChatMessage)
+        userChatMessage.contextData = try? JSONEncoder().encode(sentAttachments.map {
+            ChatContext(documentId: $0.fileId, documentType: "document", title: $0.name, snippet: "Attached file", relevanceScore: 1, date: $0.modifiedTime)
+        })
         messages.append(userChatMessage)
 
+        do { try modelContext.save() }
+        catch {
+            modelContext.delete(userChatMessage)
+            messages.removeAll { $0.id == userChatMessage.id }
+            inputText = userMessage
+            reportCompanionError("I couldn't save your message. Please try again.")
+            return
+        }
+
+        if !sentAttachments.isEmpty || isLatestEmailLookup { actions.reset() }
         let conversationID = currentConversation!.id
-        let days = dateScope == "Past 7 days" ? 7 : (dateScope == "Past 30 days" ? 30 : 0)
-        let since = days > 0 ? Calendar.current.date(byAdding: .day, value: -days, to: Date()) : nil
+        streamAssistantReply(
+            for: userMessage,
+            conversationID: conversationID,
+            history: history,
+            attachmentIDs: sentAttachments.map(\.fileId),
+            isLocalReminder: isLocalReminder)
+    }
+
+    private static func mentionsPrivateConnector(_ message: String) -> Bool {
+        GmailReadRequest.mentionsMailbox(message) || DriveReadRequest.mentionsDrive(message)
+    }
+
+    private func streamAssistantReply(
+        for userMessage: String,
+        conversationID: UUID,
+        history: [(role: String, content: String)],
+        attachmentIDs: [String],
+        isLocalReminder: Bool = false,
+        styleAdjustment: String? = nil,
+        allowChatActions: Bool = true,
+        replacing targetMessage: ChatMessage? = nil,
+        insertIndex: Int? = nil
+    ) {
         // Stream the assistant response.
         isLoading = true
         streamingText = ""
 
         let recallRevision = AssistantStore.recallRevision
+        let canUseConnectors = !isLocalReminder && attachmentIDs.isEmpty
+        let driveRequest = canUseConnectors ? DriveReadRequest(userMessage) : nil
+        let gmailRequest = canUseConnectors && driveRequest == nil ? GmailReadRequest(userMessage) : nil
         responseTask = Task {
             var collected: [ChatContext] = []
             var accumulated = ""
             do {
-                for try await event in ragService.streamResponse(
-                    to: userMessage, history: history, sourceType: sourceType == "all" ? nil : sourceType,
-                    since: since)
-                {
-                    switch event {
-                    case .sources(let contexts):
-                        collected = contexts
-                    case .token(let delta):
-                        accumulated += delta
-                        streamingText = accumulated
-                    // Keep busy until the entire stream finishes.
+                if let refusal = AssistantSafety.refusal(for: userMessage) {
+                    actions.reset()
+                    accumulated = refusal
+                } else if let direct = ConversationRouter.directReply(for: userMessage) {
+                    accumulated = direct
+                } else if allowChatActions, gmailRequest == nil, driveRequest == nil, attachmentIDs.isEmpty,
+                          isLocalReminder || !ConversationRouter.isExplicitSearchRequest(userMessage),
+                          let reply = try await actions.respond(to: userMessage, in: modelContext, planner: { prompt, message in
+                    try await LLMService.activeProvider.complete(
+                        systemPrompt: prompt, userMessage: message, history: [])
+                }) {
+                    if reply.didPerformAction { showCompanionFeedback(.success) }
+                    if reply.clearedRecall {
+                        actionNotice = reply.text
+                        return
                     }
+                    accumulated = reply.text
+                } else {
+                    var webResults: [WebSearchResult] = []
+                    let route = ConversationRouter.route(userMessage)
+                    let explicitSearch = ConversationRouter.isExplicitSearchRequest(userMessage)
+                    let needsLive = ConversationRouter.needsCurrentInformation(userMessage)
+                    let previousUser = history.last(where: { $0.role == MessageRole.user.rawValue })?.content
+                    let privateSourceTurn = Self.mentionsPrivateConnector(userMessage)
+                        || (route == .followUp && previousUser.map(Self.mentionsPrivateConnector) == true)
+                    let personalFollowUp = route == .followUp && previousUser.map { ConversationRouter.route($0) == .retrieve } == true
+                    let localFulfilled: Bool
+                    if explicitSearch || needsLive || route == .smallTalk || route == .retrieve || personalFollowUp {
+                        localFulfilled = false
+                    } else {
+                        localFulfilled = await ragService.hasRelevantLocalMatch(
+                            for: userMessage,
+                            sourceType: nil,
+                            since: nil,
+                            minimumScore: 0.65)
+                    }
+                    let shouldTryOnlineSearch = !privateSourceTurn && !PrivacyPolicy.isStrict && attachmentIDs.isEmpty && !localFulfilled && (
+                        explicitSearch || needsLive || route == .general || (route == .followUp && !personalFollowUp)
+                    )
+                    if shouldTryOnlineSearch {
+                        let mode = WebSearchService.savedMode
+                        let key = (try? KeychainService.shared.retrieveAPIKey(for: WebSearchService.tavilyKeyAccount)) ?? ""
+                        let provider = WebSearchService.resolveProvider(query: userMessage, intent: userMessage, mode: mode)
+                        if !(provider == .tavily && key.isEmpty) {
+                            isSearchingWeb = true
+                            defer { isSearchingWeb = false }
+                            let webHistory = history.contains(where: { $0.role == MessageRole.user.rawValue && Self.mentionsPrivateConnector($0.content) })
+                                ? [] : history
+                            if let builtQuery = await WebSearchService.buildSearchQuery(for: userMessage, history: webHistory, planner: { prompt, input in
+                                try await LLMService.activeProvider.complete(
+                                    systemPrompt: prompt, userMessage: input, history: [])
+                            }) {
+                                do {
+                                    webResults = try await WebSearchService.search(
+                                        query: builtQuery, intent: userMessage, mode: mode, key: key)
+                                } catch {
+                                    if explicitSearch || needsLive { throw error }
+                                }
+                            }
+                        }
+                    }
+                    isReadingSources = gmailRequest != nil || driveRequest != nil || !attachmentIDs.isEmpty || (route == .retrieve && !explicitSearch)
+                    for try await event in ragService.streamResponse(
+                        to: userMessage, history: history, sourceType: nil,
+                        since: nil, attachmentIDs: attachmentIDs, webResults: webResults,
+                        styleAdjustment: styleAdjustment, gmailRequest: gmailRequest, driveRequest: driveRequest)
+                    {
+                        switch event {
+                        case .sources(let contexts):
+                            isReadingSources = false
+                            collected = contexts
+                        case .token(let delta):
+                            accumulated += delta
+                            streamingText = accumulated
+                        }
+                    }
+                    if !webResults.isEmpty { accumulated += WebSearchService.sourceLinks(webResults) }
                 }
             } catch {
+                isSearchingWeb = false
+                if error is CancellationError || Task.isCancelled { isReadingSources = false; return }
+                showCompanionFeedback(.attention)
                 if accumulated.isEmpty {
                     accumulated = "Sorry — \(error.localizedDescription)"
                 }
             }
 
             guard !Task.isCancelled, recallRevision == AssistantStore.recallRevision else { return }
-            let assistantMessage = ChatMessage(
-                content: accumulated,
-                role: MessageRole.assistant.rawValue,
-                conversationId: conversationID,
-                contextIds: collected.map { $0.documentId },
-                contextSnippets: collected.map { $0.snippet },
-                contextTitles: collected.map { $0.title },
-                contextTypes: collected.map { $0.documentType },
-                contextScores: collected.map { $0.relevanceScore }
-            )
-            assistantMessage.contextData = try? JSONEncoder().encode(collected)
-            assistantMessage.contextDates = collected.map(\.date)
-            modelContext.insert(assistantMessage)
-            messages.append(assistantMessage)
+            let contextData = try? JSONEncoder().encode(collected)
+            let contextDates = collected.map(\.date)
+            if let targetMessage, !targetMessage.isDetachedFromStore {
+                targetMessage.content = accumulated
+                targetMessage.contextIds = collected.map { $0.documentId }
+                targetMessage.contextSnippets = collected.map { $0.snippet }
+                targetMessage.contextTitles = collected.map { $0.title }
+                targetMessage.contextTypes = collected.map { $0.documentType }
+                targetMessage.contextScores = collected.map { $0.relevanceScore }
+                targetMessage.contextData = contextData
+                targetMessage.contextDates = contextDates
+                targetMessage.isReminderReply = isLocalReminder ? true : nil
+                targetMessage.isHelpful = nil
+                targetMessage.feedback = nil
+                if !messages.contains(where: { $0.id == targetMessage.id }) {
+                    let targetIndex = min(insertIndex ?? messages.count, messages.count)
+                    messages.insert(targetMessage, at: targetIndex)
+                }
+            } else {
+                let assistantMessage = ChatMessage(
+                    content: accumulated,
+                    role: MessageRole.assistant.rawValue,
+                    conversationId: conversationID,
+                    contextIds: collected.map { $0.documentId },
+                    contextSnippets: collected.map { $0.snippet },
+                    contextTitles: collected.map { $0.title },
+                    contextTypes: collected.map { $0.documentType },
+                    contextScores: collected.map { $0.relevanceScore }
+                )
+                assistantMessage.contextData = contextData
+                assistantMessage.contextDates = contextDates
+                assistantMessage.isReminderReply = isLocalReminder ? true : nil
+                modelContext.insert(assistantMessage)
+                messages.append(assistantMessage)
+            }
 
             streamingText = ""
+            isReadingSources = false
+            isSearchingWeb = false
             isLoading = false
             currentConversation?.updatedAt = Date()
             try? modelContext.save()
@@ -373,8 +696,11 @@ struct ChatView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text("AI not ready").font(.subheadline).fontWeight(.semibold)
+                Text(readinessTitle).font(.subheadline).fontWeight(.semibold)
                 Text(notReadyMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                if ragService.localModelAssessment != .notSelected {
+                    Button("Retry model check") { ragService.refreshReadiness() }.font(.caption)
+                }
             }
             Spacer()
         }
@@ -383,64 +709,149 @@ struct ChatView: View {
     }
 
     private var notReadyMessage: String {
-        switch Configuration.llmMode {
-        case .openAI:
-            return "Add your OpenAI API key in Profile → Settings → AI Mode."
-        case .localLLM:
-            return "Download and select a model in Profile → Settings → AI Mode → Browse Models."
+        ragService.localModelAssessment.message
+    }
+
+    private var canRetryModelFiles: Bool {
+        guard isChatVisible, scenePhase == .active,
+              case .unavailable = ragService.localModelAssessment else { return false }
+        return true
+    }
+
+    private var readinessTitle: String {
+        switch ragService.localModelAssessment {
+        case .unavailable: return "Model temporarily unavailable"
+        case .missing, .incomplete: return "Model files need attention"
+        default: return "AI not ready"
         }
     }
 
-    private func startNewConversation() {
-        currentConversation = nil
-        messages = []
-    }
-
-    private func loadConversation(_ conversation: Conversation) {
-        currentConversation = conversation
-
-        // Fetch messages for this conversation
-        let conversationId = conversation.id
-        let descriptor = FetchDescriptor<ChatMessage>(
-            predicate: #Predicate { $0.conversationId == conversationId },
-            sortBy: [SortDescriptor(\.timestamp)]
-        )
-
-        do {
-            messages = try modelContext.fetch(descriptor)
-        } catch {
-            print("Error loading messages: \(error)")
+    private func restoreConversation() {
+        if currentConversation?.isDeleted == true || messages.contains(where: \.isDetachedFromStore) {
+            currentConversation = nil
             messages = []
         }
-
-        showingConversationList = false
+        guard currentConversation == nil, !isLoading else { return }
+        do {
+            let restored = try ContinuousChatStore.resume(in: modelContext)
+            currentConversation = restored.0
+            messages = restored.1
+            let ids = restored.0.activeAttachmentIDs ?? restored.1.last(where: { $0.isUser }).map { AssistantStore.references(for: $0).map(\.documentId) } ?? []
+            let documents = try modelContext.fetch(FetchDescriptor<DriveDocument>())
+            let excluded = AssistantStore.excludedIDs(in: modelContext)
+            attachments = Array(ids.prefix(4)).compactMap { id in documents.first { $0.fileId == id && !excluded.contains(id) } }
+        } catch {
+            reportCompanionError("I couldn't open your saved chat. Please try again.")
+        }
     }
 
-    private func deleteConversation(_ conversation: Conversation) {
-        // Delete messages
-        let conversationId = conversation.id
-        let descriptor = FetchDescriptor<ChatMessage>(
-            predicate: #Predicate { $0.conversationId == conversationId }
-        )
-
-        do {
-            let messagesToDelete = try modelContext.fetch(descriptor)
-            for message in messagesToDelete {
-                modelContext.delete(message)
-            }
-        } catch {
-            print("Error deleting messages: \(error)")
+    private func showCompanionFeedback(_ state: FiboCompanionState) {
+        companionFeedbackTask?.cancel()
+        companionFeedback = state
+        companionFeedbackTask = Task {
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            guard !Task.isCancelled else { return }
+            companionFeedback = nil
         }
+    }
 
-        modelContext.delete(conversation)
+    private func clearCompanionFeedback() {
+        companionFeedbackTask?.cancel()
+        companionFeedback = nil
+    }
 
-        if currentConversation?.id == conversation.id {
-            startNewConversation()
+    private func reportCompanionError(_ message: String) {
+        actionNotice = message
+        showCompanionFeedback(.attention)
+    }
+
+    private func importAttachments(_ urls: [URL]) {
+        guard attachments.count + urls.count <= 4 else { reportCompanionError("Attach up to four files per message."); return }
+        Task {
+            clearCompanionFeedback()
+            isImportingAttachments = true
+            defer { isImportingAttachments = false }
+            for url in urls {
+                do {
+                    let document = try await DocumentCapture.importFile(url, in: modelContext)
+                    guard !AssistantStore.excludedIDs(in: modelContext).contains(document.fileId) else { throw AssistantError.sourceMissing }
+                    if !attachments.contains(where: { $0.fileId == document.fileId }) { attachments.append(document) }
+                } catch { reportCompanionError("\(url.lastPathComponent): \(error.localizedDescription)") }
+            }
         }
     }
 
     private func provideFeedback(message: ChatMessage, isHelpful: Bool) {
-        message.isHelpful = isHelpful
+        guard !isLoading else { return }
+        if isHelpful {
+            do {
+                if try AssistantStore.toggleHelpfulFeedback(for: message, in: modelContext) == true {
+                    showCompanionFeedback(.success)
+                }
+            } catch {
+                reportCompanionError("Couldn't save feedback. Please try again.")
+            }
+        } else {
+            message.isHelpful = false
+            try? modelContext.save()
+            feedbackTargetMessage = message
+        }
+    }
+
+    private func isReminderRequest(for assistantMessage: ChatMessage) -> Bool {
+        guard let assistantIndex = messages.firstIndex(where: { $0.id == assistantMessage.id }),
+              let userMessage = messages[..<assistantIndex].last(where: \.isUser) else { return false }
+        return ChatActionSession.startsLocalReminder(userMessage.content)
+    }
+
+    private func applyFeedbackAdjustment(_ option: ResponseFeedbackOption, to assistantMessage: ChatMessage) {
+        if isReminderRequest(for: assistantMessage) {
+            // Repair an old mistaken reply only at the live turn. Retrying a past turn must
+            // not silently replace the current proposal or reinterpret its relative date.
+            guard assistantMessage.id == messages.last?.id else {
+                actionNotice = "Send the reminder again to review it. No reminder was changed."
+                return
+            }
+            regenerateResponse(for: assistantMessage, adjustment: nil, retryingReminder: true)
+            return
+        }
+        Task {
+            do {
+                try await AssistantStore.applyNegativeFeedback(option, to: assistantMessage, in: modelContext)
+                if option != .tryAgain { showCompanionFeedback(.success) }
+            } catch {
+                reportCompanionError("Couldn't save your response preference.")
+                return
+            }
+            regenerateResponse(for: assistantMessage, adjustment: option.regenerationHint)
+        }
+    }
+
+    private func regenerateResponse(
+        for assistantMessage: ChatMessage, adjustment: String?, retryingReminder: Bool = false
+    ) {
+        guard !isLoading, assistantMessage.isReminderReply != true else { return }
+        guard let assistantIndex = messages.firstIndex(where: { $0.id == assistantMessage.id }),
+              let userIndex = messages[..<assistantIndex].lastIndex(where: { $0.isUser }) else { return }
+        let userMessage = messages[userIndex].content
+        let isLatestEmailLookup = GmailReadRequest(userMessage)?.isLatestLookup == true
+        guard ragService.isReady || retryingReminder || isLatestEmailLookup else { return }
+        let attachmentIDs = retryingReminder || isLatestEmailLookup ? [] : AssistantStore.references(for: messages[userIndex]).map(\.documentId)
+        let history: [(role: String, content: String)] = messages[..<userIndex]
+            .suffix(10)
+            .map { (role: $0.role, content: $0.content) }
+        let conversationID = assistantMessage.conversationId
+        messages.remove(at: assistantIndex)
+        streamAssistantReply(
+            for: userMessage,
+            conversationID: conversationID,
+            history: history,
+            attachmentIDs: attachmentIDs,
+            isLocalReminder: retryingReminder,
+            styleAdjustment: adjustment,
+            allowChatActions: retryingReminder,
+            replacing: assistantMessage,
+            insertIndex: assistantIndex)
     }
 
     private func toggleVoiceInput() {
@@ -448,25 +859,104 @@ struct ChatView: View {
             speechRecognition.stopRecording()
         } else {
             Task {
-                // Check authorization
-                if speechRecognition.authorizationStatus == .notDetermined {
-                    let authorized = await speechRecognition.requestAuthorization()
-                    if !authorized {
-                        showingVoicePermissionAlert = true
-                        return
-                    }
-                } else if speechRecognition.authorizationStatus != .authorized {
+                guard !isStartingVoiceInput else { return }
+                clearCompanionFeedback()
+                isStartingVoiceInput = true
+                defer { isStartingVoiceInput = false }
+                // Refresh both permissions, including when speech was allowed previously.
+                guard await speechRecognition.requestAuthorization() else {
+                    showCompanionFeedback(.attention)
                     showingVoicePermissionAlert = true
                     return
                 }
+                guard isChatVisible else { return }
 
                 // Start recording
                 do {
+                    voiceDraftPrefix = inputText.isEmpty ? "" : inputText + " "
                     try speechRecognition.startRecording()
                 } catch {
-                    speechRecognition.errorMessage = error.localizedDescription
+                    voiceDraftPrefix = nil
+                    reportCompanionError(error.localizedDescription)
                 }
             }
+        }
+    }
+}
+
+// The compatible Mac app otherwise adds a blank system keyboard-assistant window.
+// Keep this workaround local to the Mac chat composer; iPhone uses SwiftUI's field.
+private struct MacChatInput: View {
+    @Binding var text: String
+    var isFocused: Binding<Bool>
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if text.isEmpty {
+                Text("Ask me anything...")
+                    .foregroundStyle(Color(uiColor: .placeholderText))
+                    .allowsHitTesting(false)
+            }
+            MacChatTextView(text: $text, isFocused: isFocused)
+        }
+    }
+}
+
+private struct MacChatTextView: UIViewRepresentable {
+    @Binding var text: String
+    var isFocused: Binding<Bool>
+
+    final class InputView: UITextView {
+        override var inputAssistantItem: UITextInputAssistantItem {
+            let item = super.inputAssistantItem
+            item.leadingBarButtonGroups = []
+            item.trailingBarButtonGroups = []
+            return item
+        }
+    }
+
+    func makeUIView(context: Context) -> InputView {
+        let view = InputView()
+        view.delegate = context.coordinator
+        view.backgroundColor = .clear
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textColor = .label
+        view.tintColor = .systemIndigo
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.autocorrectionType = .no
+        view.inputAccessoryView = nil
+        view.accessibilityLabel = "Ask me anything..."
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return view
+    }
+
+    func updateUIView(_ view: InputView, context: Context) {
+        context.coordinator.parent = self
+        if view.text != text { view.text = text }
+        if !isFocused.wrappedValue && view.isFirstResponder { view.resignFirstResponder() }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: InputView, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        let lineHeight = uiView.font?.lineHeight ?? 22
+        let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        let height = min(max(lineHeight, measured.height), lineHeight * 5)
+        uiView.isScrollEnabled = measured.height > lineHeight * 5
+        return CGSize(width: width, height: height)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: MacChatTextView
+        init(_ parent: MacChatTextView) { self.parent = parent }
+        func textViewDidChange(_ textView: UITextView) { parent.text = textView.text }
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !parent.isFocused.wrappedValue { parent.isFocused.wrappedValue = true }
+        }
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if parent.isFocused.wrappedValue { parent.isFocused.wrappedValue = false }
         }
     }
 }
@@ -474,6 +964,7 @@ struct ChatView: View {
 // MARK: - Message Bubble
 struct MessageBubble: View {
     let message: ChatMessage
+    var isFeedbackDisabled = false
     let onShowContext: () -> Void
     let onFeedback: (Bool) -> Void
 
@@ -481,20 +972,44 @@ struct MessageBubble: View {
     @StateObject private var textToSpeech = TextToSpeechService.shared
 
     var body: some View {
+        if message.isDetachedFromStore {
+            EmptyView()
+        } else if message.isUser {
+            bubbleContent
+        } else {
+            bubbleContent
+                .contextMenu {
+                    Button("Save as output", systemImage: "doc.badge.plus") { saveKind = .output }
+                    Button("Review as memory", systemImage: "brain") { saveKind = .memory }
+                    Button("Create a task", systemImage: "checklist") { saveKind = .task }
+                }
+                .sheet(item: $saveKind) { kind in
+                    RecordEditorView(
+                        kind: kind, title: String(message.content.prefix(60)), content: message.content,
+                        references: AssistantStore.references(for: message))
+                }
+        }
+    }
+
+    private var bubbleContent: some View {
         HStack(alignment: .top) {
             if message.isUser {
                 Spacer(minLength: 60)
-            } else {
-                Image(systemName: "brain.head.profile")
-                    .font(.title3)
-                    .foregroundStyle(.indigo)
-                    .frame(width: 32, height: 32)
-                    .background(.indigo.opacity(0.1))
-                    .clipShape(Circle())
             }
 
             VStack(alignment: message.isUser ? .trailing : .leading, spacing: 8) {
-                Text(message.content)
+                if message.isUser {
+                    ForEach(AssistantStore.references(for: message), id: \.documentId) { attachment in
+                        Label(attachment.title, systemImage: "paperclip").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Group {
+                    if message.isAssistant {
+                        ChatMarkdown(content: message.content)
+                    } else {
+                        Text(message.content)
+                    }
+                }
                     .padding(12)
                     .background(message.isUser ? Color.indigo : Color(.systemGray6))
                     .foregroundStyle(message.isUser ? .white : .primary)
@@ -535,18 +1050,24 @@ struct MessageBubble: View {
                                 )
                                 .font(.caption)
                             }
+                            .accessibilityLabel("Helpful reply")
                             .foregroundStyle(message.isHelpful == true ? .green : .secondary)
+                            .disabled(isFeedbackDisabled)
 
-                            Button {
-                                onFeedback(false)
-                            } label: {
-                                Image(
-                                    systemName: message.isHelpful == false
-                                        ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                                )
-                                .font(.caption)
+                            if message.isReminderReply != true {
+                                Button {
+                                    onFeedback(false)
+                                } label: {
+                                    Image(
+                                        systemName: message.isHelpful == false
+                                            ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                                    )
+                                    .font(.caption)
+                                }
+                                .accessibilityLabel("Adjust reply")
+                                .foregroundStyle(message.isHelpful == false ? .red : .secondary)
+                                .disabled(isFeedbackDisabled)
                             }
-                            .foregroundStyle(message.isHelpful == false ? .red : .secondary)
                         }
                     }
                 }
@@ -555,55 +1076,132 @@ struct MessageBubble: View {
             if !message.isUser {
                 Spacer(minLength: 60)
             }
-        }.contextMenu {
-            Button("Save as output", systemImage: "doc.badge.plus") { saveKind = .output }
-            Button("Review as memory", systemImage: "brain") { saveKind = .memory }
-            Button("Create a task", systemImage: "checklist") { saveKind = .task }
         }
-        .sheet(item: $saveKind) { kind in
-            RecordEditorView(
-                kind: kind, title: String(message.content.prefix(60)), content: message.content,
-                references: AssistantStore.references(for: message))
-        }
-
     }
 }
 
-// MARK: - Typing Indicator
 struct TypingIndicator: View {
-    @State private var animationOffset: CGFloat = 0
-
+    var isActive = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "brain.head.profile")
-                .font(.title3)
-                .foregroundStyle(.indigo)
-                .frame(width: 32, height: 32)
-                .background(.indigo.opacity(0.1))
-                .clipShape(Circle())
-
-            HStack(spacing: 4) {
-                ForEach(0..<3, id: \.self) { index in
-                    Circle()
-                        .fill(Color.gray)
-                        .frame(width: 8, height: 8)
-                        .offset(y: animationOffset)
-                        .animation(
-                            Animation.easeInOut(duration: 0.5)
-                                .repeatForever()
-                                .delay(Double(index) * 0.15),
-                            value: animationOffset
-                        )
+        TimelineView(.animation(minimumInterval: 1.0 / 12, paused: reduceMotion || !isActive)) { timeline in
+            HStack(spacing: 5) {
+                ForEach(0..<3) { index in
+                    let phase = timeline.date.timeIntervalSinceReferenceDate * 5 - Double(index) * 0.8
+                    Circle().fill(.secondary.opacity(0.65)).frame(width: 7, height: 7)
+                        .offset(y: reduceMotion || !isActive ? 0 : -max(0, sin(phase)) * 4)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(Color(.systemGray6))
-            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .padding(.horizontal, 16).padding(.vertical, 14)
+            .background(Color(.systemGray6), in: Capsule())
         }
-        .onAppear {
-            animationOffset = -5
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Fibo is typing")
+    }
+}
+
+// Native Markdown views keep model output local: no HTML, scripts, or remote images.
+enum ChatMarkdownParser {
+    enum Style: Equatable { case paragraph, heading(Int), list(String), quote, code }
+    struct Block: Equatable {
+        let text: String
+        let style: Style
+    }
+
+    static func inline(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace,
+            failurePolicy: .returnPartiallyParsedIfPossible))) ?? AttributedString(text)
+    }
+
+    static func blocks(_ content: String) -> [Block] {
+        var result: [Block] = []
+        var paragraph: [String] = []
+        var code: [String] = []
+        var fence: String?
+        func flushParagraph() {
+            if !paragraph.isEmpty {
+                result.append(Block(text: paragraph.joined(separator: "\n"), style: .paragraph))
+                paragraph = []
+            }
         }
+        for line in content.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let delimiter = fence {
+                if trimmed.hasPrefix(delimiter), trimmed.dropFirst(delimiter.count).allSatisfy({ $0 == delimiter.first || $0.isWhitespace }) {
+                    result.append(Block(text: code.joined(separator: "\n"), style: .code))
+                    code = []; fence = nil
+                } else { code.append(line) }
+                continue
+            }
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                flushParagraph()
+                let marker = trimmed.first!
+                fence = String(trimmed.prefix(while: { $0 == marker }))
+            } else if trimmed.isEmpty {
+                flushParagraph()
+            } else {
+                let hashes = trimmed.prefix(while: { $0 == "#" }).count
+                if (1...6).contains(hashes), trimmed.dropFirst(hashes).first == " " {
+                    flushParagraph()
+                    result.append(Block(text: String(trimmed.dropFirst(hashes + 1)), style: .heading(hashes)))
+                } else if trimmed.hasPrefix("> ") {
+                    flushParagraph()
+                    result.append(Block(text: String(trimmed.dropFirst(2)), style: .quote))
+                } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") || trimmed.hasPrefix("• ") {
+                    flushParagraph()
+                    result.append(Block(text: String(trimmed.dropFirst(2)), style: .list("•")))
+                } else if let number = trimmed.range(of: #"^\d+[.)] "#, options: .regularExpression) {
+                    flushParagraph()
+                    result.append(Block(text: String(trimmed[number.upperBound...]),
+                                        style: .list(String(trimmed[number]).trimmingCharacters(in: .whitespaces))))
+                } else { paragraph.append(line) }
+            }
+        }
+        flushParagraph()
+        // A streaming reply may not have delivered its closing fence yet.
+        if fence != nil { result.append(Block(text: code.joined(separator: "\n"), style: .code)) }
+        return result
+    }
+}
+
+struct ChatMarkdown: View {
+    let content: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(ChatMarkdownParser.blocks(content).enumerated()), id: \.offset) { _, block in
+                switch block.style {
+                case .paragraph:
+                    Text(ChatMarkdownParser.inline(block.text))
+                case .heading(let level):
+                    Text(ChatMarkdownParser.inline(block.text))
+                        .font(level == 1 ? .title2 : (level == 2 ? .title3 : .headline))
+                        .fontWeight(.semibold)
+                        .accessibilityAddTraits(.isHeader)
+                case .list(let marker):
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(marker)
+                        Text(ChatMarkdownParser.inline(block.text))
+                    }
+                case .quote:
+                    HStack(alignment: .top, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 2).fill(.indigo.opacity(0.4)).frame(width: 3)
+                        Text(ChatMarkdownParser.inline(block.text)).foregroundStyle(.secondary)
+                    }.fixedSize(horizontal: false, vertical: true)
+                case .code:
+                    ScrollView(.horizontal) {
+                        Text(verbatim: block.text)
+                            .font(.system(.body, design: .monospaced))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(10)
+                    }
+                    .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        }
+        .textSelection(.enabled)
+        .tint(.indigo)
     }
 }
 
@@ -629,60 +1227,6 @@ struct SuggestedQuestionCard: View {
             .padding()
             .background(Color(.systemGray6))
             .clipShape(RoundedRectangle(cornerRadius: 12))
-        }
-    }
-}
-
-// MARK: - Conversation List View
-struct ConversationListView: View {
-    @Environment(\.dismiss) private var dismiss
-    let conversations: [Conversation]
-    let onSelect: (Conversation) -> Void
-    let onDelete: (Conversation) -> Void
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if conversations.isEmpty {
-                    ContentUnavailableView(
-                        "No Conversations",
-                        systemImage: "bubble.left.and.bubble.right",
-                        description: Text("Your chat history will appear here")
-                    )
-                } else {
-                    ForEach(conversations) { conversation in
-                        Button {
-                            onSelect(conversation)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(conversation.title)
-                                    .font(.headline)
-                                    .foregroundStyle(.primary)
-
-                                Text(conversation.updatedAt, style: .relative)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) {
-                                onDelete(conversation)
-                            } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("History")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") {
-                        dismiss()
-                    }
-                }
-            }
         }
     }
 }
@@ -729,7 +1273,9 @@ struct ContextView: View {
                                         .cornerRadius(8)
                                 }
 
-                                NavigationLink("Read saved original") { SourceDetailView(reference: context) }
+                                if !["gmail", "drive_live"].contains(context.documentType) {
+                                    NavigationLink("Read saved original") { SourceDetailView(reference: context) }
+                                }
                                 if !context.snippet.isEmpty {
                                     Text(context.snippet)
                                         .font(.body)
@@ -738,7 +1284,7 @@ struct ContextView: View {
                                 }
 
                                 HStack {
-                                    Label(context.documentType.capitalized, systemImage: "tag")
+                                    Label(context.documentType == "drive_live" ? "Google Drive" : context.documentType.capitalized, systemImage: "tag")
                                         .font(.caption)
                                         .foregroundStyle(.tertiary)
 
@@ -769,7 +1315,7 @@ struct ContextView: View {
 
     private func iconForType(_ type: String) -> String {
         switch type.lowercased() {
-        case "email": return "envelope"
+        case "email", "gmail": return "envelope"
         case "journal": return "book"
         case "profile": return "person"
         default: return "doc.text"

@@ -32,6 +32,8 @@ final class WorkflowService: ObservableObject {
         async throws -> AssistantRecord
     {
         guard !isRunning else { throw WorkflowError.busy }
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { throw AssistantError.emptyTitle }
         guard !references.isEmpty else { throw WorkflowError.noSources }
         let recallRevision = AssistantStore.recallRevision
         isRunning = true

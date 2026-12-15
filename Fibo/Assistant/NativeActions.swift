@@ -171,24 +171,138 @@ struct NativeActionReviewView: View {
 }
 
 @MainActor
-enum OpeningReminder {
-    static func schedule(hour: Int, minute: Int) async throws {
+enum LocalScheduleService {
+    static let refreshTaskIdentifier = "com.fibo.personalai.schedule-refresh"
+
+    private static var isTesting: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    static func notificationIdentifiers(for id: UUID) -> [String] {
+        let base = "fibo-schedule-\(id.uuidString)"
+        return [base] + (2...6).map { "\(base)-d\($0)" }
+    }
+
+    static func requestPermission() async throws {
+        guard !isTesting else { return }
         let center = UNUserNotificationCenter.current()
         guard try await center.requestAuthorization(options: [.alert, .sound]) else {
             throw AssistantError.permissionDenied
         }
-        let content = UNMutableNotificationContent()
-        content.title = "Your private Fibo"
-        content.body = "Open Fibo to review your day."
-        let trigger = UNCalendarNotificationTrigger(
-            dateMatching: DateComponents(hour: hour, minute: minute), repeats: true)
-        try await center.add(
-            UNNotificationRequest(identifier: "fibo-opening-reminder", content: content, trigger: trigger)
-        )
     }
-    static func cancel() {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [
-            "fibo-opening-reminder"
-        ])
+
+    static func cancelNotifications(for id: UUID) {
+        guard !isTesting else { return }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(
+            withIdentifiers: notificationIdentifiers(for: id))
+    }
+
+    static func syncNotifications(for record: AssistantRecord) async {
+        cancelNotifications(for: record.id)
+        guard !isTesting,
+              let schedule = record.schedule,
+              schedule.isEnabled,
+              schedule.notifyUser,
+              !record.isCompleted else { return }
+        if schedule.frequency == .once && (schedule.lastRunAt != nil || schedule.nextRunAt <= Date()) {
+            return
+        }
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus) else { return }
+
+        let privatePreviews = UserDefaults.standard.bool(forKey: "appLockEnabled")
+        let copy = ScheduleRule.notificationText(
+            title: record.title, kind: record.kind, privatePreviews: privatePreviews)
+        let content = UNMutableNotificationContent()
+        content.title = copy.title
+        content.body = copy.body
+        content.sound = .default
+        content.userInfo = ["fiboRecordID": record.id.uuidString, "fiboKind": record.kind]
+
+        let calendar = Calendar.current
+        let baseID = "fibo-schedule-\(record.id.uuidString)"
+        switch schedule.frequency {
+        case .once:
+            let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: schedule.nextRunAt)
+            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+            try? await center.add(UNNotificationRequest(identifier: baseID, content: content, trigger: trigger))
+        case .daily:
+            let comps = DateComponents(hour: schedule.hour, minute: schedule.minute)
+            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+            try? await center.add(UNNotificationRequest(identifier: baseID, content: content, trigger: trigger))
+        case .weekly:
+            let wd = schedule.weekday ?? calendar.component(.weekday, from: schedule.nextRunAt)
+            let comps = DateComponents(hour: schedule.hour, minute: schedule.minute, weekday: wd)
+            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+            try? await center.add(UNNotificationRequest(identifier: baseID, content: content, trigger: trigger))
+        case .weekdays:
+            for wd in 2...6 {
+                let comps = DateComponents(hour: schedule.hour, minute: schedule.minute, weekday: wd)
+                let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+                try? await center.add(UNNotificationRequest(identifier: "\(baseID)-d\(wd)", content: content, trigger: trigger))
+            }
+        }
+    }
+
+    static func sendTestNotification() async throws {
+        try await requestPermission()
+        guard !isTesting else { return }
+        let content = UNMutableNotificationContent()
+        let privatePreviews = UserDefaults.standard.bool(forKey: "appLockEnabled")
+        content.title = privatePreviews ? "Your private Fibo" : "Fibo notifications active"
+        content.body = privatePreviews
+            ? "Scheduled reminders and routines are ready."
+            : "Local scheduled reminders and routines will notify you here."
+        content.sound = .default
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 2, repeats: false)
+        try await UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: "fibo-test-notification", content: content, trigger: trigger))
+    }
+
+    /// Runs any due local routines (workflows when `allowGeneration` is true) and advances due task reminders.
+    @discardableResult
+    static func runDueSchedules(
+        in context: ModelContext,
+        now: Date = Date(),
+        allowGeneration: Bool = true
+    ) async -> Int {
+        let records = (try? AssistantStore.records(in: context)) ?? []
+        var ran = 0
+        for record in records where !record.isCompleted {
+            guard var schedule = record.schedule, schedule.isDueToRun(now: now) else { continue }
+            if record.kind == "workflow" {
+                guard allowGeneration, !WorkflowService.shared.isRunning, !record.references.isEmpty else {
+                    continue
+                }
+                guard RAGService.shared.isReady else { continue }
+                do {
+                    _ = try await WorkflowService.shared.run(
+                        title: record.title, instruction: record.content,
+                        references: record.references, in: context)
+                } catch {
+                    continue
+                }
+            } else if record.kind == "task" {
+                AssistantStore.log("Scheduled reminder due: \(record.title)", in: context)
+            } else {
+                continue
+            }
+            schedule.lastRunAt = now
+            if let next = schedule.nextOccurrence(after: now) {
+                schedule.nextRunAt = next
+                if record.kind == "task", record.dueDate != nil {
+                    record.dueDate = next
+                }
+            } else {
+                schedule.isEnabled = false
+            }
+            record.schedule = schedule
+            record.updatedAt = now
+            try? context.save()
+            await syncNotifications(for: record)
+            ran += 1
+        }
+        return ran
     }
 }

@@ -3,19 +3,154 @@
 //  Fibo
 //
 //  Decides how a chat message is answered before any retrieval runs.
-//  Greetings and small talk go straight to the model; everything else
-//  searches the user's saved records first. Foundation-only so it can be
+//  General questions skip personal retrieval; follow-ups retain the latest topic.
+//  Questions about personal records use retrieval. Foundation-only so it can be
 //  unit-tested without the app.
 //
 
 import Foundation
+
+struct DriveReadRequest {
+    let terms: [String]
+
+    static func mentionsDrive(_ message: String) -> Bool {
+        message.range(of: #"\b(?:google drive|my drive|(?:in|on|from|search|check)\s+drive)\b"#,
+                      options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    init?(_ message: String) {
+        guard Self.mentionsDrive(message), !ConversationRouter.isExplicitSearchRequest(message) else { return nil }
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let options: String.CompareOptions = [.caseInsensitive, .regularExpression]
+        guard text.range(of: #"\b(?:search|find|show|open|read|summari[sz]e|compare|check|look|list|latest|recent|what|which)\b"#, options: options) != nil,
+            text.range(of: #"^(?:(?:please|can you|could you|would you)\s+)*(?:connect|disconnect|upload|delete|remove|rename|move|share|schedule|remind)\b|^how (?:do|can|does|should)\b|^(?:what is|what's)\s+google drive[?!.]*$"#, options: options) == nil
+        else { return nil }
+        let withoutSource = text.replacingOccurrences(
+            of: #"\b(?:google drive|my drive|(?:in|on|from|search|check)\s+drive)\b"#, with: " ", options: options)
+        let filler: Set<String> = [
+            "a", "an", "the", "my", "me", "in", "on", "from", "for", "can", "could", "please", "you",
+            "about", "what", "does", "say", "show", "find", "search", "check", "look", "up", "read", "open", "list", "summarize",
+            "summarise", "summary", "of", "and", "to", "compare", "give", "is", "original",
+            "file", "files", "document", "documents", "recent", "recently", "latest", "last", "modified", "today",
+        ]
+        let nameOrTopic = withoutSource.split { !$0.isLetter && !$0.isNumber && $0 != "'" }
+            .map(String.init).filter { !filler.contains($0.lowercased()) }
+        terms = Array(nameOrTopic.prefix(6)).map { String($0.prefix(64)) }
+    }
+}
+
+/// Turns a mailbox question into Gmail search terms without sending the chat,
+/// assistant history, or local records to a query planner.
+struct GmailReadRequest {
+    let query: String
+    let limit: Int
+    let isLatestLookup: Bool
+    let since: Date?
+    let until: Date?
+
+    static func mentionsMailbox(_ message: String) -> Bool {
+        message.range(of: #"\b(?:g-?mail|e-?mails?|inbox|mailbox)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    init?(_ message: String, now: Date = Date(), calendar: Calendar = .current) {
+        let prompt = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = prompt.lowercased()
+        guard Self.mentionsMailbox(text), !ConversationRouter.isExplicitSearchRequest(text),
+            Self.contains(#"\b(my|gmail|inbox|mailbox|last|latest|recent|unread|today|yesterday|received|got)\b"#, in: text)
+                || Self.contains(#"\b(find|search|show|read|check|summari[sz]e)\b"#, in: text),
+            !Self.contains(#"^(?:(?:please|can you|could you|would you|fibo)[ ,:]+)*(?:send|write|compose|draft|reply|respond|forward|delete|remove|forget|archive|trash|label|mark|unsubscribe|connect|disconnect|sync|import|remind|schedule)\b"#, in: text),
+            !Self.contains(#"\b(how (?:do|can|does|should)|what is an?|what's an?)\b"#, in: text),
+            !Self.contains(#"\b(?:g-?mail|e-?mail)\s+(?:address|account|settings|password|app|api)\b"#, in: text),
+            !Self.contains(#"\b(saved|offline|local)\s+(?:e-?mails?|inbox|mailbox)\b"#, in: text)
+        else { return nil }
+
+        var start: Date?
+        var end: Date?
+        let today = calendar.startOfDay(for: now)
+        if Self.contains(#"\byesterday\b"#, in: text) {
+            start = calendar.date(byAdding: .day, value: -1, to: today)
+            end = today
+        } else if Self.contains(#"\btoday\b"#, in: text) {
+            start = today
+            end = calendar.date(byAdding: .day, value: 1, to: today)
+        } else if Self.contains(#"\bthis week\b"#, in: text) {
+            start = calendar.dateInterval(of: .weekOfYear, for: now)?.start
+        } else if Self.contains(#"\blast week\b"#, in: text),
+                  let week = calendar.dateInterval(of: .weekOfYear, for: now) {
+            start = calendar.date(byAdding: .weekOfYear, value: -1, to: week.start)
+            end = week.start
+        }
+        since = start
+        until = end
+        // Identifying the latest message is a lookup, not a request to summarize its body.
+        isLatestLookup = Self.contains(
+            #"^(?:(?:please|fibo)[ ,:]+)*(?:(?:what is|what['’]s|show me|find|which is|tell me)\s+)?(?:my|the)\s+(?:last|latest|newest|most recent)\s+(?:e-?mail|gmail message)[?!.]*$"#,
+            in: text)
+
+        var filters: [String] = []
+        // Gmail date strings default to Pacific time; seconds apply the user's calendar instead.
+        if let start { filters.append("after:\(Int(start.timeIntervalSince1970))") }
+        if let end { filters.append("before:\(Int(end.timeIntervalSince1970))") }
+        if Self.contains(#"\bunread\b"#, in: text) { filters.append("is:unread") }
+        if Self.contains(#"\bstarred\b"#, in: text) { filters.append("is:starred") }
+        if Self.contains(#"\bsent (?:mail|e-?mails?)\b|\be-?mails? (?:that )?i sent\b"#, in: text) {
+            filters.append("in:sent")
+        } else if Self.contains(#"\binbox\b"#, in: text) {
+            filters.append("in:inbox")
+        }
+
+        // Explicit Gmail syntax is passed through only after an explicit Gmail search command.
+        if let raw = Self.capture(#"\bsearch\s+g-?mail\s*:\s*(.+)$"#, in: prompt) {
+            filters.append(raw)
+        } else {
+            if let sender = Self.capture(#"\bfrom\s+(?!(?:today|yesterday|this week|last week)\b)(.+?)(?=\s+(?:about|regarding|today|yesterday|this week|last week)\b|[?!]|$)"#, in: prompt) {
+                let term = Self.searchTerm(sender)
+                if !term.isEmpty { filters.append("from:\"\(term)\"") }
+            }
+            let topic = Self.capture(#"\b(?:about|regarding|search\s+(?:my\s+)?(?:g-?mail|inbox|mailbox|e-?mails?)\s+for)\s+(.+?)(?=\s+(?:from|today|yesterday|this week|last week)\b|[?!]|$)"#, in: prompt)
+                ?? Self.capture(#"\b(?:find|show|search for)\s+(?:me\s+)?(?:my\s+)?(?!(?:the|last|latest|recent|unread|starred|sent|all|any)\b)(.+?)\s+e-?mails?\b"#, in: prompt)
+            if let topic {
+                let words = Self.searchTerm(topic).split(whereSeparator: \.isWhitespace)
+                filters += words.prefix(8).map { "\"\($0)\"" }
+            }
+            if filters.isEmpty {
+                filters.append("in:inbox")
+            } else if !filters.contains("in:sent") && !filters.contains("in:inbox") {
+                filters += ["-in:sent", "-in:drafts"]
+            }
+        }
+        query = filters.joined(separator: " ")
+
+        let count = Self.capture(#"\b(?:last|latest|recent|first)\s+(\d{1,3})\s+(?:g-?mail|e-?mails?|messages?)\b"#, in: text).flatMap(Int.init)
+        let singular = Self.contains(#"\b(?:last|latest|newest|most recent)\s+(?:e-?mail|message)\b"#, in: text)
+        limit = count.map { min(max($0, 1), 5) } ?? (singular ? 1 : 5)
+    }
+
+    private static func contains(_ pattern: String, in text: String) -> Bool {
+        text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private static func capture(_ pattern: String, in text: String) -> String? {
+        guard let expression = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+              let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[range].prefix(160)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func searchTerm(_ value: String) -> String {
+        value.replacingOccurrences(of: #"[^\p{L}\p{N}@._+\-\s]"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
 
 enum ConversationRouter {
 
     enum Route: Equatable {
         /// Greetings, thanks, "who are you": answer conversationally, no retrieval.
         case smallTalk
-        /// Anything else: search personal records, then answer.
+        case general
+        case followUp
+        /// Questions about the user's saved information.
         case retrieve
     }
 
@@ -33,21 +168,127 @@ enum ConversationRouter {
         "how's it going", "what's up", "whats up", "sup",
         "who are you", "what are you", "what is your name", "what's your name",
         "whats your name", "what can you do", "what do you do", "help",
+        "how can you help", "how can you help me", "can you help me",
+        "thank you for your help", "thanks for your help",
         "what is fibo", "what's fibo", "whats fibo",
         "nice to meet you", "pleased to meet you",
+        "what are you doing", "what are doing you", "what you doing", "are you busy",
     ].map { $0.split(separator: " ").map(String.init) }
     .sorted { $0.count > $1.count }   // longest match first
 
     /// Words that may decorate small talk without changing its meaning.
     private static let fillers: Set<String> = [
         "there", "fibo", "again", "so", "much", "a", "lot", "very", "buddy",
-        "friend", "and", "today", "too", "you", "all", "oh", "well", "um",
+        "friend", "assistant", "and", "today", "too", "you", "all", "oh", "well", "um",
     ]
 
     static func route(_ message: String) -> Route {
         let tokens = normalizedTokens(message)
         guard !tokens.isEmpty else { return .smallTalk }
-        return consumesEntirely(tokens) ? .smallTalk : .retrieve
+        if consumesEntirely(tokens) { return .smallTalk }
+        let text = tokens.joined(separator: " ")
+        if ["continue", "go on", "tell me more", "more", "explain more", "why", "basics"].contains(text)
+            || tokens.contains(where: anaphora.contains) && tokens.count <= 8 {
+            return .followUp
+        }
+        let words = Set(tokens)
+        if words.contains("my") || words.contains("mine") || isActionRequest(message)
+            || ["what did i", "where did i", "when did i", "what have i", "what were the"].contains(where: text.hasPrefix) {
+            return .retrieve
+        }
+        return .general
+    }
+
+    static func directReply(for message: String) -> String? {
+        let text = normalizedTokens(message).filter { !["fibo", "hey", "hi", "now", "right"].contains($0) }.joined(separator: " ")
+        if ["what are you doing", "what are doing you", "what you doing", "are you busy"].contains(text) {
+            return "I'm here with you, ready to help. Want to chat, work through a question, or get something done?"
+        }
+        return nil
+    }
+
+    static func isActionRequest(_ message: String) -> Bool {
+        let text = normalizedTokens(message).joined(separator: " ")
+        let verbs = ["add", "save", "remember", "journal", "log", "create", "update", "edit", "delete", "remove", "forget", "mark", "list", "show", "remind", "schedule", "set"]
+        let words = Set(normalizedTokens(message))
+        let records: Set<String> = ["skill", "skills", "journal", "journals", "entry", "entries", "memory", "memories", "goal", "goals", "task", "tasks", "profile", "education", "experience", "certification", "certifications", "reminder", "reminders", "routine", "routines"]
+        return ["remember ", "journal ", "delete ", "remove ", "forget ", "mark ", "update ", "edit ", "remind ", "schedule "].contains(where: text.hasPrefix)
+            || (!words.isDisjoint(with: verbs) && (!words.isDisjoint(with: records) || words.contains("my")))
+    }
+
+    static func isExplicitSearchRequest(_ message: String) -> Bool {
+        let text = normalizedTokens(message).joined(separator: " ")
+        let phrases = [
+            "search the web", "search online", "web search", "live search",
+            "search wikipedia", "search wiki", "look up on wikipedia", "on wikipedia",
+            "search duckduckgo", "look up online", "look it up online", "find online",
+        ]
+        return phrases.contains(where: text.contains)
+    }
+
+    static func needsCurrentInformation(_ message: String) -> Bool {
+        let tokens = normalizedTokens(message)
+        let words = Set(tokens)
+        let liveWords: Set<String> = [
+            "latest", "current", "currently", "news", "weather", "forecast",
+            "today", "tonight", "price", "prices", "score", "scores",
+            "stock", "stocks", "live", "president", "ceo", "breaking", "recent",
+        ]
+        if !words.isDisjoint(with: liveWords) { return true }
+        let text = tokens.joined(separator: " ")
+        let livePhrases = [
+            "search the web", "search online", "web search", "live search",
+            "look up online", "look it up online", "find online", "right now",
+        ]
+        return livePhrases.contains(where: text.contains)
+    }
+
+    static func fallbackSearchQuery(from message: String) -> String {
+        let tokens = normalizedTokens(message)
+        let prefixes: [[String]] = [
+            ["can", "you", "search", "wikipedia", "for"],
+            ["can", "you", "search", "the", "web", "for"],
+            ["can", "you", "search", "online", "for"],
+            ["please", "search", "wikipedia", "for"],
+            ["please", "search", "the", "web", "for"],
+            ["please", "search", "online", "for"],
+            ["search", "wikipedia", "for"],
+            ["search", "wiki", "for"],
+            ["search", "the", "web", "for"],
+            ["search", "online", "for"],
+            ["look", "up", "on", "wikipedia"],
+            ["look", "up", "online"],
+            ["look", "up"],
+            ["can", "you", "tell", "me", "about"],
+            ["tell", "me", "about"],
+            ["what", "is", "the"],
+            ["what", "are", "the"],
+            ["what", "is"],
+            ["what", "are"],
+            ["who", "was"],
+            ["who", "is"],
+            ["explain"],
+        ]
+        for prefix in prefixes where tokens.count > prefix.count && Array(tokens.prefix(prefix.count)) == prefix {
+            return tokens.dropFirst(prefix.count).prefix(8).joined(separator: " ")
+        }
+        return tokens.prefix(8).joined(separator: " ")
+    }
+
+    /// Self-contained social messages don't need prior task advice in the model's input.
+    /// Keep the stored conversation intact: substantive follow-ups still receive it.
+    static func generationHistory(
+        for route: Route, history: [(role: String, content: String)]
+    ) -> [[String: String]] {
+        guard route != .smallTalk && route != .general else { return [] }
+        let relevant: [(role: String, content: String)]
+        if route == .followUp,
+            let start = history.lastIndex(where: { $0.role == "user" && [.general, .retrieve].contains(Self.route($0.content)) }) {
+            relevant = Array(history[start...].suffix(6))
+        } else { relevant = Array(history.suffix(10)) }
+        return relevant.map {
+            ["role": $0.role, "content": String($0.content.prefix(800))]
+        }
     }
 
     /// True when the tokens are made up only of small-talk phrases and fillers,

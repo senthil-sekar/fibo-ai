@@ -25,6 +25,7 @@ final class ChatMessage {
     
     var contextDates: [Date?]?
     var contextData: Data?
+    var isReminderReply: Bool?
 
     // Feedback
     var isHelpful: Bool?
@@ -65,6 +66,10 @@ final class ChatMessage {
     var isAssistant: Bool {
         role == MessageRole.assistant.rawValue
     }
+
+    var isDetachedFromStore: Bool {
+        isDeleted || (modelContext == nil && persistentModelID.storeIdentifier != nil)
+    }
 }
 
 @Model
@@ -75,6 +80,7 @@ final class Conversation {
     var updatedAt: Date
     var isPinned: Bool
     var summary: String?
+    var activeAttachmentIDs: [String]? = nil
     
     init(
         id: UUID = UUID(),
@@ -82,7 +88,8 @@ final class Conversation {
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
         isPinned: Bool = false,
-        summary: String? = nil
+        summary: String? = nil,
+        activeAttachmentIDs: [String]? = nil
     ) {
         self.id = id
         self.title = title
@@ -90,6 +97,29 @@ final class Conversation {
         self.updatedAt = updatedAt
         self.isPinned = isPinned
         self.summary = summary
+        self.activeAttachmentIDs = activeAttachmentIDs
+    }
+}
+
+/// Consolidates older sessions without removing any message, feedback or source snapshot.
+/// All future turns use the same conversation ID, including after restoring a backup.
+@MainActor
+enum ContinuousChatStore {
+    static func resume(in context: ModelContext) throws -> (Conversation, [ChatMessage]) {
+        let conversations = try context.fetch(FetchDescriptor<Conversation>(
+            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]))
+        let messages = try context.fetch(FetchDescriptor<ChatMessage>(
+            sortBy: [SortDescriptor(\.timestamp)]))
+        let conversation = conversations.first ?? Conversation(title: "Fibo")
+        if conversations.isEmpty { context.insert(conversation) }
+        for message in messages where message.conversationId != conversation.id {
+            message.conversationId = conversation.id
+        }
+        for previous in conversations where previous.id != conversation.id { context.delete(previous) }
+        if let latest = messages.last { conversation.updatedAt = max(conversation.updatedAt, latest.timestamp) }
+        do { if context.hasChanges { try context.save() } }
+        catch { context.rollback(); throw error }
+        return (conversation, messages)
     }
 }
 
@@ -109,44 +139,34 @@ struct SuggestedQuestion: Identifiable {
     
     static let defaults: [SuggestedQuestion] = [
         SuggestedQuestion(
-            question: "What are my top skills?",
-            category: "Skills",
+            question: "Remember that I prefer concise replies",
+            category: "Memory",
+            icon: "brain"
+        ),
+        SuggestedQuestion(
+            question: "Remind me daily at 9am to plan my day",
+            category: "Schedule",
+            icon: "calendar.badge.clock"
+        ),
+        SuggestedQuestion(
+            question: "Add Swift to my skills",
+            category: "Profile",
             icon: "star.fill"
         ),
         SuggestedQuestion(
-            question: "Summarize my career journey",
-            category: "Career",
-            icon: "briefcase.fill"
-        ),
-        SuggestedQuestion(
-            question: "What were my goals this year?",
-            category: "Goals",
-            icon: "target"
-        ),
-        SuggestedQuestion(
-            question: "What makes me unique?",
-            category: "Personal",
-            icon: "person.fill"
-        ),
-        SuggestedQuestion(
-            question: "What have I learned recently?",
-            category: "Learning",
+            question: "Journal: Today I wrapped up a big milestone",
+            category: "Journal",
             icon: "book.fill"
         ),
         SuggestedQuestion(
-            question: "What are my happiest memories?",
-            category: "Memories",
-            icon: "heart.fill"
+            question: "What's due today?",
+            category: "Today",
+            icon: "checklist"
         ),
         SuggestedQuestion(
-            question: "Am I qualified for a senior developer role?",
-            category: "Career",
-            icon: "checkmark.seal.fill"
-        ),
-        SuggestedQuestion(
-            question: "What patterns do you see in my journal?",
-            category: "Insights",
-            icon: "chart.line.uptrend.xyaxis"
+            question: "What do you remember about me?",
+            category: "Recall",
+            icon: "sparkles"
         )
     ]
 }

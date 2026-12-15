@@ -30,6 +30,7 @@ struct ProfileItemEditorView: View {
     @State private var newTag: String = ""
     
     @State private var isSaving = false
+    @State private var saveError: String?
     @StateObject private var ragService = RAGService.shared
     
     var isNewItem: Bool { item == nil }
@@ -37,6 +38,9 @@ struct ProfileItemEditorView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let saveError {
+                    Section { Text(saveError).foregroundStyle(.red) }
+                }
                 // Type Section
                 Section {
                     Picker("Type", selection: $type) {
@@ -264,8 +268,11 @@ struct ProfileItemEditorView: View {
     
     private func saveItem() {
         isSaving = true
+        saveError = nil
+        let savedItem: ProfileItem
         
         if let item = item {
+            savedItem = item
             // Update existing
             item.type = type.rawValue
             item.title = title
@@ -292,15 +299,21 @@ struct ProfileItemEditorView: View {
                 proficiencyLevel: (type == .skill || type == .language) ? proficiencyLevel : nil
             )
             modelContext.insert(newItem)
-            
-            // Trigger embedding
-            Task {
-                await ragService.embedProfileItem(newItem)
-            }
+            savedItem = newItem
         }
-        
+
+        do {
+            try modelContext.save()
+            Task {
+                await ragService.embedProfileItem(savedItem)
+                try? modelContext.save()
+            }
+            dismiss()
+        } catch {
+            if item == nil { modelContext.delete(savedItem) }
+            saveError = "Could not save this profile item. Please try again. \(error.localizedDescription)"
+        }
         isSaving = false
-        dismiss()
     }
 }
 
@@ -313,7 +326,7 @@ struct ProfileItemDetailView: View {
     
     @State private var showingEditor = false
     @State private var showingDeleteAlert = false
-    @StateObject private var ragService = RAGService.shared
+    @State private var deletionError: String?
     
     var itemType: ProfileType {
         ProfileType(rawValue: item.type) ?? .skill
@@ -323,6 +336,7 @@ struct ProfileItemDetailView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    if let deletionError { Text(deletionError).foregroundStyle(.red) }
                     // Header
                     headerSection
                     
@@ -342,9 +356,6 @@ struct ProfileItemDetailView: View {
                     if item.startDate != nil {
                         dateSection
                     }
-                    
-                    // AI Status
-                    aiStatusSection
                 }
                 .padding()
             }
@@ -363,16 +374,6 @@ struct ProfileItemDetailView: View {
                             showingEditor = true
                         } label: {
                             Label("Edit", systemImage: "pencil")
-                        }
-                        
-                        if !item.isEmbedded {
-                            Button {
-                                Task {
-                                    await ragService.embedProfileItem(item)
-                                }
-                            } label: {
-                                Label("Sync to AI", systemImage: "brain")
-                            }
                         }
                         
                         Divider()
@@ -534,42 +535,6 @@ struct ProfileItemDetailView: View {
         }
     }
     
-    // MARK: - AI Status Section
-    private var aiStatusSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("AI Integration")
-                .font(.headline)
-            
-            HStack {
-                Image(systemName: item.isEmbedded ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(item.isEmbedded ? .green : .secondary)
-                
-                VStack(alignment: .leading) {
-                    Text(item.isEmbedded ? "Synced to AI" : "Not synced")
-                        .font(.subheadline)
-                    Text(item.isEmbedded ? "Your AI assistant can use this information" : "Sync to enable AI to learn from this")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                
-                Spacer()
-                
-                if !item.isEmbedded {
-                    Button("Sync") {
-                        Task {
-                            await ragService.embedProfileItem(item)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.indigo)
-                }
-            }
-            .padding()
-            .background(Color(.systemGray6))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-        }
-    }
-    
     // MARK: - Helpers
     private var typeColor: Color {
         switch itemType.color {
@@ -598,10 +563,13 @@ struct ProfileItemDetailView: View {
     }
     
     private func deleteItem() {
-        // Drop the embedding first, or the assistant keeps citing deleted items.
-        Task { await RAGService.shared.deleteProfileItem(item) }
+        let sourceID = item.id.uuidString
         modelContext.delete(item)
-        dismiss()
+        do {
+            try modelContext.save()
+            RAGService.shared.removeSource(sourceID)
+            dismiss()
+        } catch { deletionError = "Could not delete this profile item. \(error.localizedDescription)" }
     }
 }
 
