@@ -32,6 +32,10 @@ Start with a conversation. Add a skill, record a journal entry, ask about a docu
 
 ### Meet Fibo
 
+<p align="center">
+  <img src="docs/screenshots/demo-2026-12-15/fibo-avatar.gif" alt="Fibo’s purple loop companion waving hello" width="112" height="112"/>
+</p>
+
 Fibo's animated loop companion greets you on the landing screen and moves into a floating capsule beside her name once you enter your first message. She waves, peeks, winks, and does little hops while idle. When working, she switches to activity-specific poses: scanning a book, thinking with a hand to her chin, writing on a notepad, or saving your changes. She also responds to listening, speaking, confirmation, and errors.
 
 Tap her for a friendly wave. Animations respect **Reduce Motion** and pause when chat is inactive or the app is in the background.
