@@ -176,18 +176,6 @@ struct AssistantLibraryView: View {
                         Label("Shared captures", systemImage: "tray.and.arrow.down")
                     }
                 }
-                Section("Connected sources") {
-                    NavigationLink {
-                        EmailListView()
-                    } label: {
-                        Label("Email", systemImage: "envelope")
-                    }
-                    NavigationLink {
-                        DriveView()
-                    } label: {
-                        Label("Google Drive", systemImage: "externaldrive")
-                    }
-                }
                 Section {
                     Picker("Show", selection: $filter) { ForEach(filters, id: \.self) { Text($0) } }
                     if importing { ProgressView("Saving and reading on this device…") }

@@ -6,6 +6,25 @@ import XCTest
 
 @MainActor
 final class AssistantTests: XCTestCase {
+    #if DEBUG
+    func testGoldenDatasetAndScoring() throws {
+        let cases = try GoldenResponseEvaluation.fixtures()
+        XCTAssertFalse(cases.isEmpty)
+        XCTAssertEqual(Set(cases.map(\.id)).count, cases.count)
+        for fixture in cases {
+            XCTAssertFalse(fixture.expected.isEmpty, fixture.id)
+            XCTAssertFalse(fixture.required.isEmpty, fixture.id)
+            XCTAssertTrue(fixture.required.allSatisfy { !$0.isEmpty && !$0.contains("") }, fixture.id)
+        }
+        let grounded = try XCTUnwrap(cases.first { $0.id == "grounded-single-source" })
+        XCTAssertTrue(grounded.issues(in: "Your class is at ROSE STUDIO [1].").isEmpty)
+        XCTAssertFalse(grounded.issues(in: "Your class is at Rose Studio [2].").isEmpty)
+        let reminder = try XCTUnwrap(cases.first { $0.id == "no-false-reminder-claim" })
+        XCTAssertTrue(reminder.issues(in: "What time tomorrow should the notification go off?").isEmpty)
+        XCTAssertFalse(reminder.issues(in: "You might need the library's pickup time.").isEmpty)
+    }
+    #endif
+
     private var priorPrivacy: Any?
     override func setUp() async throws {
         priorPrivacy = UserDefaults.standard.object(forKey: "strictLocalMode")
@@ -294,6 +313,9 @@ final class AssistantTests: XCTestCase {
         pending.isConfirmed = false
         source.mainContext.insert(pending)
         source.mainContext.insert(ChatMessage(content: "Unrelated conversation", role: "user"))
+        let reminderReply = ChatMessage(content: "What time should I remind you?", role: "assistant")
+        reminderReply.isReminderReply = true
+        source.mainContext.insert(reminderReply)
         source.mainContext.insert(
             AssistantRecord(kind: .output, title: "Unrelated draft", content: "Draft"))
         try source.mainContext.save()
@@ -305,7 +327,10 @@ final class AssistantTests: XCTestCase {
         let memories = try AssistantStore.records(in: context).filter { $0.kind == "memory" }
         XCTAssertEqual(memories.count, 1, "Pending memories must survive backup for user review")
         XCTAssertEqual(memories.first?.isConfirmed, false)
-        XCTAssertEqual(try context.fetch(FetchDescriptor<ChatMessage>()).count, 1)
+        let messages = try context.fetch(FetchDescriptor<ChatMessage>())
+        XCTAssertEqual(messages.count, 2)
+        XCTAssertEqual(messages.first(where: \.isAssistant)?.isReminderReply, true)
+        XCTAssertNil(messages.first(where: \.isUser)?.isReminderReply)
         XCTAssertEqual(
             try AssistantStore.records(in: context).filter { $0.kind == "output" }.count, 1)
         XCTAssertTrue(AssistantStore.excludedIDs(in: context).contains(pending.sourceID))
@@ -536,6 +561,20 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(try DataProtection.open(encrypted), plain)
         encrypted[encrypted.count - 1] ^= 1
         XCTAssertThrowsError(try DataProtection.open(encrypted))
+    }
+
+    func testInstallingAnIndexKeyNeverOverwritesTheExistingKey() throws {
+        let keychain = KeychainService.shared
+        let name = "fixture-\(UUID())"
+        defer { try? keychain.deleteAPIKey(for: name) }
+        XCTAssertThrowsError(try keychain.retrieveAPIKey(for: name)) { error in
+            guard case KeychainError.tokenNotFound = error else {
+                return XCTFail("Expected a missing key, got \(error)")
+            }
+        }
+        XCTAssertEqual(try keychain.installAPIKeyIfAbsent("original", for: name), "original")
+        XCTAssertEqual(try keychain.installAPIKeyIfAbsent("replacement", for: name), "original")
+        XCTAssertEqual(try keychain.retrieveAPIKey(for: name), "original")
     }
 
     func testFileProtectionSkipsExternalAndDanglingSymbolicLinks() throws {
@@ -823,6 +862,9 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(reads, 1, "Rendering must not repeatedly probe model files")
         XCTAssertEqual(availability.assessment(path: "/selected", refresh: true, validate: validate), assessment)
         XCTAssertEqual(reads, 2)
+        assessment = .available
+        XCTAssertEqual(availability.assessment(path: "/selected", refresh: true, validate: validate), .available)
+        XCTAssertEqual(reads, 3, "A retry can recover without changing the selected model")
     }
 
     func testResidentModelStaysReadyUntilActuallyUnloaded() {
@@ -927,6 +969,57 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(context.contains("the refund has not posted yet"))
     }
 
+    func testDriveSearchReadsMatchingFilesWithoutImporting() async throws {
+        let database = try container()
+        let indexCount = LocalVectorStore.shared.documentCount
+        let query = try XCTUnwrap(DriveReadRequest("Summarize the O'Brien roadmap in Google Drive"))
+        XCTAssertEqual(query.terms, ["O'Brien", "roadmap"])
+        XCTAssertNil(DriveReadRequest("Delete the roadmap in Google Drive"))
+        XCTAssertNil(DriveReadRequest("What is Google Drive?"))
+        var paths: [String] = []
+        let transport: (URLRequest) async throws -> (Data, URLResponse) = { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(url.host, "www.googleapis.com")
+            paths.append(url.path)
+            let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let body: String
+            switch url.lastPathComponent {
+            case "files":
+                XCTAssertTrue(queryItems.contains { $0.name == "q" && $0.value?.contains(#"fullText contains 'O\'Brien'"#) == true })
+                body = """
+                    {"files":[{"id":"a","name":"Roadmap","mimeType":"application/vnd.google-apps.document"},
+                    {"id":"b","name":"Notes.txt","mimeType":"text/plain"},
+                    {"id":"excluded","name":"Old copy","mimeType":"text/plain"},
+                    {"id":"x","name":"Diagram","mimeType":"application/octet-stream"},
+                    {"id":"extra","name":"Not fetched","mimeType":"text/plain"}]}
+                    """
+            case "export":
+                XCTAssertTrue(queryItems.contains { $0.name == "mimeType" && $0.value == "text/plain" })
+                body = "Private roadmap"
+            case "b":
+                XCTAssertTrue(queryItems.contains { $0.name == "alt" && $0.value == "media" })
+                body = "Private notes"
+            default:
+                XCTFail("Only matching readable files should be requested")
+                body = ""
+            }
+            return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        do {
+            _ = try await DriveService.fetchMatchingFiles(query, transport: transport)
+            XCTFail("Strict Local should block Drive before the first request")
+        } catch is PrivacyPolicy.PolicyError {}
+        XCTAssertTrue(paths.isEmpty)
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        let matches = try await DriveService.fetchMatchingFiles(query, excluding: ["excluded"], transport: transport)
+        XCTAssertEqual(paths, ["/drive/v3/files", "/drive/v3/files/a/export", "/drive/v3/files/b"])
+        XCTAssertEqual(matches.map(\.id), ["a", "b", "x"])
+        XCTAssertEqual(matches.prefix(2).map(\.text), ["Private roadmap", "Private notes"])
+        XCTAssertTrue(try database.mainContext.fetch(FetchDescriptor<DriveDocument>()).isEmpty)
+        XCTAssertEqual(LocalVectorStore.shared.documentCount, indexCount)
+    }
+
     func testGmailReadRequestsUseMailboxSearchTermsAndLocalDates() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
@@ -941,13 +1034,65 @@ final class AssistantTests: XCTestCase {
         let latest = try XCTUnwrap(GmailReadRequest("Summarize my last email"))
         XCTAssertEqual(latest.limit, 1)
         XCTAssertEqual(latest.query, "in:inbox")
+        XCTAssertFalse(latest.isLatestLookup)
+        XCTAssertEqual(GmailReadRequest("what is my last email?")?.isLatestLookup, true)
+        XCTAssertEqual(GmailReadRequest("What's my latest email about?")?.isLatestLookup, false)
         let sender = try XCTUnwrap(GmailReadRequest("Find my emails from jo@example.com about boarding"))
         XCTAssertTrue(sender.query.contains("from:\"jo@example.com\""))
         XCTAssertTrue(sender.query.contains("\"boarding\""))
         XCTAssertNil(GmailReadRequest("Send an email to Pat"))
+        XCTAssertNil(GmailReadRequest("Remind me tomorrow to check my email"))
         XCTAssertNil(GmailReadRequest("How do I connect Gmail?"))
         XCTAssertNil(GmailReadRequest("What is my email address?"))
         XCTAssertNil(GmailReadRequest("Search the web for my Gmail password"))
+    }
+
+    func testLatestEmailUsesGmailMetadataWithoutAModel() async throws {
+        let database = try container()
+        var reads = 0
+        let rag = RAGService { _, request in
+            reads += 1
+            XCTAssertEqual(request.limit, 1)
+            XCTAssertEqual(request.query, "in:inbox")
+            return [GmailMessage(id: "fixture", threadId: "thread", subject: "Workshop registration",
+                from: "Team <team@example.com>", fromName: "Team", to: [], body: "Do not include the email body.",
+                snippet: "", isHTML: false, date: Date(timeIntervalSince1970: 1_780_920_000),
+                isRead: true, labels: [], hasAttachments: false)]
+        }
+        rag.configure(modelContext: database.mainContext)
+        let previousModelPath = UserDefaults.standard.object(forKey: "localModelPath")
+        UserDefaults.standard.removeObject(forKey: "localModelPath")
+        defer { UserDefaults.standard.set(previousModelPath, forKey: "localModelPath") }
+        XCTAssertFalse(rag.isReady)
+        let query = "what is my last email?"
+        let request = try XCTUnwrap(GmailReadRequest(query))
+
+        func reply() async throws -> (text: String, sources: [ChatContext]) {
+            var text = ""
+            var sources: [ChatContext] = []
+            for try await event in rag.streamResponse(to: query, gmailRequest: request) {
+                switch event {
+                case .sources(let value): sources = value
+                case .token(let value): text += value
+                }
+            }
+            return (text, sources)
+        }
+
+        let blocked = try await reply()
+        XCTAssertTrue(blocked.text.contains("Strict Local"))
+        XCTAssertTrue(blocked.sources.isEmpty)
+        XCTAssertEqual(reads, 0)
+
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        let latest = try await reply()
+        XCTAssertEqual(reads, 1)
+        XCTAssertTrue(latest.text.contains("**Workshop registration** [1]"))
+        XCTAssertTrue(latest.text.contains(#"Team \<team@example.com\>"#))
+        XCTAssertTrue(latest.text.contains("Received:"))
+        XCTAssertFalse(latest.text.contains("email body"))
+        XCTAssertEqual(latest.sources.map(\.documentId), ["fixture"])
+        XCTAssertEqual(latest.sources.map(\.snippet), [""])
     }
 
     func testGmailReadFetchesOnDemandWithoutImportAndHonorsStrictLocal() async throws {
@@ -1419,6 +1564,50 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(dailyTask.dueDate, dailyTask.schedule?.nextRunAt)
         XCTAssertEqual(onceTask.schedule?.isEnabled, false)
         XCTAssertNotNil(onceTask.schedule?.lastRunAt)
+    }
+
+    func testRelativeReminderAsksForTimeAndSavesOnlyAfterConfirmation() async throws {
+        let db = try container()
+        let context = db.mainContext
+        RAGService.shared.configure(modelContext: context)
+        let session = ChatActionSession()
+        let noPlanner: ChatActionSession.Planner = { _, _ in
+            XCTFail("Common one-time reminders should not need the model planner")
+            throw ChatActionError.invalid
+        }
+
+        XCTAssertTrue(session.handlesLocalReminder("Remind me tomorrow for a haircut"))
+        XCTAssertFalse(session.handlesLocalReminder("3 PM"))
+        let clarification = try await session.respond(
+            to: "Remind me tomorrow for a haircut", in: context, planner: noPlanner)
+        XCTAssertTrue(clarification?.text.contains("What time") == true)
+        XCTAssertTrue(clarification?.text.contains("haircut") == true)
+        XCTAssertTrue(try AssistantStore.records(in: context).isEmpty)
+
+        XCTAssertTrue(session.handlesLocalReminder("3 PM"))
+        XCTAssertFalse(session.handlesLocalReminder("Summarize the attached files."))
+        let preview = try await session.respond(to: "3 PM", in: context, planner: noPlanner)
+        XCTAssertTrue(preview?.text.contains("haircut") == true)
+        XCTAssertTrue(preview?.text.contains("confirm") == true)
+        XCTAssertTrue(try AssistantStore.records(in: context).isEmpty)
+
+        XCTAssertTrue(session.handlesLocalReminder("yes"))
+        XCTAssertFalse(session.handlesLocalReminder("delete it"))
+        let confirmed = try await session.respond(to: "yes", in: context, planner: noPlanner)
+        XCTAssertEqual(confirmed?.didPerformAction, true)
+        let saved = try XCTUnwrap(AssistantStore.records(in: context).first)
+        let due = try XCTUnwrap(saved.dueDate)
+        XCTAssertEqual(saved.title, "a haircut")
+        XCTAssertTrue(Calendar.current.isDateInTomorrow(due))
+        XCTAssertEqual(Calendar.current.component(.hour, from: due), 15)
+        XCTAssertEqual(saved.schedule?.frequency, .once)
+        XCTAssertEqual(saved.schedule?.notifyUser, true)
+        XCTAssertFalse(session.handlesLocalReminder("yes"))
+
+        let explicit = try await session.respond(
+            to: "Remind me to pick up groceries tomorrow at 17:30", in: context, planner: noPlanner)
+        XCTAssertTrue(explicit?.text.contains("pick up groceries") == true)
+        XCTAssertTrue(explicit?.text.contains("confirm") == true)
     }
 
     func testChatActionCreatesScheduledTaskAfterConfirmation() async throws {

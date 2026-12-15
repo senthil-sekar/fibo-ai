@@ -97,12 +97,22 @@ class KeychainService {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess,
-              let data = result as? Data,
-              let key = String(data: data, encoding: .utf8) else {
-            throw KeychainError.tokenNotFound
+        if status == errSecItemNotFound { throw KeychainError.tokenNotFound }
+        guard status == errSecSuccess else { throw KeychainError.unavailable(status) }
+        guard let data = result as? Data, let key = String(data: data, encoding: .utf8) else {
+            throw KeychainError.invalidData
         }
         return key
+    }
+
+    /// Insert an immutable key, or read the existing one if another caller already inserted it.
+    func installAPIKeyIfAbsent(_ key: String, for provider: String) throws -> String {
+        do {
+            try addToken(key, for: "apikey_\(provider)")
+            return key
+        } catch KeychainError.unavailable(let status) where status == errSecDuplicateItem {
+            return try retrieveAPIKey(for: provider)
+        }
     }
 
     func deleteAPIKey(for provider: String) throws {
@@ -136,7 +146,7 @@ class KeychainService {
         let status = SecItemAdd(query as CFDictionary, nil)
         
         guard status == errSecSuccess else {
-            throw KeychainError.saveFailed
+            throw KeychainError.unavailable(status)
         }
     }
     
@@ -179,7 +189,7 @@ enum TokenType: String, CaseIterable {
 // MARK: - Keychain Error
 
 enum KeychainError: LocalizedError {
-    case saveFailed
+    case unavailable(OSStatus)
     case updateFailed
     case deleteFailed
     case tokenNotFound
@@ -187,8 +197,16 @@ enum KeychainError: LocalizedError {
     
     var errorDescription: String? {
         switch self {
-        case .saveFailed:
-            return "Failed to save token to Keychain"
+        case .unavailable(let status):
+            switch status {
+            case errSecInteractionNotAllowed:
+                return "Keychain is locked or unavailable. Unlock this device or its Keychain, then try again."
+            case errSecMissingEntitlement:
+                return "This build of Fibo doesn’t have access to Keychain."
+            default:
+                let detail = SecCopyErrorMessageString(status, nil) as String? ?? "Unknown error"
+                return "Keychain is unavailable (\(status)): \(detail)"
+            }
         case .updateFailed:
             return "Failed to update token in Keychain"
         case .deleteFailed:

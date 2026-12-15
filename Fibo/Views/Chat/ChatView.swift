@@ -113,6 +113,16 @@ struct ChatView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { ragService.refreshReadiness() }
             }
+            .task(id: canRetryModelFiles) {
+                // After activation or unlock, protected file access may not be ready for the first check.
+                for delay in [Duration.milliseconds(250), .milliseconds(750), .seconds(2), .seconds(4)] {
+                    guard canRetryModelFiles else { return }
+                    do { try await Task.sleep(for: delay) }
+                    catch { return }
+                    guard !Task.isCancelled, canRetryModelFiles else { return }
+                    ragService.refreshReadiness()
+                }
+            }
             .onChange(of: selectedModelPath) { _, _ in ragService.refreshReadiness() }
             .onChange(of: strictLocalMode) { _, _ in ragService.refreshReadiness() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
@@ -187,7 +197,9 @@ struct ChatView: View {
                 titleVisibility: .visible
             ) {
                 if let target = feedbackTargetMessage {
-                    ForEach(ResponseFeedbackOption.allCases) { option in
+                    let options: [ResponseFeedbackOption] = isReminderRequest(for: target)
+                        ? [.tryAgain] : ResponseFeedbackOption.allCases
+                    ForEach(options) { option in
                         Button(option.buttonTitle) {
                             feedbackTargetMessage = nil
                             applyFeedbackAdjustment(option, to: target)
@@ -203,7 +215,11 @@ struct ChatView: View {
                     Button("Cancel", role: .cancel) { feedbackTargetMessage = nil }
                 }
             } message: {
-                Text("Choosing a style option saves a local response preference in Memories and regenerates this reply.")
+                if let target = feedbackTargetMessage, isReminderRequest(for: target) {
+                    Text("Retrying reviews the reminder without scheduling it.")
+                } else {
+                    Text("Choosing a style option saves a local response preference in Memories and regenerates this reply.")
+                }
             }
         }
     }
@@ -439,7 +455,9 @@ struct ChatView: View {
                         .font(.system(size: 36))
                         .foregroundStyle(inputText.isEmpty && attachments.isEmpty ? .gray : .indigo)
                 }
-                .disabled((inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty) || isLoading || isImportingAttachments || !ragService.isReady)
+                .disabled((inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
+                    || isLoading || isImportingAttachments || !(ragService.isReady || actions.handlesLocalReminder(inputText)
+                        || GmailReadRequest(inputText)?.isLatestLookup == true))
             }
             .padding()
         }
@@ -458,17 +476,19 @@ struct ChatView: View {
 
     // MARK: - Functions
     private func sendMessage() {
-        guard !isImportingAttachments, !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
-        guard ragService.isReady else { return }
+        let hasText = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !isLoading, !isImportingAttachments, hasText || !attachments.isEmpty else { return }
+        let userMessage = hasText ? inputText : "Summarize the attached files."
+        let isLocalReminder = actions.handlesLocalReminder(userMessage)
+        let isLatestEmailLookup = GmailReadRequest(userMessage)?.isLatestLookup == true
+        guard ragService.isReady || isLocalReminder || isLatestEmailLookup else { return }
         clearCompanionFeedback()
         voiceDraftPrefix = nil
         speechRecognition.stopRecording(finalize: false)
         if currentConversation == nil { restoreConversation() }
         guard currentConversation != nil else { return }
 
-        let sentAttachments = attachments
-        if !sentAttachments.isEmpty { actions.reset() }
-        let userMessage = inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Summarize the attached files." : inputText
+        let sentAttachments = isLocalReminder || isLatestEmailLookup ? [] : attachments
         inputText = ""
         isInputFocused = false
         isMacInputFocused = false
@@ -500,12 +520,18 @@ struct ChatView: View {
             return
         }
 
+        if !sentAttachments.isEmpty || isLatestEmailLookup { actions.reset() }
         let conversationID = currentConversation!.id
         streamAssistantReply(
             for: userMessage,
             conversationID: conversationID,
             history: history,
-            attachmentIDs: sentAttachments.map(\.fileId))
+            attachmentIDs: sentAttachments.map(\.fileId),
+            isLocalReminder: isLocalReminder)
+    }
+
+    private static func mentionsPrivateConnector(_ message: String) -> Bool {
+        GmailReadRequest.mentionsMailbox(message) || DriveReadRequest.mentionsDrive(message)
     }
 
     private func streamAssistantReply(
@@ -513,6 +539,7 @@ struct ChatView: View {
         conversationID: UUID,
         history: [(role: String, content: String)],
         attachmentIDs: [String],
+        isLocalReminder: Bool = false,
         styleAdjustment: String? = nil,
         allowChatActions: Bool = true,
         replacing targetMessage: ChatMessage? = nil,
@@ -523,7 +550,9 @@ struct ChatView: View {
         streamingText = ""
 
         let recallRevision = AssistantStore.recallRevision
-        let gmailRequest = attachmentIDs.isEmpty ? GmailReadRequest(userMessage) : nil
+        let canUseConnectors = !isLocalReminder && attachmentIDs.isEmpty
+        let driveRequest = canUseConnectors ? DriveReadRequest(userMessage) : nil
+        let gmailRequest = canUseConnectors && driveRequest == nil ? GmailReadRequest(userMessage) : nil
         responseTask = Task {
             var collected: [ChatContext] = []
             var accumulated = ""
@@ -533,7 +562,8 @@ struct ChatView: View {
                     accumulated = refusal
                 } else if let direct = ConversationRouter.directReply(for: userMessage) {
                     accumulated = direct
-                } else if allowChatActions, gmailRequest == nil, attachmentIDs.isEmpty, !ConversationRouter.isExplicitSearchRequest(userMessage),
+                } else if allowChatActions, gmailRequest == nil, driveRequest == nil, attachmentIDs.isEmpty,
+                          isLocalReminder || !ConversationRouter.isExplicitSearchRequest(userMessage),
                           let reply = try await actions.respond(to: userMessage, in: modelContext, planner: { prompt, message in
                     try await LLMService.activeProvider.complete(
                         systemPrompt: prompt, userMessage: message, history: [])
@@ -550,8 +580,8 @@ struct ChatView: View {
                     let explicitSearch = ConversationRouter.isExplicitSearchRequest(userMessage)
                     let needsLive = ConversationRouter.needsCurrentInformation(userMessage)
                     let previousUser = history.last(where: { $0.role == MessageRole.user.rawValue })?.content
-                    let mailTurn = GmailReadRequest.mentionsMailbox(userMessage)
-                        || (route == .followUp && previousUser.map(GmailReadRequest.mentionsMailbox) == true)
+                    let privateSourceTurn = Self.mentionsPrivateConnector(userMessage)
+                        || (route == .followUp && previousUser.map(Self.mentionsPrivateConnector) == true)
                     let personalFollowUp = route == .followUp && previousUser.map { ConversationRouter.route($0) == .retrieve } == true
                     let localFulfilled: Bool
                     if explicitSearch || needsLive || route == .smallTalk || route == .retrieve || personalFollowUp {
@@ -563,7 +593,7 @@ struct ChatView: View {
                             since: nil,
                             minimumScore: 0.65)
                     }
-                    let shouldTryOnlineSearch = !mailTurn && !PrivacyPolicy.isStrict && attachmentIDs.isEmpty && !localFulfilled && (
+                    let shouldTryOnlineSearch = !privateSourceTurn && !PrivacyPolicy.isStrict && attachmentIDs.isEmpty && !localFulfilled && (
                         explicitSearch || needsLive || route == .general || (route == .followUp && !personalFollowUp)
                     )
                     if shouldTryOnlineSearch {
@@ -573,7 +603,7 @@ struct ChatView: View {
                         if !(provider == .tavily && key.isEmpty) {
                             isSearchingWeb = true
                             defer { isSearchingWeb = false }
-                            let webHistory = history.contains(where: { $0.role == MessageRole.user.rawValue && GmailReadRequest.mentionsMailbox($0.content) })
+                            let webHistory = history.contains(where: { $0.role == MessageRole.user.rawValue && Self.mentionsPrivateConnector($0.content) })
                                 ? [] : history
                             if let builtQuery = await WebSearchService.buildSearchQuery(for: userMessage, history: webHistory, planner: { prompt, input in
                                 try await LLMService.activeProvider.complete(
@@ -588,11 +618,11 @@ struct ChatView: View {
                             }
                         }
                     }
-                    isReadingSources = gmailRequest != nil || !attachmentIDs.isEmpty || (route == .retrieve && !explicitSearch)
+                    isReadingSources = gmailRequest != nil || driveRequest != nil || !attachmentIDs.isEmpty || (route == .retrieve && !explicitSearch)
                     for try await event in ragService.streamResponse(
                         to: userMessage, history: history, sourceType: nil,
                         since: nil, attachmentIDs: attachmentIDs, webResults: webResults,
-                        styleAdjustment: styleAdjustment, gmailRequest: gmailRequest)
+                        styleAdjustment: styleAdjustment, gmailRequest: gmailRequest, driveRequest: driveRequest)
                     {
                         switch event {
                         case .sources(let contexts):
@@ -626,6 +656,7 @@ struct ChatView: View {
                 targetMessage.contextScores = collected.map { $0.relevanceScore }
                 targetMessage.contextData = contextData
                 targetMessage.contextDates = contextDates
+                targetMessage.isReminderReply = isLocalReminder ? true : nil
                 targetMessage.isHelpful = nil
                 targetMessage.feedback = nil
                 if !messages.contains(where: { $0.id == targetMessage.id }) {
@@ -645,6 +676,7 @@ struct ChatView: View {
                 )
                 assistantMessage.contextData = contextData
                 assistantMessage.contextDates = contextDates
+                assistantMessage.isReminderReply = isLocalReminder ? true : nil
                 modelContext.insert(assistantMessage)
                 messages.append(assistantMessage)
             }
@@ -678,6 +710,12 @@ struct ChatView: View {
 
     private var notReadyMessage: String {
         ragService.localModelAssessment.message
+    }
+
+    private var canRetryModelFiles: Bool {
+        guard isChatVisible, scenePhase == .active,
+              case .unavailable = ragService.localModelAssessment else { return false }
+        return true
     }
 
     private var readinessTitle: String {
@@ -760,7 +798,23 @@ struct ChatView: View {
         }
     }
 
+    private func isReminderRequest(for assistantMessage: ChatMessage) -> Bool {
+        guard let assistantIndex = messages.firstIndex(where: { $0.id == assistantMessage.id }),
+              let userMessage = messages[..<assistantIndex].last(where: \.isUser) else { return false }
+        return ChatActionSession.startsLocalReminder(userMessage.content)
+    }
+
     private func applyFeedbackAdjustment(_ option: ResponseFeedbackOption, to assistantMessage: ChatMessage) {
+        if isReminderRequest(for: assistantMessage) {
+            // Repair an old mistaken reply only at the live turn. Retrying a past turn must
+            // not silently replace the current proposal or reinterpret its relative date.
+            guard assistantMessage.id == messages.last?.id else {
+                actionNotice = "Send the reminder again to review it. No reminder was changed."
+                return
+            }
+            regenerateResponse(for: assistantMessage, adjustment: nil, retryingReminder: true)
+            return
+        }
         Task {
             do {
                 try await AssistantStore.applyNegativeFeedback(option, to: assistantMessage, in: modelContext)
@@ -773,12 +827,16 @@ struct ChatView: View {
         }
     }
 
-    private func regenerateResponse(for assistantMessage: ChatMessage, adjustment: String?) {
-        guard !isLoading, ragService.isReady else { return }
+    private func regenerateResponse(
+        for assistantMessage: ChatMessage, adjustment: String?, retryingReminder: Bool = false
+    ) {
+        guard !isLoading, assistantMessage.isReminderReply != true else { return }
         guard let assistantIndex = messages.firstIndex(where: { $0.id == assistantMessage.id }),
               let userIndex = messages[..<assistantIndex].lastIndex(where: { $0.isUser }) else { return }
         let userMessage = messages[userIndex].content
-        let attachmentIDs = AssistantStore.references(for: messages[userIndex]).map(\.documentId)
+        let isLatestEmailLookup = GmailReadRequest(userMessage)?.isLatestLookup == true
+        guard ragService.isReady || retryingReminder || isLatestEmailLookup else { return }
+        let attachmentIDs = retryingReminder || isLatestEmailLookup ? [] : AssistantStore.references(for: messages[userIndex]).map(\.documentId)
         let history: [(role: String, content: String)] = messages[..<userIndex]
             .suffix(10)
             .map { (role: $0.role, content: $0.content) }
@@ -789,8 +847,9 @@ struct ChatView: View {
             conversationID: conversationID,
             history: history,
             attachmentIDs: attachmentIDs,
+            isLocalReminder: retryingReminder,
             styleAdjustment: adjustment,
-            allowChatActions: false,
+            allowChatActions: retryingReminder,
             replacing: assistantMessage,
             insertIndex: assistantIndex)
     }
@@ -995,18 +1054,20 @@ struct MessageBubble: View {
                             .foregroundStyle(message.isHelpful == true ? .green : .secondary)
                             .disabled(isFeedbackDisabled)
 
-                            Button {
-                                onFeedback(false)
-                            } label: {
-                                Image(
-                                    systemName: message.isHelpful == false
-                                        ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                                )
-                                .font(.caption)
+                            if message.isReminderReply != true {
+                                Button {
+                                    onFeedback(false)
+                                } label: {
+                                    Image(
+                                        systemName: message.isHelpful == false
+                                            ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                                    )
+                                    .font(.caption)
+                                }
+                                .accessibilityLabel("Adjust reply")
+                                .foregroundStyle(message.isHelpful == false ? .red : .secondary)
+                                .disabled(isFeedbackDisabled)
                             }
-                            .accessibilityLabel("Adjust reply")
-                            .foregroundStyle(message.isHelpful == false ? .red : .secondary)
-                            .disabled(isFeedbackDisabled)
                         }
                     }
                 }
@@ -1212,7 +1273,7 @@ struct ContextView: View {
                                         .cornerRadius(8)
                                 }
 
-                                if context.documentType != "gmail" {
+                                if !["gmail", "drive_live"].contains(context.documentType) {
                                     NavigationLink("Read saved original") { SourceDetailView(reference: context) }
                                 }
                                 if !context.snippet.isEmpty {
@@ -1223,7 +1284,7 @@ struct ContextView: View {
                                 }
 
                                 HStack {
-                                    Label(context.documentType.capitalized, systemImage: "tag")
+                                    Label(context.documentType == "drive_live" ? "Google Drive" : context.documentType.capitalized, systemImage: "tag")
                                         .font(.caption)
                                         .foregroundStyle(.tertiary)
 

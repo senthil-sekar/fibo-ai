@@ -36,6 +36,10 @@ struct ModelBrowserView: View {
                     }
                     .disabled(localModelPath.isEmpty || readiness.checking)
                     if readiness.checking { ProgressView("Testing generation…") }
+                    #if DEBUG
+                    NavigationLink("Golden Response Eval") { GoldenResponseEvaluationView() }
+                    .disabled(readiness.checking)
+                    #endif
                 }.padding()
                 tierPicker
 

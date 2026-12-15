@@ -56,24 +56,29 @@ enum DataProtection {
             try protect(url)
         }
     }
-    static func deviceKey() throws -> SymmetricKey {
-        if let saved = try? KeychainService.shared.retrieveAPIKey(for: "vector-encryption"),
-            let bytes = Data(base64Encoded: saved), bytes.count == 32
-        {
-            return SymmetricKey(data: bytes)
+    private static func deviceKey(createIfMissing: Bool) throws -> SymmetricKey {
+        let keychain = KeychainService.shared
+        let name = "vector-encryption"
+        let saved: String
+        do {
+            saved = try keychain.retrieveAPIKey(for: name)
+        } catch KeychainError.tokenNotFound where createIfMissing {
+            let key = SymmetricKey(size: .bits256)
+            let encoded = key.withUnsafeBytes { Data($0).base64EncodedString() }
+            saved = try keychain.installAPIKeyIfAbsent(encoded, for: name)
         }
-        let key = SymmetricKey(size: .bits256)
-        let encoded = key.withUnsafeBytes { Data($0).base64EncodedString() }
-        try KeychainService.shared.saveAPIKey(encoded, for: "vector-encryption")
-        return key
+        guard let bytes = Data(base64Encoded: saved), bytes.count == 32 else {
+            throw KeychainError.invalidData
+        }
+        return SymmetricKey(data: bytes)
     }
     static func seal(_ data: Data) throws -> Data {
-        guard let encrypted = try AES.GCM.seal(data, using: deviceKey()).combined else {
+        guard let encrypted = try AES.GCM.seal(data, using: deviceKey(createIfMissing: true)).combined else {
             throw AssistantError.invalidArchive
         }
         return encrypted
     }
     static func open(_ data: Data) throws -> Data {
-        try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: deviceKey())
+        try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: deviceKey(createIfMissing: false))
     }
 }

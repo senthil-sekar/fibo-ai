@@ -79,10 +79,29 @@ final class ChatActionSession: ObservableObject {
     }
   }
   private var clarificationInput: String?
+  private var reminderWithoutTime: RelativeReminder?
+  private static let cancellations = ["cancel", "never mind", "nevermind", "no", "don't save", "do not save"]
+  private static let confirmations = ["yes", "yes please", "confirm", "save", "save it", "do it"]
+
+  /// Keep supported reminder turns out of document retrieval, even with active attachments.
+  func handlesLocalReminder(_ message: String) -> Bool {
+    if Self.startsLocalReminder(message) || reminderWithoutTime?.addingTime(from: message) != nil {
+      return true
+    }
+    guard reminderWithoutTime != nil || pending?.schedule != nil else { return false }
+    let normalized = ConversationRouter.normalizedTokens(message).joined(separator: " ")
+    return Self.cancellations.contains(normalized) || Self.confirmations.contains(normalized)
+  }
+
+  static func startsLocalReminder(_ message: String) -> Bool {
+    RelativeReminder(message) != nil
+  }
+
   func reset() {
     activity = .idle
     pending = nil
     clarificationInput = nil
+    reminderWithoutTime = nil
   }
 
   /// Returns nil for ordinary chat, which continues through the normal RAG answer path.
@@ -90,16 +109,16 @@ final class ChatActionSession: ObservableObject {
     -> Reply?
   {
     let normalized = ConversationRouter.normalizedTokens(message).joined(separator: " ")
-    if ["cancel", "never mind", "nevermind", "no", "don't save", "do not save"].contains(
-      normalized), pending != nil || clarificationInput != nil
+    if Self.cancellations.contains(normalized), pending != nil || clarificationInput != nil || reminderWithoutTime != nil
     {
       reset()
       return Reply(text: "Cancelled. Nothing changed.")
     }
-    if ["yes", "yes please", "confirm", "save", "save it", "do it", "delete it", "yes delete it"]
-      .contains(normalized)
+    if Self.confirmations.contains(normalized)
+      || (pending?.schedule == nil && ["delete it", "yes delete it"].contains(normalized))
     {
       guard let action = pending else {
+        if let reminderWithoutTime { return Reply(text: reminderWithoutTime.timeQuestion) }
         return Reply(
           text: "There's no action waiting for confirmation. What would you like me to do?")
       }
@@ -111,9 +130,18 @@ final class ChatActionSession: ObservableObject {
     }
     // A different message supersedes the old proposal, never silently confirms it.
     let unfinished = pending?.userRequest ?? clarificationInput
+    let reminder = reminderWithoutTime
     reset()
     guard ConversationRouter.route(message) != .smallTalk else { return nil }
-    let direct = Self.directRequest(message)
+    var direct = Self.directRequest(message)
+    if let relativeReminder = RelativeReminder(message) ?? reminder?.addingTime(from: message) {
+      guard let request = relativeReminder.request() else {
+        reminderWithoutTime = relativeReminder
+        activity = .waiting
+        return Reply(text: relativeReminder.timeQuestion)
+      }
+      direct = request
+    }
     guard unfinished != nil || direct != nil || ConversationRouter.isActionRequest(message) else { return nil }
     // Carry only user-authored requests/details across clarification turns, never retrieved text.
     let planningMessage =
@@ -219,6 +247,94 @@ final class ChatActionSession: ObservableObject {
     }
     preview += "\n\nSay “yes” to confirm, or “cancel”. Nothing has changed yet."
     return Reply(text: preview)
+  }
+
+  /// Handle common one-time reminders without requiring well-formed JSON from the model.
+  private struct RelativeReminder {
+    private let title: String
+    private let day: Date
+    private let time: DateComponents?
+
+    private static let timePattern = #"(?:noon|midnight|(?:[0-9]{1,2})(?::[0-9]{2})?(?:\s*[ap]\.?m\.?)?)"#
+
+    init?(_ message: String) {
+      let prefix = #"^(?:(?:fibo|please|can you|could you|would you)[,:]?\s+)*remind me\s+"#
+      let clock = Self.timePattern
+      let dayFirst = prefix + #"(today|tomorrow)(?:\s+at\s+("# + clock + #"))?\s+(?:to|for|about)\s+(.+?)[.!?]*$"#
+      let taskFirst = prefix + #"(?:to|for|about)\s+(.+?)\s+(today|tomorrow)(?:\s+at\s+("# + clock + #"))?[.!?]*$"#
+      let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+      if let fields = Self.captures(dayFirst, in: text) {
+        title = fields[2]
+        day = Self.day(for: fields[0])
+        time = Self.readTime(fields[1])
+      } else if let fields = Self.captures(taskFirst, in: text) {
+        title = fields[0]
+        day = Self.day(for: fields[1])
+        time = Self.readTime(fields[2])
+      } else {
+        return nil
+      }
+    }
+
+    private init(title: String, day: Date, time: DateComponents?) {
+      self.title = title
+      self.day = day
+      self.time = time
+    }
+
+    var timeQuestion: String {
+      "What time on \(day.formatted(.dateTime.weekday(.wide).month().day())) should I remind you about **\(title)**? For example, “3 PM”."
+    }
+
+    func addingTime(from message: String) -> Self? {
+      let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard let fields = Self.captures(#"^(?:at\s+)?("# + Self.timePattern + #")[.!?]*$"#, in: text)
+      else { return nil }
+      return Self(title: title, day: day, time: Self.readTime(fields[0]))
+    }
+
+    func request() -> ChatActionRequest? {
+      let calendar = Calendar.current
+      guard let hour = time?.hour, let minute = time?.minute,
+        let due = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day, matchingPolicy: .strict),
+        calendar.isDate(due, inSameDayAs: day), due > Date()
+      else { return nil }
+      return .init(
+        operation: .create, kind: .task, title: title, dueDate: due.ISO8601Format(),
+        scheduleFrequency: "once", notifyUser: true)
+    }
+
+    private static func day(for relative: String) -> Date {
+      let calendar = Calendar.current
+      let today = calendar.startOfDay(for: Date())
+      return relative.lowercased() == "tomorrow"
+        ? calendar.date(byAdding: .day, value: 1, to: today) ?? today : today
+    }
+
+    private static func readTime(_ value: String) -> DateComponents? {
+      let text = value.lowercased()
+      if text == "noon" { return DateComponents(hour: 12, minute: 0) }
+      if text == "midnight" { return DateComponents(hour: 0, minute: 0) }
+      guard let fields = captures(#"^([0-9]{1,2})(?::([0-9]{2}))?(?:\s*([ap])\.?m\.?)?$"#, in: text),
+        let hour = Int(fields[0]), let minute = Int(fields[1].isEmpty ? "0" : fields[1]),
+        (0...59).contains(minute)
+      else { return nil }
+      if !fields[2].isEmpty {
+        guard (1...12).contains(hour) else { return nil }
+        return DateComponents(hour: hour % 12 + (fields[2] == "p" ? 12 : 0), minute: minute)
+      }
+      guard !fields[1].isEmpty, (0...23).contains(hour) else { return nil }
+      return DateComponents(hour: hour, minute: minute)
+    }
+
+    private static func captures(_ pattern: String, in text: String) -> [String]? {
+      guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+        let result = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
+      else { return nil }
+      return (1..<result.numberOfRanges).map { index in
+        Range(result.range(at: index), in: text).map { String(text[$0]) } ?? ""
+      }
+    }
   }
 
   private func items(_ kind: ChatActionRequest.Kind, in context: ModelContext) throws -> [Item] {

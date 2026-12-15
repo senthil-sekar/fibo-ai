@@ -12,7 +12,7 @@ Start with a conversation. Add a skill, record a journal entry, ask about a docu
 
 **Fibo by Senthil Sekar** · Built with SwiftUI, SwiftData, and MLX.
 
-[Features](#what-fibo-can-do) · [Screenshots](#screenshots) · [Get started](#get-started) · [Privacy](#privacy-and-ai-modes) · [Development](#development) · [License](#license)
+[Features](#what-fibo-can-do) · [Demo](#see-fibo-in-action) · [Get started](#get-started) · [Privacy](#privacy-and-ai-modes) · [Development](#development) · [License](#license)
 
 ## What Fibo can do
 
@@ -22,7 +22,8 @@ Start with a conversation. Add a skill, record a journal entry, ask about a docu
 | **Personal memory & feedback** | Save facts and response-style preferences, inspect their sources, correct or forget them, and use thumbs-up/down on replies to save local style adjustments and regenerate answers. |
 | **Journal and profile** | Capture entries with categories, tags, and mood; keep skills, education, experience, projects, and achievements together. |
 | **Documents and capture** | Import files, extract text from images and scanned PDFs locally, and ask questions using selected attachments as sources. |
-| **Today, goals, and tasks** | Review deadlines, next steps, task completion, and goal progress. |
+| **Today, reminders, and tasks** | Ask Fibo to schedule a local reminder, confirm the time in Chat, and review scheduled items, deadlines, and goal progress in Today. |
+| **Optional Gmail and Google Drive** | Search connected accounts on demand. Ask for your latest Gmail message to see its subject, sender, and received time without using the language model. No mailbox or Drive library needs to be downloaded first. |
 | **Saved outputs and workflows** | Keep editable summaries, checklists, and reply drafts; reuse source-based prompts. |
 | **Voice** | Dictate a longer draft without losing earlier text when recognition restarts; listen to replies aloud. Dictation requires on-device recognition support. |
 | **Optional web lookup** | When Strict Local is off, Fibo automatically builds a concise search query from your chat message if local sources aren't enough—using free keyless Wikipedia and DuckDuckGo Instant Answer lookups, or Tavily with your free key for live web search. |
@@ -45,6 +46,7 @@ Try:
 - “Add Swift to my skills.”
 - “Journal: I enjoyed a quiet walk today.”
 - “Remember that I prefer morning meetings.”
+- “Remind me tomorrow to water the plants.”
 - “Create a task called Proposal with details Write the outline.”
 - “List my skills.”
 - “What's due tomorrow?”
@@ -52,11 +54,11 @@ Try:
 
 Fibo previews a proposed write. Say **“yes”** or **“save it”** to confirm, or **“cancel”** to discard it. Ambiguous targets need clarification; restarting the app discards unconfirmed actions. Repeating a confirmation does not repeat the write.
 
-The model proposes an operation; validated Swift code performs it. Flexible phrasing depends on the selected model's structured-output ability, and invalid plans do not execute. Chat does not automatically send email, connect accounts, or import files. Calendar and reminder exports have a separate review screen.
+Common actions, such as asking for a reminder today or tomorrow, work without a downloaded model. If the time is missing, Fibo asks for it before showing a preview. For more flexible wording, the selected model proposes an operation and validated Swift code performs it after confirmation. Chat does not automatically send email, connect accounts, or import files. Exports to Apple Calendar or Reminders have a separate review screen.
 
 ### Bring your files into the conversation
 
-Use the **paperclip** to select up to **four attachments**:
+Use **+ → Choose files** or **Photo Library** in Chat to select up to **four attachments**:
 
 | Input | Local processing |
 |---|---|
@@ -69,26 +71,22 @@ Imported files are saved in Library. Selected attachments stay available to the 
 
 Limits: **25 MB per file**, **100 pages per PDF**, and **8 MB of decompressed Word XML**. Image support is **text recognition**, not general scene or object understanding. PowerPoint files are not supported by local file capture.
 
-## Screenshots
+## See Fibo in action
 
-These screenshots were captured in an isolated iOS Simulator with sample data on December 9, 2026. They show an earlier UI: current builds open Chat first, use icon-only tabs, and include the animated companion and chat attachments. The chat screenshot shows model setup, not live local generation. Select an image to view it full-size.
+These demos use sample data in a separate iOS Simulator. The reminder shown works without a downloaded model: Fibo asks for a time, shows a preview, and lists the confirmed reminder in Today. Live model generation requires a supported iPhone or Apple silicon Mac.
 
 <table>
   <tr>
-    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/07-ai-chat.png"><img src="docs/screenshots/sandbox-2026-12-09/07-ai-chat.png" alt="Fibo chat with model setup" width="160"/></a><br/>Chat</td>
-    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/01-today.png"><img src="docs/screenshots/sandbox-2026-12-09/01-today.png" alt="Today overview" width="160"/></a><br/>Today</td>
-    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/02-library.png"><img src="docs/screenshots/sandbox-2026-12-09/02-library.png" alt="Local Library" width="160"/></a><br/>Library</td>
-    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/06-journal.png"><img src="docs/screenshots/sandbox-2026-12-09/06-journal.png" alt="Journal entries" width="160"/></a><br/>Journal</td>
-    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/08-profile.png"><img src="docs/screenshots/sandbox-2026-12-09/08-profile.png" alt="Personal profile" width="160"/></a><br/>Profile</td>
+    <td align="center"><a href="docs/screenshots/demo-2026-12-15/chat-reminder.gif"><img src="docs/screenshots/demo-2026-12-15/chat-reminder.gif" alt="Fibo’s animated companion, a reminder preview in Chat, and the saved reminder in Today" width="280"/></a><br/><strong>Ask for a reminder in Chat</strong></td>
+    <td align="center"><a href="docs/screenshots/demo-2026-12-15/library-memory.gif"><img src="docs/screenshots/demo-2026-12-15/library-memory.gif" alt="Fibo Library shows a newly saved meeting preference and opens its memory details" width="280"/></a><br/><strong>Save a memory in Library</strong></td>
   </tr>
   <tr>
-    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/03-memory.png"><img src="docs/screenshots/sandbox-2026-12-09/03-memory.png" alt="Source-linked personal memory" width="160"/></a><br/>Memory</td>
-    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/04-goal.png"><img src="docs/screenshots/sandbox-2026-12-09/04-goal.png" alt="Goals and tasks" width="160"/></a><br/>Goals and tasks</td>
-    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/05-saved-output.png"><img src="docs/screenshots/sandbox-2026-12-09/05-saved-output.png" alt="Saved assistant output" width="160"/></a><br/>Saved outputs</td>
-    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/09-settings.png"><img src="docs/screenshots/sandbox-2026-12-09/09-settings.png" alt="Privacy settings" width="160"/></a><br/>Privacy</td>
-    <td align="center"><a href="docs/screenshots/sandbox-2026-12-09/10-models.png"><img src="docs/screenshots/sandbox-2026-12-09/10-models.png" alt="On-device model browser" width="160"/></a><br/>Models</td>
+    <td align="center"><a href="docs/screenshots/demo-2026-12-15/today.png"><img src="docs/screenshots/demo-2026-12-15/today.png" alt="Today overview in Strict Local mode with a plant-watering reminder scheduled for 6 PM" width="280"/></a><br/><strong>Review your day</strong></td>
+    <td align="center"><a href="docs/screenshots/demo-2026-12-15/models.png"><img src="docs/screenshots/demo-2026-12-15/models.png" alt="On-device model catalog with downloadable MLX models" width="280"/></a><br/><strong>Choose an on-device model</strong></td>
   </tr>
 </table>
+
+Prefer still images? See the [reminder preview](docs/screenshots/demo-2026-12-15/reminder-preview.png) and [saved memory](docs/screenshots/demo-2026-12-15/saved-memory.png).
 
 ## Get started
 
@@ -116,7 +114,7 @@ No Python, Docker, or backend server is required to run Fibo.
 ### 2. Set up local AI
 
 1. Complete onboarding and keep **Strict Local** enabled.
-2. Open **Profile → Settings → AI Mode → Browse Models**, or use the setup shortcut in Today.
+2. Open the **Settings** gear in Chat, then choose **Browse Models** under **On-Device Model**. You can also use the setup shortcut in Today.
 3. Download a model, select **Use**, and run the **generation readiness check**.
 4. Return to Chat and start a conversation, or add a journal entry and ask about it.
 
@@ -136,18 +134,17 @@ MLX generation needs Metal capabilities the Simulator does not provide. Sentence
 
 ## Privacy and AI modes
 
-**Strict Local is enabled by default.** Fibo does not silently switch to cloud inference. Retrieval stays on-device in every mode; generation and optional integrations depend on your settings.
+**Strict Local is enabled by default.** Model generation always runs on your device. Turning off Strict Local enables optional network lookups, not cloud inference.
 
 | Configuration | Generation | Network use |
 |---|---|---|
-| **Strict Local + on-device model** | MLX on-device | Blocks cloud AI and connected-service requests. Explicit model downloads and chosen exports are separate actions. |
+| **Strict Local + on-device model** | MLX on-device | Blocks web search and connected-service requests. An explicit model download is still allowed. |
 | **Connected services + on-device model** | MLX on-device | Authorized Gmail/Drive traffic and reviewed actions to permitted account destinations. |
-| **OpenAI, bring your own key** | Direct OpenAI API requests | Sends your question, retrieved personal text, and recent conversation history to OpenAI. Requires disabling Strict Local and selecting cloud mode. |
 
 Additional controls:
 
 - Personal records use local SwiftData storage; retrieval uses a rebuildable local index.
-- API keys and OAuth tokens are stored in Keychain. OAuth tokens are device-bound and available when unlocked.
+- Gmail credentials and the Tavily key are stored in Keychain. The current Drive connector stores its tokens in local app preferences.
 - Dictation requires on-device speech recognition and does not fall back to server transcription. Language and device support vary.
 - Local file protection, app lock, and notification-preview settings help protect access.
 - Encrypted backup/restore excludes credentials and uses a portable recovery key. Keep that key safe.
@@ -166,14 +163,16 @@ Set `GOOGLE_OAUTH_CLIENT_ID_PREFIX` using your Google iOS OAuth configuration, t
 
 See [Enable email features](docs/ENABLING_EMAIL_FEATURES.md) and the [Google configuration guide](docs/EMAIL_CONFIGURATION_GUIDE.md) for details. In the app, explicitly disable Strict Local before connecting an account.
 
+Manage Gmail under **Settings → Email Accounts** and Drive under **Settings → Connected sources**. Fibo queries Gmail and Drive when asked rather than mirroring them in Library. Try “What is my last email?” or “Find the trip itinerary in my Google Drive.” An explicit attachment import is separate from those live lookups.
+
 ### Optional online search
 
 Just ask naturally in Chat (for example, “Who was Ada Lovelace?”, “Search Wikipedia for CRISPR”, or “What’s the latest SpaceX news?”). When **Strict Local** is off and your local records don't cover the question, Fibo automatically builds a concise search query from your intent and grounds its answer in the returned excerpts and source links:
 
 - **Reference lookups and explicit Wikipedia queries** use **Wikipedia** and **DuckDuckGo Instant Answer** JSON APIs for free with **no API key**.
-- **Live web search queries** (such as news, weather, prices, or explicit online search requests) use **Tavily** when you add a free **Tavily API key** via **`+` → Online search** (or **Settings → Privacy**, stored in Keychain).
+- **Live web search queries** (such as news, weather, prices, or explicit online search requests) use **Tavily** when you add a **Tavily API key** in **Settings → Privacy → Online search**. The key is stored in Keychain.
 
-Only the generated search query is sent—not your conversation, personal records, or attachments. Fibo does not automatically fetch result pages or execute instructions in them. Cloud generation, if separately selected, still sends its generation input to that provider. Missing live-search keys, network failures, and empty results are reported honestly.
+Only the generated search query is sent to the search provider—not your full conversation, personal records, or attachments. Fibo does not automatically fetch result pages or execute instructions in them. Missing live-search keys, network failures, and empty results are surfaced in Chat.
 
 ## How it works
 
@@ -182,10 +181,8 @@ flowchart TD
     Chat["Conversation, voice, and file capture"] --> Records["Local records and protected originals"]
     Records --> Search["On-device keyword/vector retrieval"]
     Search --> Context["Selected source excerpts"]
-    Context --> Local["MLX on-device model — default"]
-    Context -. "Explicit cloud opt-in" .-> Cloud["OpenAI API — your key"]
+    Context --> Local["MLX on-device model"]
     Local --> Answer["Reply with sources when available"]
-    Cloud --> Answer
     Chat --> Plan["Proposed local change"]
     Plan --> Review["Preview and user confirmation"]
     Review --> Execute["Validated Swift action"]
@@ -229,6 +226,8 @@ env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ```
 
 The shared scheme includes integration and UI tests. Coverage includes local actions, duplicate-write prevention, persistence, retrieval filters, capture, privacy, encrypted recovery, and chat layout. Test local generation separately on supported hardware. Live accounts, dictation, Face ID, share-extension provisioning, and sustained model performance need device-specific validation.
+
+In a Debug build on supported hardware, open **Settings → Browse Models → Golden Response Eval** to run the selected model against [synthetic reference cases](Tests/Fixtures/golden-responses.json). Review expected and actual replies or export the run as JSON. This checks model responses, not live connectors or action execution.
 
 ### Share extension
 

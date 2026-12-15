@@ -22,8 +22,7 @@ enum ModelFileAssessment: Equatable {
     case .incomplete(let detail):
       return "Model files need attention: \(detail). Resume or check the model in Browse Models."
     case .unavailable(let file):
-      return
-        "The selected model's \(file) is temporarily inaccessible. Unlock the device and retry."
+      return "Fibo couldn’t read \(file). Retry the model check with Fibo open and the device unlocked."
     }
   }
 }

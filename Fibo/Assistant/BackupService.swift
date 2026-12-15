@@ -160,6 +160,7 @@ enum BackupService {
                         "contextData": m.contextData?.base64EncodedString() ?? NSNull() as Any,
                         "dates": (m.contextDates ?? []).map { $0?.timeIntervalSince1970 ?? NSNull() as Any },
                         "helpful": m.isHelpful ?? NSNull() as Any, "feedback": m.feedback ?? NSNull() as Any,
+                        "reminderReply": m.isReminderReply ?? NSNull() as Any,
                     ]))
         }
         for r in try AssistantStore.records(in: context) {
@@ -305,6 +306,7 @@ enum BackupService {
                     contextScores: f["scores"] as? [Float],
                     isHelpful: f["helpful"] as? Bool, feedback: f["feedback"] as? String)
                 m.contextData = (f["contextData"] as? String).flatMap { Data(base64Encoded: $0) }
+                m.isReminderReply = f["reminderReply"] as? Bool
                 m.contextDates = (f["dates"] as? [Any])?.map {
                     ($0 as? Double).map(Date.init(timeIntervalSince1970:))
                 }

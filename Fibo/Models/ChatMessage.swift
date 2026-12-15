@@ -25,6 +25,7 @@ final class ChatMessage {
     
     var contextDates: [Date?]?
     var contextData: Data?
+    var isReminderReply: Bool?
 
     // Feedback
     var isHelpful: Bool?

@@ -144,31 +144,27 @@ final class DriveDocument {
 
 // MARK: - Supported formats
 
-/// The formats Fibo can actually extract text from on-device. DOCX is not
-/// listed: there is no DOCX extractor yet, so offering it would only produce
-/// files that silently import nothing.
+/// Formats the on-device document reader can handle directly.
 enum DriveFormats {
     static let supportedMimeTypes: Set<String> = [
         "application/pdf",
-        "application/vnd.google-apps.document",      // exported as PDF
-        "application/vnd.google-apps.presentation",  // exported as PDF
-        "application/vnd.google-apps.spreadsheet",   // exported as CSV
-        "text/plain",
-        "text/markdown",
-        "text/csv",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/rtf",
     ]
 
     static func isSupported(_ mimeType: String) -> Bool {
-        supportedMimeTypes.contains(mimeType)
+        readingMimeType(mimeType) != nil
     }
-}
 
-// MARK: - Drive Folder (for navigation)
-
-struct DriveFolder: Identifiable, Hashable {
-    let id: String
-    let name: String
-    let parentId: String?
-    
-    static let root = DriveFolder(id: "root", name: "My Drive", parentId: nil)
+    static func readingMimeType(_ mimeType: String) -> String? {
+        switch mimeType {
+        case "application/vnd.google-apps.document": return "text/plain"
+        case "application/vnd.google-apps.spreadsheet": return "text/csv"
+        case "application/vnd.google-apps.presentation": return "application/pdf"
+        default:
+            return supportedMimeTypes.contains(mimeType) || mimeType.hasPrefix("text/") || mimeType.hasPrefix("image/")
+                ? mimeType : nil
+        }
+    }
 }

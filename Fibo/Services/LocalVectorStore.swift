@@ -57,6 +57,7 @@ final class LocalVectorStore: ObservableObject {
     private var documents: [String: VectorDocument] = [:]
     private let storageURL: URL
     private var pendingSave: Task<Void, Never>?
+    private var couldNotOpenIndex = false
 
     private init() {
         storageURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -109,10 +110,16 @@ final class LocalVectorStore: ObservableObject {
 
     /// Swap the whole index in one step (used by a full rebuild, which builds
     /// its replacement off to the side so the old index stays usable until then).
-    func replaceAll(with newDocs: [VectorDocument]) {
+    @discardableResult
+    func replaceAll(with newDocs: [VectorDocument]) -> Bool {
+        lastPersistError = Self.write(newDocs, to: storageURL)
+        guard lastPersistError == nil else { return false }
+        pendingSave?.cancel()
+        pendingSave = nil
+        couldNotOpenIndex = false
         documents = Dictionary(newDocs.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         documentCount = documents.count
-        persistAsync()
+        return true
     }
 
     /// Snapshot of every stored chunk.
@@ -154,6 +161,10 @@ final class LocalVectorStore: ObservableObject {
 
     // MARK: - Persistence
 
+    func retryOpeningIndex() {
+        if couldNotOpenIndex && documents.isEmpty { loadFromDisk() }
+    }
+
     private func loadFromDisk() {
         guard FileManager.default.fileExists(atPath: storageURL.path) else { return }
         do {
@@ -163,8 +174,10 @@ final class LocalVectorStore: ObservableObject {
             let docs = try JSONDecoder().decode([VectorDocument].self, from: data)
             documents = Dictionary(docs.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
             documentCount = documents.count
-            if legacy { lastPersistError = Self.write(docs, to: storageURL) }
+            couldNotOpenIndex = false
+            lastPersistError = legacy ? Self.write(docs, to: storageURL) : nil
         } catch {
+            couldNotOpenIndex = true
             lastPersistError =
                 "The search index could not be opened. Unlock your device or rebuild it from saved sources."
         }
@@ -179,6 +192,7 @@ final class LocalVectorStore: ObservableObject {
     /// silently drop documents. Cancelling the pending task keeps writes
     /// serialized and always persists the latest state.
     private func persistAsync() {
+        guard !couldNotOpenIndex else { return }
         pendingSave?.cancel()
         let docs = Array(documents.values)
         let url = storageURL
@@ -194,6 +208,7 @@ final class LocalVectorStore: ObservableObject {
     /// Write the store immediately, bypassing the debounce. Call before the app
     /// backgrounds so an in-flight coalesce window can't lose the last change.
     func flush() async {
+        guard !couldNotOpenIndex else { return }
         pendingSave?.cancel()
         pendingSave = nil
         lastPersistError = Self.write(Array(documents.values), to: storageURL)

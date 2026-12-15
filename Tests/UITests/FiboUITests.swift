@@ -296,6 +296,35 @@ final class FiboUITests: XCTestCase {
         attachScreen(app, name: "About attribution")
     }
 
+    func testChatReminderClarifiesTimeWithoutAModel() {
+        let app = launchLocalApp()
+        let field = app.textFields["Ask me anything..."]
+        let send = app.buttons["arrow.up.circle.fill"]
+        let title = "haircut \(UUID().uuidString.prefix(6))"
+        XCTAssertTrue(app.staticTexts["AI not ready"].waitForExistence(timeout: 10))
+
+        field.tap()
+        field.typeText("Remind me tomorrow for a \(title)")
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
+        let timeQuestion = app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@ AND label CONTAINS[c] %@", "What time on", title)
+        ).firstMatch
+        XCTAssertTrue(timeQuestion.waitForExistence(timeout: 5))
+
+        field.tap()
+        field.typeText("3 PM")
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Nothing has changed yet")).firstMatch.waitForExistence(timeout: 5))
+
+        field.tap()
+        field.typeText("cancel")
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
+        XCTAssertTrue(app.staticTexts["Cancelled. Nothing changed."].waitForExistence(timeout: 5))
+    }
+
     func testProfileSkillCreateAndDelete() {
         let app = launchLocalApp()
         app.tabBars.buttons["Library"].tap()
@@ -330,7 +359,14 @@ final class FiboUITests: XCTestCase {
     func testConnectedSourcesRespectStrictLocal() {
         let app = launchLocalApp()
         app.tabBars.buttons["Library"].tap()
-        app.buttons["Google Drive"].tap()
+        XCTAssertFalse(app.buttons["Google Drive"].exists)
+        XCTAssertFalse(app.buttons["Email"].exists)
+        app.tabBars.buttons["AI Chat"].tap()
+        app.buttons["Settings"].tap()
+        let drive = app.buttons["Google Drive"]
+        reveal(drive, in: app)
+        XCTAssertEqual(drive.value as? String, "Disconnected")
+        drive.tap()
         XCTAssertTrue(app.navigationBars["Google Drive"].waitForExistence(timeout: 5))
         let connect = app.buttons["Connect to Google Drive"]
         reveal(connect, in: app)
@@ -342,10 +378,7 @@ final class FiboUITests: XCTestCase {
             ).firstMatch.exists)
         app.alerts.buttons["OK"].tap()
         app.navigationBars["Google Drive"].buttons.element(boundBy: 0).tap()
-        app.buttons["Email"].tap()
-        XCTAssertTrue(app.navigationBars["Emails"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["No Email Account Connected"].exists)
-        attachScreen(app, name: "Disconnected email source in Strict Local")
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
     }
 
     func testLibraryMemoryCaptureAndTodayNavigation() {

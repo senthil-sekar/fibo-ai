@@ -367,6 +367,7 @@ struct SettingsView: View {
     @StateObject private var rag = RAGService.shared
     @ObservedObject private var vectorStore = LocalVectorStore.shared
     @ObservedObject private var readiness = ModelReadiness.shared
+    @ObservedObject private var drive = DriveService.shared
     @State private var showEmailConnection = false
     @State private var indexStatus: String?
 
@@ -438,6 +439,28 @@ struct SettingsView: View {
                             }
                         }
                     }
+                }
+
+                Section("Connected sources") {
+                    let status = ConnectionStatusLabel(isConnected: drive.isAuthenticated)
+                    NavigationLink {
+                        DriveView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "externaldrive")
+                                .font(.title2)
+                                .foregroundStyle(.tint)
+                                .frame(width: 32)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Google Drive")
+                                    .font(.subheadline)
+                                status.font(.caption2)
+                            }
+                        }
+                    }
+                    .accessibilityLabel("Google Drive")
+                    .accessibilityValue(status.title)
                 }
 
                 Section {
@@ -561,7 +584,7 @@ private struct EmailAccountSettingsView: View {
                 }
             } footer: {
                 if account.provider == .gmail {
-                    Text("Fibo searches Gmail when you ask about email in Chat. Messages you save manually are in Library → Email.")
+                    Text("Fibo searches Gmail when you ask about email in Chat.")
                 }
             }
 
@@ -610,11 +633,7 @@ struct EmailAccountRow: View {
                 HStack(spacing: 8) {
                     Text(account.provider.rawValue)
                         .foregroundStyle(.secondary)
-                    Label(
-                        account.isConnected ? "Connected" : "Disconnected",
-                        systemImage: account.isConnected ? "checkmark.circle.fill" : "exclamationmark.circle.fill"
-                    )
-                    .foregroundStyle(account.isConnected ? .green : .orange)
+                    ConnectionStatusLabel(isConnected: account.isConnected)
                 }
                 .font(.caption2)
             }
@@ -628,6 +647,17 @@ struct EmailAccountRow: View {
         case .icloud: return .blue
         case .other: return .gray
         }
+    }
+}
+
+private struct ConnectionStatusLabel: View {
+    let isConnected: Bool
+
+    var title: LocalizedStringKey { isConnected ? "Connected" : "Disconnected" }
+
+    var body: some View {
+        Label(title, systemImage: isConnected ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+            .foregroundStyle(isConnected ? .green : .orange)
     }
 }
 

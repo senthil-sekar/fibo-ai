@@ -10,11 +10,41 @@
 
 import Foundation
 
+struct DriveReadRequest {
+    let terms: [String]
+
+    static func mentionsDrive(_ message: String) -> Bool {
+        message.range(of: #"\b(?:google drive|my drive|(?:in|on|from|search|check)\s+drive)\b"#,
+                      options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    init?(_ message: String) {
+        guard Self.mentionsDrive(message), !ConversationRouter.isExplicitSearchRequest(message) else { return nil }
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let options: String.CompareOptions = [.caseInsensitive, .regularExpression]
+        guard text.range(of: #"\b(?:search|find|show|open|read|summari[sz]e|compare|check|look|list|latest|recent|what|which)\b"#, options: options) != nil,
+            text.range(of: #"^(?:(?:please|can you|could you|would you)\s+)*(?:connect|disconnect|upload|delete|remove|rename|move|share|schedule|remind)\b|^how (?:do|can|does|should)\b|^(?:what is|what's)\s+google drive[?!.]*$"#, options: options) == nil
+        else { return nil }
+        let withoutSource = text.replacingOccurrences(
+            of: #"\b(?:google drive|my drive|(?:in|on|from|search|check)\s+drive)\b"#, with: " ", options: options)
+        let filler: Set<String> = [
+            "a", "an", "the", "my", "me", "in", "on", "from", "for", "can", "could", "please", "you",
+            "about", "what", "does", "say", "show", "find", "search", "check", "look", "up", "read", "open", "list", "summarize",
+            "summarise", "summary", "of", "and", "to", "compare", "give", "is", "original",
+            "file", "files", "document", "documents", "recent", "recently", "latest", "last", "modified", "today",
+        ]
+        let nameOrTopic = withoutSource.split { !$0.isLetter && !$0.isNumber && $0 != "'" }
+            .map(String.init).filter { !filler.contains($0.lowercased()) }
+        terms = Array(nameOrTopic.prefix(6)).map { String($0.prefix(64)) }
+    }
+}
+
 /// Turns a mailbox question into Gmail search terms without sending the chat,
 /// assistant history, or local records to a query planner.
 struct GmailReadRequest {
     let query: String
     let limit: Int
+    let isLatestLookup: Bool
     let since: Date?
     let until: Date?
 
@@ -28,7 +58,7 @@ struct GmailReadRequest {
         guard Self.mentionsMailbox(text), !ConversationRouter.isExplicitSearchRequest(text),
             Self.contains(#"\b(my|gmail|inbox|mailbox|last|latest|recent|unread|today|yesterday|received|got)\b"#, in: text)
                 || Self.contains(#"\b(find|search|show|read|check|summari[sz]e)\b"#, in: text),
-            !Self.contains(#"^(?:(?:please|can you|could you|would you|fibo)[ ,:]+)*(?:send|write|compose|draft|reply|respond|forward|delete|remove|forget|archive|trash|label|mark|unsubscribe|connect|disconnect|sync|import)\b"#, in: text),
+            !Self.contains(#"^(?:(?:please|can you|could you|would you|fibo)[ ,:]+)*(?:send|write|compose|draft|reply|respond|forward|delete|remove|forget|archive|trash|label|mark|unsubscribe|connect|disconnect|sync|import|remind|schedule)\b"#, in: text),
             !Self.contains(#"\b(how (?:do|can|does|should)|what is an?|what's an?)\b"#, in: text),
             !Self.contains(#"\b(?:g-?mail|e-?mail)\s+(?:address|account|settings|password|app|api)\b"#, in: text),
             !Self.contains(#"\b(saved|offline|local)\s+(?:e-?mails?|inbox|mailbox)\b"#, in: text)
@@ -52,6 +82,10 @@ struct GmailReadRequest {
         }
         since = start
         until = end
+        // Identifying the latest message is a lookup, not a request to summarize its body.
+        isLatestLookup = Self.contains(
+            #"^(?:(?:please|fibo)[ ,:]+)*(?:(?:what is|what['’]s|show me|find|which is|tell me)\s+)?(?:my|the)\s+(?:last|latest|newest|most recent)\s+(?:e-?mail|gmail message)[?!.]*$"#,
+            in: text)
 
         var filters: [String] = []
         // Gmail date strings default to Pacific time; seconds apply the user's calendar instead.
