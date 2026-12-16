@@ -21,6 +21,24 @@ protocol LLMProvider: Sendable {
         userMessage: String,
         history: [[String: String]]
     ) -> AsyncThrowingStream<String, Error>
+
+    func streamComplete(
+        systemPrompt: String,
+        userMessage: String,
+        history: [[String: String]],
+        temperature: Double?
+    ) -> AsyncThrowingStream<String, Error>
+}
+
+extension LLMProvider {
+    func streamComplete(
+        systemPrompt: String,
+        userMessage: String,
+        history: [[String: String]],
+        temperature: Double?
+    ) -> AsyncThrowingStream<String, Error> {
+        streamComplete(systemPrompt: systemPrompt, userMessage: userMessage, history: history)
+    }
 }
 
 // MARK: - Local LLM Provider  (MLX Swift — on-device inference)
@@ -130,13 +148,13 @@ struct LocalLLMProvider: LLMProvider {
     let modelPath: String
 
     func complete(systemPrompt: String, userMessage: String, history: [[String: String]]) async throws -> String {
-        try await complete(systemPrompt: systemPrompt, userMessage: userMessage, history: history, maxOutputTokens: nil)
+        try await complete(systemPrompt: systemPrompt, userMessage: userMessage, history: history, maxOutputTokens: nil, temperature: nil)
     }
 
-    func complete(systemPrompt: String, userMessage: String, history: [[String: String]], maxOutputTokens: Int?) async throws -> String {
+    func complete(systemPrompt: String, userMessage: String, history: [[String: String]], maxOutputTokens: Int?, temperature: Double? = nil) async throws -> String {
         var result = ""
         for try await chunk in streamComplete(
-            systemPrompt: systemPrompt, userMessage: userMessage, history: history, maxOutputTokens: maxOutputTokens
+            systemPrompt: systemPrompt, userMessage: userMessage, history: history, maxOutputTokens: maxOutputTokens, temperature: temperature
         ) {
             result += chunk
         }
@@ -148,11 +166,17 @@ struct LocalLLMProvider: LLMProvider {
     func streamComplete(
         systemPrompt: String, userMessage: String, history: [[String: String]]
     ) -> AsyncThrowingStream<String, Error> {
-        streamComplete(systemPrompt: systemPrompt, userMessage: userMessage, history: history, maxOutputTokens: nil)
+        streamComplete(systemPrompt: systemPrompt, userMessage: userMessage, history: history, maxOutputTokens: nil, temperature: nil)
+    }
+
+    func streamComplete(
+        systemPrompt: String, userMessage: String, history: [[String: String]], temperature: Double?
+    ) -> AsyncThrowingStream<String, Error> {
+        streamComplete(systemPrompt: systemPrompt, userMessage: userMessage, history: history, maxOutputTokens: nil, temperature: temperature)
     }
 
     private func streamComplete(
-        systemPrompt: String, userMessage: String, history: [[String: String]], maxOutputTokens: Int?
+        systemPrompt: String, userMessage: String, history: [[String: String]], maxOutputTokens: Int?, temperature: Double? = nil
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -197,7 +221,7 @@ struct LocalLLMProvider: LLMProvider {
                                 generateParameters: GenerateParameters(
                                     maxTokens: min(maxOutputTokens ?? inference.maxOutputTokens, inference.maxOutputTokens),
                                     maxKVSize: inference.tokenWindow,
-                                    temperature: Float(inference.temperature),
+                                    temperature: Float(temperature ?? inference.temperature),
                                     topP: Float(inference.topP),
                                     topK: inference.topK))
                             for try await chunk in session.streamResponse(to: userMessage) {

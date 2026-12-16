@@ -415,7 +415,15 @@ struct ChatView: View {
         // The starter asks for input, including in older conversations that stored generated suggestions.
         if reply.content == ConversationRouter.draftIntakeReply { return true }
         guard let prompt = lastUserMessage else { return false }
-        return ConversationRouter.isDraftStarter(prompt) || ConversationRouter.isWakeScheduleQuestion(prompt)
+        if ConversationRouter.isGreeting(prompt) || ConversationRouter.isCapabilitiesQuestion(prompt) {
+            return false
+        }
+        let trimmed = reply.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ConversationRouter.isDraftStarter(prompt)
+            || ConversationRouter.isWakeScheduleQuestion(prompt)
+            || ConversationRouter.isDayPlanRequest(prompt)
+            || ConversationRouter.isSimpleMathQuery(prompt)
+            || trimmed.count <= 40
     }
 
     private func generateFollowUps(for reply: ChatMessage) async {
@@ -431,7 +439,7 @@ struct ChatView: View {
         let output = try? await provider.complete(
             systemPrompt: ChatFollowUp.suggestionPrompt,
             userMessage: "Question: \(question.prefix(450))\nAnswer: \(answer.prefix(1_500))",
-            history: ChatFollowUp.suggestionExample, maxOutputTokens: 80)
+            history: ChatFollowUp.suggestionExample, maxOutputTokens: 60, temperature: 0.2)
         let suggestions = ChatFollowUp.generated(from: output ?? "", excludingOriginalQuestion: question,
                                                  excludingAssistantReply: answer)
         guard !Task.isCancelled, revision == AssistantStore.recallRevision,
@@ -572,6 +580,7 @@ struct ChatView: View {
                 .disabled((inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
                     || isLoading || followUpGeneration != nil || isImportingAttachments || !(ragService.isReady || actions.handlesLocalReminder(inputText)
                         || GmailReadRequest(inputText)?.isLatestLookup == true || ConversationRouter.isWakeScheduleQuestion(inputText)
+                        || ConversationRouter.isDayPlanRequest(inputText)
                         || ConversationRouter.directReply(for: inputText) != nil))
             }
             .padding()
@@ -600,6 +609,7 @@ struct ChatView: View {
         let isPendingActionReply = suggestion != nil && !answersPreviousReply && actions.suggestedReplies != nil
         guard ragService.isReady || isLocalReminder || isLatestEmailLookup || isPendingActionReply
                 || ConversationRouter.isWakeScheduleQuestion(userMessage)
+                || ConversationRouter.isDayPlanRequest(userMessage)
                 || ConversationRouter.directReply(for: userMessage) != nil else { return }
         clearCompanionFeedback()
         voiceDraftPrefix = nil
@@ -688,6 +698,8 @@ struct ChatView: View {
                     accumulated = direct
                 } else if ConversationRouter.isWakeScheduleQuestion(userMessage) {
                     accumulated = try AssistantStore.wakeScheduleReply(in: modelContext)
+                } else if ConversationRouter.isDayPlanRequest(userMessage) {
+                    accumulated = try AssistantStore.dayPlanReply(in: modelContext)
                 } else if allowChatActions, !usesPreviousReply, gmailRequest == nil, driveRequest == nil, attachmentIDs.isEmpty,
                           isLocalReminder || !ConversationRouter.isExplicitSearchRequest(userMessage),
                           let reply = try await actions.respond(to: userMessage, in: modelContext, planner: { prompt, message in
@@ -710,17 +722,18 @@ struct ChatView: View {
                     let privateSourceTurn = Self.mentionsPrivateConnector(userMessage)
                         || (route == .followUp && previousUser.map(Self.mentionsPrivateConnector) == true)
                     let personalFollowUp = route == .followUp && previousUser.map { ConversationRouter.route($0) == .retrieve } == true
+                    let simpleMath = ConversationRouter.isSimpleMathQuery(userMessage)
                     let localFulfilled: Bool
-                    if usesPreviousReply || explicitSearch || writingTurn || needsLive || route == .smallTalk || route == .retrieve || personalFollowUp {
+                    if usesPreviousReply || explicitSearch || writingTurn || needsLive || simpleMath || route == .smallTalk || route == .retrieve || personalFollowUp {
                         localFulfilled = false
                     } else {
                         localFulfilled = await ragService.hasRelevantLocalMatch(
                             for: userMessage,
                             sourceType: nil,
                             since: nil,
-                            minimumScore: 0.65)
+                            minimumScore: 0.75)
                     }
-                    let shouldTryOnlineSearch = !usesPreviousReply && !privateSourceTurn && !PrivacyPolicy.isStrict && attachmentIDs.isEmpty && !localFulfilled && (
+                    let shouldTryOnlineSearch = !usesPreviousReply && !simpleMath && !privateSourceTurn && !PrivacyPolicy.isStrict && attachmentIDs.isEmpty && !localFulfilled && (
                         explicitSearch || (!writingTurn && (needsLive || route == .general || (route == .followUp && !personalFollowUp)))
                     )
                     if shouldTryOnlineSearch {

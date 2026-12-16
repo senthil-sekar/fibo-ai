@@ -28,7 +28,14 @@ check(ConversationRouter.isWritingTurn(.followUp, after: draft), "short draft re
 check(ConversationRouter.answersDraftIntake("For my manager. I need Friday off.", after: ConversationRouter.draftIntakeReply), "recipient and topic continue drafting")
 check(!ConversationRouter.answersDraftIntake("What's the weather today?", after: ConversationRouter.draftIntakeReply), "new questions still use their own route")
 check(ConversationRouter.isWakeScheduleQuestion("What time will I wake up every day?"), "wake schedule uses the local read path")
+check(ConversationRouter.isWakeScheduleQuestion("What time do I wake up?"), "wake schedule matches without frequency")
 check(!ConversationRouter.isWakeScheduleQuestion("What time should I wake up every day?"), "advice isn't a saved schedule lookup")
+check(ConversationRouter.isDayPlanRequest("Help me make a simple plan for my day."), "day plan starter uses local task planning")
+check(!ConversationRouter.isDayPlanRequest("What's the weather today?"), "unrelated question isn't day planning")
+check(ConversationRouter.isSimpleMathQuery("what is 1 +2 ?"), "simple arithmetic query skips retrieval")
+check(ConversationRouter.isSimpleMathQuery("15 * 4"), "bare arithmetic expression recognized")
+check(!ConversationRouter.isSimpleMathQuery("What time is it?"), "clock question isn't arithmetic")
+check(!ConversationRouter.isSimpleMathQuery("Remind me tomorrow at 3 PM"), "reminder isn't arithmetic")
 check(ConversationRouter.directReply(for: "What day of the week is it?")?.hasPrefix("Today is ") == true, "weekday comes from device")
 check(ConversationRouter.directReply(for: "What time is it right now?")?.hasSuffix("on your device.") == true, "clock comes from device")
 check(ConversationRouter.fallbackSearchQuery(from: "Search Wikipedia for Ada Lovelace") == "ada lovelace", "fallback strips wiki prefix")
@@ -60,6 +67,7 @@ check(ConversationRouter.retrievalQuery(for: "when was that?", previousUserMessa
 check(ConversationRouter.retrievalQuery(for: "tell me everything you know about the project I started last spring with them", previousUserMessage: prev).hasPrefix("tell me"), "long message not merged")
 check(AssistantRules.lexicalScore(query: "my Lisbon trip", text: "Lisbon trip notes") == 1, "lexical whole-word match")
 check(AssistantRules.lexicalScore(query: "Lisbon", text: "Paris") == 0, "unrelated text")
+check(AssistantRules.lexicalScore(query: "what is 1 +2 ?", text: "1. Buy milk 2. Call dentist") == 0, "single-digit numbers do not trigger lexical RAG matches")
 for path in ["../secret", "/private", "a/../secret", #"a\b"#, "https://remote"] {
     check(!AssistantRules.safeRelativePath(path), "unsafe path rejected: \(path)")
 }

@@ -97,7 +97,9 @@ enum AssistantRules {
             "a", "an", "the", "is", "are", "what", "my", "i", "in", "on", "of", "to", "and", "me",
             "about",
         ]
-        let terms = Set(ConversationRouter.normalizedTokens(query)).subtracting(stop)
+        // Ignore 1-char tokens (e.g., digits in "what is 1 + 2 ?") so general math queries
+        // don't match arbitrary documents containing numbered lists.
+        let terms = Set(ConversationRouter.normalizedTokens(query).filter { $0.count >= 2 }).subtracting(stop)
         guard !terms.isEmpty else { return 0 }
         let words = Set(ConversationRouter.normalizedTokens(text))
         return Float(terms.intersection(words).count) / Float(terms.count)

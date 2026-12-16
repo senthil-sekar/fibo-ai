@@ -337,13 +337,14 @@ final class RAGService: ObservableObject {
                             lastError = error.localizedDescription
                         }
                     } else if route == .general && attachmentIDs.isEmpty && webResults.isEmpty
+                        && !ConversationRouter.isSimpleMathQuery(query)
                         && !ConversationRouter.needsCurrentInformation(query)
                         && !ConversationRouter.isExplicitSearchRequest(query)
                     {
                         let excluded = modelContext.map { AssistantStore.excludedIDs(in: $0) } ?? []
                         let strongLocal = (try? await vectorDB.search(
                             query: query, type: nil, since: since, until: until, excludedIDs: excluded)) ?? []
-                        hits = strongLocal.filter { $0.score >= 0.65 }
+                        hits = strongLocal.filter { $0.score >= 0.75 }
                     }
 
                     if let modelContext, gmailRequest == nil {
@@ -453,7 +454,10 @@ final class RAGService: ObservableObject {
                     let styleSuffix = (route != .smallTalk || styleAdjustment != nil)
                         ? ResponseFeedbackOption.styleInstructions(preferences: stylePrefs, extraAdjustment: styleAdjustment)
                         : nil
-                    let systemPrompt = basePrompt + (styleSuffix ?? "")
+                    let clockSuffix = route == .smallTalk
+                        ? ""
+                        : "\nToday is \(Date().formatted(date: .complete, time: .shortened))."
+                    let systemPrompt = basePrompt + clockSuffix + (styleSuffix ?? "")
                     var providerHistory = ConversationRouter.generationHistory(
                         for: route, history: history)
                     if !attachmentIDs.isEmpty {
@@ -467,7 +471,8 @@ final class RAGService: ObservableObject {
                     let stream = LLMService.activeProvider.streamComplete(
                         systemPrompt: systemPrompt,
                         userMessage: userMessage,
-                        history: providerHistory
+                        history: providerHistory,
+                        temperature: ConversationRouter.isSimpleMathQuery(query) ? 0.1 : nil
                     )
                     for try await delta in stream {
                         guard recallRevision == AssistantStore.recallRevision else { throw CancellationError() }

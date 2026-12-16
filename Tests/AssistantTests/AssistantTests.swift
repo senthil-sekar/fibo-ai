@@ -1779,4 +1779,36 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(FiboAvatarStyle.ember.matchingPalette, .amber)
     }
 
+    func testResponseTuningFiltersNoisyMathRAGAndPlaceholderPrompts() async throws {
+        XCTAssertEqual(AssistantRules.lexicalScore(query: "what is 1 +2 ?", text: "1. Milk\n2. Eggs"), 0)
+        XCTAssertTrue(ConversationRouter.isSimpleMathQuery("what is 1 +2 ?"))
+        XCTAssertTrue(ConversationRouter.isWakeScheduleQuestion("What time do I wake up?"))
+        XCTAssertFalse(ConversationRouter.isWakeScheduleQuestion("What time should I wake up?"))
+        XCTAssertTrue(ConversationRouter.isDayPlanRequest("Help me make a simple plan for my day."))
+
+        XCTAssertGreaterThanOrEqual(Configuration.RAG.minRelevanceScore, 0.4)
+        XCTAssertFalse(Configuration.LLM.persona.contains("[User's Name]"))
+        XCTAssertFalse(Configuration.LLM.persona.contains("You wanted to know"))
+
+        let db = try container()
+        let emptyPlan = try AssistantStore.dayPlanReply(in: db.mainContext)
+        XCTAssertTrue(emptyPlan.contains("don’t have any tasks or reminders saved"))
+
+        let task = AssistantRecord(kind: .task, title: "Finish proposal", content: "Outline slides")
+        task.isConfirmed = true
+        task.dueDate = Date()
+        db.mainContext.insert(task)
+        try db.mainContext.save()
+        let populatedPlan = try AssistantStore.dayPlanReply(in: db.mainContext)
+        XCTAssertTrue(populatedPlan.contains("Finish proposal"))
+
+        let noisyFollowUps = """
+        How do I know the answer is 3 when I'm asked about the math problem?
+        Can you explain how addition works with negatives?
+        """
+        XCTAssertEqual(
+            ChatFollowUp.generated(from: noisyFollowUps).map(\.prompt),
+            ["Can you explain how addition works with negatives?"])
+    }
+
 }

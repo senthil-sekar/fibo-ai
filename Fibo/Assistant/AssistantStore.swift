@@ -28,6 +28,43 @@ enum AssistantStore {
         let scheduledTimes = times.map { "- \($0)" }.joined(separator: "\n")
         return "Your recurring wake-up reminders in Fibo:\n\(scheduledTimes)\n\nThese are reminder times, not a record of when you actually wake up."
     }
+
+    static func dayPlanReply(in context: ModelContext, now: Date = Date()) throws -> String {
+        let allRecords = try records(in: context)
+        let dueTasks = allRecords.filter {
+            $0.kind == RecordKind.task.rawValue && $0.isConfirmed && !$0.isCompleted
+                && (AssistantRules.isDue($0.dueDate, now: now)
+                    || ($0.schedule?.isEnabled == true && $0.schedule?.frequency != .once))
+        }
+        let openTasks = dueTasks.isEmpty
+            ? allRecords.filter { $0.kind == RecordKind.task.rawValue && $0.isConfirmed && !$0.isCompleted }
+            : dueTasks
+        let goals = allRecords.filter { $0.kind == RecordKind.goal.rawValue && $0.isConfirmed && !$0.isCompleted }
+
+        guard !openTasks.isEmpty || !goals.isEmpty else {
+            return "You don’t have any tasks or reminders saved for today yet. Tell me 1–3 things you want to focus on today (and any times you want a reminder), and I’ll put together a simple plan."
+        }
+
+        var lines: [String] = []
+        if !openTasks.isEmpty {
+            lines.append(dueTasks.isEmpty ? "Here are your open tasks in Fibo:" : "Here’s what you have lined up for today:")
+            for task in openTasks.prefix(5) {
+                if let schedule = task.schedule, schedule.isEnabled {
+                    lines.append("- \(task.title) (\(schedule.summaryText))")
+                } else if let due = task.dueDate {
+                    lines.append("- \(task.title) (\(due.formatted(date: .abbreviated, time: .shortened)))")
+                } else {
+                    lines.append("- \(task.title)")
+                }
+            }
+        }
+        if !goals.isEmpty {
+            let activeGoals = goals.prefix(3).map(\.title).joined(separator: ", ")
+            lines.append("Active goals: \(activeGoals).")
+        }
+        lines.append("Pick your top one or two to tackle first, or tell me what else you want to add today.")
+        return lines.joined(separator: "\n")
+    }
     static func excludedIDs(in context: ModelContext) -> Set<String> {
         let records = (try? records(in: context)) ?? []
         return Set(records.filter { $0.kind == "excluded" }.map(\.content))

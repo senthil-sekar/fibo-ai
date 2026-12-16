@@ -229,8 +229,31 @@ enum ConversationRouter {
 
     static func isWakeScheduleQuestion(_ message: String) -> Bool {
         let query = normalizedTokens(message).joined(separator: " ")
-        return query.range(of: #"^(?:(?:what time|when) (?:will|do) i wake up (?:every day|every morning|daily|on weekdays)|what(?:'s| is) my (?:(?:daily|recurring|usual) )?wake up (?:time|reminder|schedule))$"#,
+        return query.range(of: #"^(?:(?:what time|when) (?:will|do) i wake up(?: (?:every day|every morning|daily|on weekdays))?|what(?:'s| is) my (?:(?:daily|recurring|usual) )?wake up (?:time|reminder|schedule))$"#,
                            options: .regularExpression) != nil
+    }
+
+    static func isSimpleMathQuery(_ message: String) -> Bool {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard trimmed.range(of: #"\d"#, options: .regularExpression) != nil else { return false }
+        return trimmed.range(
+            of: #"^(?:(?:what(?:'s| is)|calculate|compute|evaluate|solve)\s+)?[-+]?\d+(?:\.\d+)?(?:\s*(?:\+|-|\*|x|×|/|÷|plus|minus|times|divided by)\s*[-+]?\d+(?:\.\d+)?)+[\s?=]*$"#,
+            options: .regularExpression
+        ) != nil
+    }
+
+    static func isDayPlanRequest(_ message: String) -> Bool {
+        let query = normalizedTokens(message).joined(separator: " ")
+        return [
+            "plan my day",
+            "help me plan my day",
+            "make a plan for my day",
+            "make a simple plan for my day",
+            "help me make a plan for my day",
+            "help me make a simple plan for my day",
+            "plan today",
+            "what should i do today",
+        ].contains(query)
     }
 
     static let draftStarterPrompt = "Help me draft a short message."
