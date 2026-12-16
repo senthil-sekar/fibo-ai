@@ -202,13 +202,22 @@ enum ConversationRouter {
         return .general
     }
 
-    static func directReply(for message: String) -> String? {
+    static func directReply(for message: String, now: Date = Date()) -> String? {
         if isGreeting(message) { return "Hi! What would you like to work on?" }
         if isCapabilitiesQuestion(message) {
             return "I can help you plan your day, draft or edit writing, find things you've saved, and set reminders. What would you like to try?"
         }
         if isDraftStarter(message) { return draftIntakeReply }
-        if normalizedTokens(message).joined(separator: " ") == "how do reminders work" {
+        let query = normalizedTokens(message).joined(separator: " ")
+        switch query {
+        case "what time is it", "what time is it now", "what time is it right now", "what's the current time", "what is the current time":
+            return "It’s \(now.formatted(date: .omitted, time: .shortened)) on your device."
+        case "what day is it", "what day is it today", "what day of the week is it", "what day of the week is today":
+            return "Today is \(now.formatted(.dateTime.weekday(.wide)))."
+        default:
+            break
+        }
+        if query == "how do reminders work" {
             return "Tell me what to remind you about and when, for example: Remind me tomorrow at 9 AM to water the plants. I’ll show you the details and ask you to confirm before saving."
         }
         let text = normalizedTokens(message).filter { !["fibo", "hey", "hi", "now", "right"].contains($0) }.joined(separator: " ")
@@ -216,6 +225,12 @@ enum ConversationRouter {
             return "I'm here with you, ready to help. Want to chat, work through a question, or get something done?"
         }
         return nil
+    }
+
+    static func isWakeScheduleQuestion(_ message: String) -> Bool {
+        let query = normalizedTokens(message).joined(separator: " ")
+        return query.range(of: #"^(?:(?:what time|when) (?:will|do) i wake up (?:every day|every morning|daily|on weekdays)|what(?:'s| is) my (?:(?:daily|recurring|usual) )?wake up (?:time|reminder|schedule))$"#,
+                           options: .regularExpression) != nil
     }
 
     static let draftStarterPrompt = "Help me draft a short message."

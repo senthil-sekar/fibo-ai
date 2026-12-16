@@ -354,6 +354,20 @@ final class FiboUITests: XCTestCase {
         XCTAssertFalse(app.buttons["ChatFollowUp-Confirm"].exists)
     }
 
+    func testWakeScheduleQuestionGetsDirectAnswerWithoutAModel() {
+        let app = launchLocalApp()
+        let field = app.textFields["Ask me anything..."]
+        field.tap()
+        field.typeText("What time will I wake up every day?")
+        let send = app.buttons["arrow.up.circle.fill"]
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
+        let response = app.staticTexts.containing(NSPredicate(
+            format: "label BEGINSWITH %@", "I don’t see a recurring wake-up reminder in Fibo.")).firstMatch
+        XCTAssertTrue(response.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Suggested next steps"].exists)
+    }
+
     func testChatReminderClarifiesTimeWithoutAModel() {
         let app = launchLocalApp()
         let field = app.textFields["Ask me anything..."]

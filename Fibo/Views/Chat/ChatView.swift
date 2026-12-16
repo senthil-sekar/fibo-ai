@@ -404,16 +404,18 @@ struct ChatView: View {
         guard !isLoading, isChatVisible, scenePhase == .active, !showingSettings, ragService.isReady,
               actions.suggestedReplies == nil, conversationStarters == nil,
               let last = messages.last(where: { !$0.isDetachedFromStore }), last.isAssistant,
-              !awaitsDraftDetails(last),
+              !skipsSuggestedFollowUps(last),
               last.suggestedFollowUps == nil, !last.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return nil
         }
         return last
     }
 
-    private func awaitsDraftDetails(_ reply: ChatMessage) -> Bool {
+    private func skipsSuggestedFollowUps(_ reply: ChatMessage) -> Bool {
         // The starter asks for input, including in older conversations that stored generated suggestions.
-        reply.content == ConversationRouter.draftIntakeReply || lastUserMessage.map(ConversationRouter.isDraftStarter) == true
+        if reply.content == ConversationRouter.draftIntakeReply { return true }
+        guard let prompt = lastUserMessage else { return false }
+        return ConversationRouter.isDraftStarter(prompt) || ConversationRouter.isWakeScheduleQuestion(prompt)
     }
 
     private func generateFollowUps(for reply: ChatMessage) async {
@@ -453,7 +455,7 @@ struct ChatView: View {
         }
 
         return VStack(alignment: .leading, spacing: 8) {
-            if awaitsDraftDetails(message) {
+            if skipsSuggestedFollowUps(message) {
                 EmptyView()
             } else if !suggestions.isEmpty {
                 Text(starters != nil ? "Try asking" : "Suggested next steps").font(.caption.weight(.medium)).foregroundStyle(.secondary)
@@ -569,7 +571,8 @@ struct ChatView: View {
                 }
                 .disabled((inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
                     || isLoading || followUpGeneration != nil || isImportingAttachments || !(ragService.isReady || actions.handlesLocalReminder(inputText)
-                        || GmailReadRequest(inputText)?.isLatestLookup == true || ConversationRouter.directReply(for: inputText) != nil))
+                        || GmailReadRequest(inputText)?.isLatestLookup == true || ConversationRouter.isWakeScheduleQuestion(inputText)
+                        || ConversationRouter.directReply(for: inputText) != nil))
             }
             .padding()
         }
@@ -596,6 +599,7 @@ struct ChatView: View {
         let isLatestEmailLookup = GmailReadRequest(userMessage)?.isLatestLookup == true
         let isPendingActionReply = suggestion != nil && !answersPreviousReply && actions.suggestedReplies != nil
         guard ragService.isReady || isLocalReminder || isLatestEmailLookup || isPendingActionReply
+                || ConversationRouter.isWakeScheduleQuestion(userMessage)
                 || ConversationRouter.directReply(for: userMessage) != nil else { return }
         clearCompanionFeedback()
         voiceDraftPrefix = nil
@@ -682,6 +686,8 @@ struct ChatView: View {
                     accumulated = refusal
                 } else if let direct = ConversationRouter.directReply(for: userMessage) {
                     accumulated = direct
+                } else if ConversationRouter.isWakeScheduleQuestion(userMessage) {
+                    accumulated = try AssistantStore.wakeScheduleReply(in: modelContext)
                 } else if allowChatActions, !usesPreviousReply, gmailRequest == nil, driveRequest == nil, attachmentIDs.isEmpty,
                           isLocalReminder || !ConversationRouter.isExplicitSearchRequest(userMessage),
                           let reply = try await actions.respond(to: userMessage, in: modelContext, planner: { prompt, message in

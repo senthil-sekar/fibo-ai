@@ -27,6 +27,10 @@ check(!ConversationRouter.isExplicitSearchRequest("Draft a note that says: searc
 check(ConversationRouter.isWritingTurn(.followUp, after: draft), "short draft refinements stay local")
 check(ConversationRouter.answersDraftIntake("For my manager. I need Friday off.", after: ConversationRouter.draftIntakeReply), "recipient and topic continue drafting")
 check(!ConversationRouter.answersDraftIntake("What's the weather today?", after: ConversationRouter.draftIntakeReply), "new questions still use their own route")
+check(ConversationRouter.isWakeScheduleQuestion("What time will I wake up every day?"), "wake schedule uses the local read path")
+check(!ConversationRouter.isWakeScheduleQuestion("What time should I wake up every day?"), "advice isn't a saved schedule lookup")
+check(ConversationRouter.directReply(for: "What day of the week is it?")?.hasPrefix("Today is ") == true, "weekday comes from device")
+check(ConversationRouter.directReply(for: "What time is it right now?")?.hasSuffix("on your device.") == true, "clock comes from device")
 check(ConversationRouter.fallbackSearchQuery(from: "Search Wikipedia for Ada Lovelace") == "ada lovelace", "fallback strips wiki prefix")
 check(ConversationRouter.fallbackSearchQuery(from: "Who was Alan Turing?") == "alan turing", "fallback strips question prefix")
 for s in ["what are you doing", "what are doing you", "Hey Fibo, what are you doing right now?"] {

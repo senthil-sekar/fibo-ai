@@ -12,6 +12,22 @@ enum AssistantStore {
         try context.fetch(
             FetchDescriptor<AssistantRecord>(sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]))
     }
+
+    static func wakeScheduleReply(in context: ModelContext) throws -> String {
+        let wakeTitles: Set<String> = ["wake up", "wakeup", "wake up reminder", "wake up alarm", "morning alarm"]
+        let schedules = try records(in: context).compactMap { record -> ScheduleRule? in
+            guard record.kind == RecordKind.task.rawValue, record.isConfirmed, !record.isCompleted,
+                  wakeTitles.contains(ConversationRouter.normalizedTokens(record.title).joined(separator: " ")),
+                  let rule = record.schedule, rule.isEnabled, rule.frequency != .once else { return nil }
+            return rule
+        }
+        let times = Set(schedules.map(\.summaryText)).sorted()
+        guard !times.isEmpty else {
+            return "I don’t see a recurring wake-up reminder in Fibo. For a one-time reminder, you can say, “Remind me tomorrow at 7 AM to wake up.”"
+        }
+        let scheduledTimes = times.map { "- \($0)" }.joined(separator: "\n")
+        return "Your recurring wake-up reminders in Fibo:\n\(scheduledTimes)\n\nThese are reminder times, not a record of when you actually wake up."
+    }
     static func excludedIDs(in context: ModelContext) -> Set<String> {
         let records = (try? records(in: context)) ?? []
         return Set(records.filter { $0.kind == "excluded" }.map(\.content))

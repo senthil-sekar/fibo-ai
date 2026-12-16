@@ -1563,6 +1563,26 @@ final class AssistantTests: XCTestCase {
         XCTAssertFalse(result?.text.contains("School") == true)
     }
 
+    func testWakeScheduleOnlyReportsActiveRecurringWakeReminders() throws {
+        let db = try container()
+        let context = db.mainContext
+        let wakeUp = AssistantRecord(kind: .task, title: "Wake up")
+        wakeUp.schedule = ScheduleRule(frequency: .once, hour: 6)
+        let unrelated = AssistantRecord(kind: .task, title: "Water the plants")
+        unrelated.schedule = ScheduleRule(frequency: .daily, hour: 8)
+        context.insert(wakeUp)
+        context.insert(unrelated)
+        XCTAssertTrue(try AssistantStore.wakeScheduleReply(in: context).contains("I don’t see a recurring wake-up reminder"))
+
+        let daily = ScheduleRule(frequency: .daily, hour: 7, minute: 30)
+        wakeUp.schedule = daily
+        let reply = try AssistantStore.wakeScheduleReply(in: context)
+        XCTAssertTrue(reply.contains(daily.summaryText))
+        XCTAssertFalse(reply.contains(try XCTUnwrap(unrelated.schedule).summaryText))
+        wakeUp.isCompleted = true
+        XCTAssertTrue(try AssistantStore.wakeScheduleReply(in: context).contains("I don’t see a recurring wake-up reminder"))
+    }
+
     func testScheduleRulePersistsThroughStoreAndBackupRoundTrip() async throws {
         let db = try container()
         RAGService.shared.configure(modelContext: db.mainContext)

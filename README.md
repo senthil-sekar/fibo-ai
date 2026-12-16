@@ -71,6 +71,8 @@ Fibo previews a proposed write. Say **“yes”** or **“save it”** to confir
 
 Common actions, such as asking for a reminder today or tomorrow, work without a downloaded model. If the time is missing, Fibo asks for it before showing a preview. For more flexible wording, the selected model proposes an operation and validated Swift code performs it after confirmation. Chat does not automatically send email, connect accounts, or import files. Exports to Apple Calendar or Reminders have a separate review screen.
 
+Ask “What’s my wake-up schedule?” to check recurring wake-up reminders saved in Fibo. This shows scheduled times, not when you actually woke up. Basic questions about today’s weekday or the current time use your device clock.
+
 ### Bring your files into the conversation
 
 Use **+ → Choose files** or **Photo Library** in Chat to select up to **four attachments**:
