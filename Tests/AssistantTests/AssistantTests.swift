@@ -1811,4 +1811,48 @@ final class AssistantTests: XCTestCase {
             ["Can you explain how addition works with negatives?"])
     }
 
+    @MainActor
+    func testDriveServiceStoresTokensInKeychainAndMigratesLegacyDefaults() throws {
+        let suiteName = "com.fibo.tests.drive.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let account = "drive-test-\(UUID().uuidString)"
+        defer {
+            try? KeychainService.shared.deleteAllTokens(for: account)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        defaults.set("legacy-access", forKey: "google_drive_token")
+        defaults.set("legacy-refresh", forKey: "google_drive_refresh_token")
+
+        let migrated = DriveService(keychainAccount: account, legacyDefaults: defaults)
+        XCTAssertTrue(migrated.isAuthenticated)
+        XCTAssertNil(defaults.string(forKey: "google_drive_token"))
+        XCTAssertNil(defaults.string(forKey: "google_drive_refresh_token"))
+        XCTAssertEqual(
+            try KeychainService.shared.retrieveToken(for: account, type: .accessToken),
+            "legacy-access")
+        XCTAssertEqual(
+            try KeychainService.shared.retrieveToken(for: account, type: .refreshToken),
+            "legacy-refresh")
+
+        migrated.applyTokens(accessToken: "fresh-access", refreshToken: "fresh-refresh")
+        XCTAssertNil(defaults.string(forKey: "google_drive_token"))
+
+        let reloaded = DriveService(keychainAccount: account, legacyDefaults: defaults)
+        XCTAssertTrue(reloaded.isAuthenticated)
+        XCTAssertEqual(
+            try KeychainService.shared.retrieveToken(for: account, type: .accessToken),
+            "fresh-access")
+        XCTAssertEqual(
+            try KeychainService.shared.retrieveToken(for: account, type: .refreshToken),
+            "fresh-refresh")
+
+        reloaded.disconnect()
+        XCTAssertFalse(reloaded.isAuthenticated)
+        XCTAssertThrowsError(
+            try KeychainService.shared.retrieveToken(for: account, type: .accessToken))
+        XCTAssertThrowsError(
+            try KeychainService.shared.retrieveToken(for: account, type: .refreshToken))
+    }
+
 }

@@ -41,5 +41,7 @@
 	<array>
 		<string>com.fibo.personalai.schedule-refresh</string>
 	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 </dict>
 </plist>

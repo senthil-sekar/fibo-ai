@@ -27,12 +27,26 @@ class DriveService: NSObject, ObservableObject {
     
     private let tokenKey = "google_drive_token"
     private let refreshTokenKey = "google_drive_refresh_token"
+    private let keychainAccount: String
+    private let keychain: KeychainService
+    private let legacyDefaults: UserDefaults
     
     // PKCE code verifier for secure OAuth
     private var codeVerifier: String?
     
     // MARK: - Initialization
-    override init() {
+    override convenience init() {
+        self.init(keychainAccount: "google_drive")
+    }
+
+    init(
+        keychainAccount: String,
+        keychain: KeychainService = .shared,
+        legacyDefaults: UserDefaults = .standard
+    ) {
+        self.keychainAccount = keychainAccount
+        self.keychain = keychain
+        self.legacyDefaults = legacyDefaults
         super.init()
         loadSavedToken()
     }
@@ -165,35 +179,75 @@ class DriveService: NSObject, ObservableObject {
         }
         
         let tokenResponse = try JSONDecoder().decode(DriveTokenResponse.self, from: data)
-        
-        accessToken = tokenResponse.access_token
-        refreshToken = tokenResponse.refresh_token
-        
-        saveTokens()
+        applyTokens(accessToken: tokenResponse.access_token, refreshToken: tokenResponse.refresh_token)
     }
     
     func disconnect() {
         accessToken = nil
         refreshToken = nil
         isAuthenticated = false
-        
-        UserDefaults.standard.removeObject(forKey: tokenKey)
-        UserDefaults.standard.removeObject(forKey: refreshTokenKey)
+
+        try? keychain.deleteAllTokens(for: keychainAccount)
+        legacyDefaults.removeObject(forKey: tokenKey)
+        legacyDefaults.removeObject(forKey: refreshTokenKey)
+    }
+
+    func applyTokens(
+        accessToken: String,
+        refreshToken: String?,
+        preserveExistingRefreshToken: Bool = false
+    ) {
+        self.accessToken = accessToken
+        if let refreshToken {
+            self.refreshToken = refreshToken
+        } else if !preserveExistingRefreshToken {
+            self.refreshToken = nil
+        }
+        self.isAuthenticated = true
+        saveTokens()
     }
     
     private func loadSavedToken() {
-        accessToken = UserDefaults.standard.string(forKey: tokenKey)
-        refreshToken = UserDefaults.standard.string(forKey: refreshTokenKey)
+        accessToken = try? keychain.retrieveToken(for: keychainAccount, type: .accessToken)
+        refreshToken = try? keychain.retrieveToken(for: keychainAccount, type: .refreshToken)
+
+        // Migrate any tokens saved in UserDefaults by earlier builds, then scrub them.
+        if accessToken == nil, let legacyAccess = legacyDefaults.string(forKey: tokenKey) {
+            if (try? keychain.saveToken(legacyAccess, for: keychainAccount, type: .accessToken)) != nil {
+                accessToken = legacyAccess
+                legacyDefaults.removeObject(forKey: tokenKey)
+            }
+        } else if accessToken != nil {
+            legacyDefaults.removeObject(forKey: tokenKey)
+        }
+
+        if refreshToken == nil, let legacyRefresh = legacyDefaults.string(forKey: refreshTokenKey) {
+            if (try? keychain.saveToken(legacyRefresh, for: keychainAccount, type: .refreshToken)) != nil {
+                refreshToken = legacyRefresh
+                legacyDefaults.removeObject(forKey: refreshTokenKey)
+            }
+        } else if refreshToken != nil {
+            legacyDefaults.removeObject(forKey: refreshTokenKey)
+        }
+
         isAuthenticated = accessToken != nil
     }
     
     private func saveTokens() {
-        if let accessToken = accessToken {
-            UserDefaults.standard.set(accessToken, forKey: tokenKey)
+        if let accessToken {
+            try? keychain.saveToken(accessToken, for: keychainAccount, type: .accessToken)
+        } else {
+            try? keychain.deleteToken(for: keychainAccount, type: .accessToken)
         }
-        if let refreshToken = refreshToken {
-            UserDefaults.standard.set(refreshToken, forKey: refreshTokenKey)
+
+        if let refreshToken {
+            try? keychain.saveToken(refreshToken, for: keychainAccount, type: .refreshToken)
+        } else {
+            try? keychain.deleteToken(for: keychainAccount, type: .refreshToken)
         }
+
+        legacyDefaults.removeObject(forKey: tokenKey)
+        legacyDefaults.removeObject(forKey: refreshTokenKey)
     }
     
     private func refreshAccessToken() async throws {
@@ -230,9 +284,10 @@ class DriveService: NSObject, ObservableObject {
         let tokenResponse = try JSONDecoder().decode(DriveTokenResponse.self, from: data)
         try Task.checkCancellation()
         guard isAuthenticated else { throw DriveError.notAuthenticated }
-        accessToken = tokenResponse.access_token
-        if let refresh = tokenResponse.refresh_token { self.refreshToken = refresh }
-        saveTokens()
+        applyTokens(
+            accessToken: tokenResponse.access_token,
+            refreshToken: tokenResponse.refresh_token,
+            preserveExistingRefreshToken: true)
     }
     
     // MARK: - On-demand reads

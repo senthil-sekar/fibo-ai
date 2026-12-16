@@ -12,6 +12,7 @@
 		CA7100000000000000000051 /* AvatarPortrait.metal in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000052; };
 		CA7100000000000000000053 /* AvatarLimbGesture.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000054; };
 		CA7100000000000000000055 /* FiboCreature.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000056; };
+		CA7100000000000000000061 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000062 /* PrivacyInfo.xcprivacy */; };
 		CA7100000000000000000011 = {isa = PBXBuildFile; fileRef = CA7100000000000000000012; };
 		CA7100000000000000000013 = {isa = PBXBuildFile; fileRef = CA7100000000000000000014; };
 		CA7100000000000000000041 = {isa = PBXBuildFile; fileRef = CA7100000000000000000042; };
@@ -89,6 +90,7 @@ C00000000000000000000001 = {isa = PBXBuildFile; fileRef = C000000000000000000000
 		CA7100000000000000000052 /* AvatarPortrait.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Fibo/Views/Chat/AvatarPortrait.metal; sourceTree = SOURCE_ROOT; };
 		CA7100000000000000000054 /* AvatarLimbGesture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Views/Chat/AvatarLimbGesture.swift; sourceTree = SOURCE_ROOT; };
 		CA7100000000000000000056 /* FiboCreature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Views/Chat/FiboCreature.swift; sourceTree = SOURCE_ROOT; };
+		CA7100000000000000000062 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		CA7100000000000000000012 = {isa = PBXFileReference; lastKnownFileType = file; path = "Tests/Fixtures/chat-attachment.docx"; sourceTree = SOURCE_ROOT; };
 		CA7100000000000000000014 = {isa = PBXFileReference; lastKnownFileType = file; path = "Tests/Fixtures/chat-attachment.doc"; sourceTree = SOURCE_ROOT; };
 		CA7100000000000000000042 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Assistant/GoldenResponseEvaluation.swift; sourceTree = SOURCE_ROOT; };
@@ -259,6 +261,7 @@ A00000000000000000000002,
 				E01234570006 /* Services */,
 				E01234570007 /* Utilities */,
 				E01234560103 /* Assets.xcassets */,
+				CA7100000000000000000062 /* PrivacyInfo.xcprivacy */,
 			);
 			path = Fibo;
 			sourceTree = "<group>";
@@ -459,6 +462,7 @@ B00000000000000000000004,
 			buildActionMask = 2147483647;
 			files = (
 				E01234562003 /* Assets.xcassets in Resources */,
+				CA7100000000000000000061 /* PrivacyInfo.xcprivacy in Resources */,
 				CA7100000000000000000043,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
