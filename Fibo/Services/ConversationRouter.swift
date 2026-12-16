@@ -191,7 +191,8 @@ enum ConversationRouter {
         let text = tokens.joined(separator: " ")
         if isWritingRequest(text) { return .writing }
         if ["continue", "go on", "tell me more", "more", "explain more", "why", "basics"].contains(text)
-            || tokens.contains(where: anaphora.contains) && tokens.count <= 8 {
+            || (tokens.contains(where: anaphora.contains) && tokens.count <= 8)
+            || ["near me", "for me", "where i live", "where i work"].contains(where: text.contains) {
             return .followUp
         }
         let words = Set(tokens)
@@ -331,16 +332,20 @@ enum ConversationRouter {
     static func needsCurrentInformation(_ message: String) -> Bool {
         let tokens = normalizedTokens(message)
         let words = Set(tokens)
-        let liveWords: Set<String> = [
-            "latest", "current", "currently", "news", "weather", "forecast",
-            "today", "tonight", "price", "prices", "score", "scores",
-            "stock", "stocks", "live", "president", "ceo", "breaking", "recent",
+        let alwaysLiveWords: Set<String> = [
+            "weather", "forecast", "news", "breaking",
         ]
-        if !words.isDisjoint(with: liveWords) { return true }
+        if !words.isDisjoint(with: alwaysLiveWords) { return true }
         let text = tokens.joined(separator: " ")
         let livePhrases = [
             "search the web", "search online", "web search", "live search",
-            "look up online", "look it up online", "find online", "right now",
+            "look up online", "look it up online", "find online",
+            "latest ", "stock price", "share price", "stock market",
+            "current price", "current score", "current president", "current ceo",
+            "who is the president", "who is the ceo", "live score", "live scores",
+            "live stream", "live updates", "today's weather", "weather today",
+            "today's news", "news today", "tonight's game", "tonight's score",
+            "right now",
         ]
         return livePhrases.contains(where: text.contains)
     }

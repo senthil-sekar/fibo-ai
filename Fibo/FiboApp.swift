@@ -6,6 +6,7 @@
 //
 
 import BackgroundTasks
+import OSLog
 import SwiftData
 import SwiftUI
 import UserNotifications
@@ -75,6 +76,38 @@ struct FiboApp: App {
                 .tint(palette.accent)
                 .environment(\.fiboPalette, palette)
                 .onAppear {
+                    #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("--run-golden-eval") {
+                        Task { @MainActor in
+                            let path = Configuration.LocalModel.path
+                            NSLog("GOLDEN_EVAL_START modelPath=%@", path)
+                            print("GOLDEN_EVAL_START modelPath=\(path)")
+                            fflush(stdout)
+                            do {
+                                let report = try await GoldenResponseEvaluation.run(modelPath: path)
+                                let summary = "GOLDEN_EVAL_SUMMARY model=\(report.model) passed=\(report.passed)/\(report.total)"
+                                NSLog("%@", summary)
+                                print(summary)
+                                for item in report.cases {
+                                    let statusText = item.issues.isEmpty ? "PASS" : "FAIL: " + item.issues.joined(separator: "; ")
+                                    let resp = (item.response ?? "<nil>").replacingOccurrences(of: "\n", with: " ⏎ ")
+                                    let line = "CASE[\(item.id)] \(statusText) (\(String(format: "%.2f", item.seconds))s) :: \(resp)"
+                                    NSLog("%@", line)
+                                    print(line)
+                                }
+                                fflush(stdout)
+                                try? await Task.sleep(for: .seconds(2))
+                                exit(0)
+                            } catch {
+                                NSLog("GOLDEN_EVAL_ERROR: %@", error.localizedDescription)
+                                print("GOLDEN_EVAL_ERROR: \(error.localizedDescription)")
+                                fflush(stdout)
+                                try? await Task.sleep(for: .seconds(2))
+                                exit(1)
+                            }
+                        }
+                    }
+                    #endif
                     FiboNotificationDelegate.shared.onOpenSchedule = {
                         appState.selectedTab = .today
                         Task { @MainActor in

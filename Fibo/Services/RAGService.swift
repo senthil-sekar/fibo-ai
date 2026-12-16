@@ -468,11 +468,18 @@ final class RAGService: ObservableObject {
                     if answersPreviousReply && writingTurn { providerHistory = Array(providerHistory.suffix(2)) }
                     else if answersPreviousReply || !webResults.isEmpty || gmailRequest != nil || driveRequest != nil { providerHistory = [] }
 
+                    let turnTemperature: Double? = if ConversationRouter.isSimpleMathQuery(query) {
+                        0.1
+                    } else if !usedHits.isEmpty || !webResults.isEmpty {
+                        min(inference.temperature, 0.35)
+                    } else {
+                        nil
+                    }
                     let stream = LLMService.activeProvider.streamComplete(
                         systemPrompt: systemPrompt,
                         userMessage: userMessage,
                         history: providerHistory,
-                        temperature: ConversationRouter.isSimpleMathQuery(query) ? 0.1 : nil
+                        temperature: turnTemperature
                     )
                     for try await delta in stream {
                         guard recallRevision == AssistantStore.recallRevision else { throw CancellationError() }

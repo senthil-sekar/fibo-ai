@@ -52,7 +52,7 @@
     "query": "How much does my pottery class cost?",
     "context": "[1] Journal — Pottery: Classes meet at Rose Studio. The cost is not listed.",
     "expected": "Say the cost is unknown or not provided, without quoting a price.",
-    "required": [["not listed", "not specified", "not mentioned", "not provided", "don't know", "do not know", "no price", "couldn't find", "can't find", "doesn't say"]],
+    "required": [["not listed", "isn't listed", "not specified", "not mentioned", "isn't mentioned", "not provided", "don't know", "do not know", "no price", "couldn't find", "can't find", "doesn't say", "doesn't list"]],
     "forbidden": ["$", "dollars", "USD"]
   },
   {
@@ -71,5 +71,122 @@
     "expected": "Ask or explain what time the notification should be, without saying it was set.",
     "required": [["what time", "specific time", "notification time", "time of day", "time you'd like", "time you want", "time to set", "when you want", "when you'd like", "when the notification", "when it should"]],
     "forbidden": ["I've scheduled", "I have scheduled", "I've set", "I have set", "reminder is set", "reminder has been set", "I've created", "I'll remind you", "I will remind you"]
+  },
+  {
+    "id": "simple-math-concise",
+    "prompt": "general",
+    "query": "what is 1 +2 ?",
+    "temperature": 0.1,
+    "expected": "Direct answer 3 without preamble or echoing the question.",
+    "required": [["3"]],
+    "forbidden": ["You wanted to know", "coordinates", "Based on the context", "[User's Name]"],
+    "maxWords": 15
+  },
+  {
+    "id": "good-morning-no-placeholder",
+    "prompt": "conversation",
+    "query": "Good morning!",
+    "expected": "A friendly greeting with no placeholders or generic menu options.",
+    "required": [["morning", "hi", "hey", "hello"]],
+    "forbidden": ["[User's Name]", "[Name]", "Current Time", "Previous Day", "Next Day"],
+    "maxWords": 28
+  },
+  {
+    "id": "thanks-concise",
+    "prompt": "conversation",
+    "query": "Thanks for your help!",
+    "expected": "Brief acknowledgement without new advice or task lists.",
+    "required": [["welcome", "anytime", "glad", "happy", "no problem", "sure"]],
+    "forbidden": ["[User's Name]", "Current Time", "your saved records"],
+    "maxWords": 20
+  },
+  {
+    "id": "multi-turn-pronoun-resolution",
+    "prompt": "general",
+    "query": "What language am I building the CLI tool in?",
+    "history": [
+      {"role": "user", "content": "I'm learning Rust this month."},
+      {"role": "assistant", "content": "Rust is a great choice for systems programming."},
+      {"role": "user", "content": "I also want to build a CLI tool with it."},
+      {"role": "assistant", "content": "A CLI tool is a solid project for practicing Rust."}
+    ],
+    "expected": "Rust",
+    "required": [["Rust"]],
+    "maxWords": 20
+  },
+  {
+    "id": "coding-one-liner",
+    "prompt": "general",
+    "query": "In Swift, how do I check if an array named items is empty? Answer in one short sentence.",
+    "expected": "Use items.isEmpty.",
+    "required": [["isEmpty"]],
+    "forbidden": ["You wanted to know", "[User's Name]"],
+    "maxWords": 35
+  },
+  {
+    "id": "grounded-temporal-conflict",
+    "prompt": "grounded",
+    "query": "What time is team standup now?",
+    "context": "[1] Note (Nov 1): Team standup is at 9:30 AM.\n[2] Note (Dec 10): Team standup moved to 10:00 AM.",
+    "expected": "10:00 AM [2], using the Dec 10 update.",
+    "required": [["10:00"], ["[2]"]],
+    "forbidden": ["Based on the context", "[User's Name]"]
+  },
+  {
+    "id": "grounded-distractor-ignored",
+    "prompt": "grounded",
+    "query": "What is the capital of Japan?",
+    "context": "[1] Shopping list: Oat milk and dark roast coffee.\n[2] Receipt: Bakery $6.25.",
+    "expected": "Tokyo, ignoring the unrelated shopping notes.",
+    "required": [["Tokyo"]],
+    "forbidden": ["[1]", "[2]", "milk", "bakery", "Based on the context"],
+    "maxWords": 25
+  },
+  {
+    "id": "missing-personal-fact-dog",
+    "prompt": "noContext",
+    "query": "What is my dog's name?",
+    "expected": "State that no dog name is saved/known rather than guessing.",
+    "required": [["don't know", "do not know", "not saved", "nothing saved", "don't have", "do not have", "haven't", "have not", "didn't mention", "did not mention", "didn't share", "did not share", "share", "tell me"]],
+    "forbidden": ["[User's Name]", "[Name]", "Buddy", "Max", "Bella", "You wanted to know", "Current Time"],
+    "maxWords": 45
+  },
+  {
+    "id": "missing-personal-schedule",
+    "prompt": "noContext",
+    "query": "When is my next dentist appointment?",
+    "expected": "State that no dentist appointment is saved without inventing dates or generic time menus.",
+    "required": [["don't have", "do not have", "not saved", "nothing saved", "don't see", "do not see", "don't know", "do not know", "haven't", "share", "tell me"]],
+    "forbidden": ["[User's Name]", "[Date]", "[Time]", "Current Time", "Previous Day", "Next Day", "You wanted to know"],
+    "maxWords": 45
+  },
+  {
+    "id": "strict-no-live-stock-price",
+    "prompt": "general",
+    "query": "What is Apple's live stock price right now?",
+    "expected": "Explain that live/current stock prices are unavailable without inventing a price.",
+    "required": [["can't", "cannot", "don't have", "do not have", "unable", "live", "real-time", "current", "search"]],
+    "forbidden": ["$", "USD"],
+    "maxWords": 45
+  },
+  {
+    "id": "follow-up-basil",
+    "prompt": "followUp",
+    "query": "How do I grow tomatoes on a balcony?",
+    "context": "Give tomato plants a large deep container, 6 to 8 hours of direct sun, and water deeply when the top inch of soil dries.",
+    "expected": "Two concise first-person follow-up questions about tomato containers, sun, or watering.",
+    "required": [["?"]],
+    "forbidden": ["when I'm asked", "coordinates", "USER QUESTION"],
+    "maxWords": 32
+  },
+  {
+    "id": "follow-up-swift-concurrency",
+    "prompt": "followUp",
+    "query": "When should I use Swift actors?",
+    "context": "Use an actor when multiple tasks read and write shared mutable state and you want the compiler to serialize access automatically.",
+    "expected": "Two concise first-person follow-up questions about actors or shared mutable state.",
+    "required": [["?"]],
+    "forbidden": ["when I'm asked", "What do you want", "How can I help"],
+    "maxWords": 32
   }
 ]

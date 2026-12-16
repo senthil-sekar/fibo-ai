@@ -4,7 +4,7 @@ import SwiftUI
 @MainActor
 enum GoldenResponseEvaluation {
     struct Fixture: Decodable {
-        enum Prompt: String, Decodable { case conversation, general, grounded, attachment }
+        enum Prompt: String, Decodable { case conversation, general, grounded, attachment, noContext, followUp }
 
         let id: String
         let prompt: Prompt
@@ -15,6 +15,7 @@ enum GoldenResponseEvaluation {
         let required: [[String]]
         let forbidden: [String]?
         let maxWords: Int?
+        let temperature: Double?
 
         var systemPrompt: String {
             switch prompt {
@@ -22,10 +23,20 @@ enum GoldenResponseEvaluation {
             case .general: Configuration.LLM.persona
             case .grounded: Configuration.LLM.groundedPrompt
             case .attachment: Configuration.LLM.attachmentPrompt
+            case .noContext: Configuration.LLM.noContextPrompt
+            case .followUp: ChatFollowUp.suggestionPrompt
             }
         }
 
+        var effectiveHistory: [[String: String]] {
+            if let history { return history }
+            return prompt == .followUp ? ChatFollowUp.suggestionExample : []
+        }
+
         var modelInput: String {
+            if prompt == .followUp {
+                return "Question: \(query)\nAnswer: \(context ?? "")"
+            }
             guard let context else { return query }
             return "CONTEXT:\n\(context)\n\nQUESTION: \(query)"
         }
@@ -46,6 +57,15 @@ enum GoldenResponseEvaluation {
             if let maxWords {
                 let actual = text.split(whereSeparator: \.isWhitespace).count
                 if actual > maxWords { result.append("Too long: \(actual) words (limit \(maxWords))") }
+            }
+            if prompt == .followUp {
+                let parsed = ChatFollowUp.generated(
+                    from: answer,
+                    excludingOriginalQuestion: query,
+                    excludingAssistantReply: context)
+                if parsed.isEmpty {
+                    result.append("No valid follow-up questions parsed")
+                }
             }
             return result
         }
@@ -93,9 +113,15 @@ enum GoldenResponseEvaluation {
             var response: String?
             var issues: [String] = []
             do {
+                let defaultTemperature: Double? = switch fixture.prompt {
+                case .followUp: 0.2
+                case .grounded, .attachment: min(inference.temperature, 0.35)
+                default: nil
+                }
                 let answer = try await provider.complete(
                     systemPrompt: fixture.systemPrompt, userMessage: fixture.modelInput,
-                    history: fixture.history ?? [])
+                    history: fixture.effectiveHistory, maxOutputTokens: nil,
+                    temperature: fixture.temperature ?? defaultTemperature)
                 response = answer
                 issues = fixture.issues(in: answer)
             } catch is CancellationError {
