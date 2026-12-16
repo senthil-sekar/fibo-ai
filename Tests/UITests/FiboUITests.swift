@@ -585,6 +585,8 @@ final class FiboUITests: XCTestCase {
         XCTAssertTrue(avatarRow.isHittable, "Expected SettingsFiboAvatarRow in Settings:\n\(app.debugDescription)")
         avatarRow.tap()
         XCTAssertTrue(app.navigationBars["Fibo Avatar"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["AvatarStyleRow_loopSpirit"].exists)
+        app.buttons["AvatarStyleRow_drift"].tap()
 
         let emberRow = app.buttons["AvatarStyleRow_ember"]
         reveal(emberRow, in: app)
@@ -600,6 +602,8 @@ final class FiboUITests: XCTestCase {
         XCTAssertTrue(backButton.waitForExistence(timeout: 5))
         backButton.tap()
         XCTAssertTrue(app.staticTexts["Ember"].waitForExistence(timeout: 5))
+        let palette = app.descendants(matching: .any)["SettingsColorPalette"].firstMatch
+        XCTAssertEqual(palette.value as? String, "Amber")
 
         if app.buttons["Done"].exists {
             app.buttons["Done"].tap()

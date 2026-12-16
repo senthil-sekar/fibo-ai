@@ -360,7 +360,7 @@ struct SettingsView: View {
     @Query private var allDocuments: [DriveDocument]
 
     @AppStorage("strictLocalMode") private var strictLocal = true
-    @AppStorage(FiboPalette.storageKey) private var palette: FiboPalette = .indigo
+    @AppStorage(FiboPalette.storageKey) private var palette = FiboPalette.defaultPalette
     @AppStorage("appLockEnabled") private var appLockEnabled = false
     @State private var confirmConnected = false
     #if DEBUG

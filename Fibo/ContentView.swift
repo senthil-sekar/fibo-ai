@@ -12,6 +12,7 @@ enum FiboPalette: String, CaseIterable, Identifiable {
     case sky, teal, violet, ruby, amber, slate
 
     static let storageKey = "fiboColorPalette"
+    static let defaultPalette = FiboAvatarStyle.defaultStyle.matchingPalette
     var id: Self { self }
     var title: String { rawValue.capitalized }
 
@@ -48,7 +49,7 @@ enum FiboPalette: String, CaseIterable, Identifiable {
 }
 
 private struct FiboPaletteKey: EnvironmentKey {
-    static let defaultValue = FiboPalette.indigo
+    static let defaultValue = FiboPalette.defaultPalette
 }
 
 extension EnvironmentValues {

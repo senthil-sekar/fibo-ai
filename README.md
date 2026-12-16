@@ -12,9 +12,31 @@ Start with a conversation. Add a skill, record a journal entry, ask about a docu
 
 **Fibo by Senthil Sekar** · Built with SwiftUI, SwiftData, and MLX.
 
-[Features](#what-fibo-can-do) · [Demo](#see-fibo-in-action) · [Get started](#get-started) · [Privacy](#privacy-and-ai-modes) · [Development](#development) · [License](#license)
+[Meet Fibo](#meet-fibo) · [Features](#what-fibo-can-do) · [Demo](#see-fibo-in-action) · [Get started](#get-started) · [Privacy](#privacy-and-ai-modes) · [How it works](#how-it-works) · [Development](#development) · [License](#license)
+
+## Meet Fibo
+
+Fibo is a personal AI assistant for the things you want to remember and get done. Choose a companion that feels right to you. Every avatar is the same Fibo underneath, with the same tools and the same conversation.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/avatars/drift.png" alt="Drift" width="96" height="96"/><br/><strong>Drift</strong> (default)<br/>A lavender jellyfish</td>
+    <td align="center"><img src="Fibo/Assets.xcassets/FiboAvatarSpirit.imageset/avatar_spirit.jpg" alt="Spirit" width="96" height="96"/><br/><strong>Spirit</strong><br/>A scarf-wearing companion</td>
+    <td align="center"><img src="Fibo/Assets.xcassets/FiboAvatarKitsune.imageset/avatar_kitsune.jpg" alt="Kitsune" width="96" height="96"/><br/><strong>Kitsune</strong><br/>An indigo guardian fox</td>
+    <td align="center"><img src="Fibo/Assets.xcassets/FiboAvatarNano.imageset/avatar_nano.jpg" alt="Nano" width="96" height="96"/><br/><strong>Nano</strong><br/>A tiny robot with a violet halo</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="Fibo/Assets.xcassets/FiboAvatarSage.imageset/avatar_sage.jpg" alt="Sage" width="96" height="96"/><br/><strong>Sage</strong><br/>An origami owl with round glasses</td>
+    <td align="center"><img src="docs/avatars/sprout.png" alt="Sprout" width="96" height="96"/><br/><strong>Sprout</strong><br/>A mint-green seedling</td>
+    <td align="center"><img src="docs/avatars/ember.png" alt="Ember" width="96" height="96"/><br/><strong>Ember</strong><br/>A coral hatchling dragon</td>
+  </tr>
+</table>
+
+Fibo starts with **Drift** and the **Violet** palette. Choose a different companion in **Settings → Appearance → Fibo Avatar** to apply its matching palette. You can still pick any of the 10 options under **Color palette** without changing your avatar. These preferences are saved on your device and don’t change your system’s light or dark mode.
 
 ## What Fibo can do
+
+Start in **Chat** to think something through, ask about your files, or capture a thought. Open **Today** to see what’s due and what you have planned, or **Library** to revisit your saved memories, journal entries, files, and drafts.
 
 | Feature | What you get |
 |---|---|
@@ -30,30 +52,7 @@ Start with a conversation. Add a skill, record a journal entry, ask about a docu
 | **Reviewed native actions** | Review exact fields and destination before exporting a calendar event or reminder. |
 | **Privacy and recovery** | Strict Local controls, app lock, notification-preview controls, and encrypted backup/restore with a portable recovery key. |
 
-### Meet Fibo
-
-<p align="center">
-  <img src="docs/screenshots/demo-2026-12-15/fibo-avatar.gif" alt="Fibo’s purple loop companion waving hello" width="112" height="112"/>
-</p>
-
-Fibo’s companion greets you on the landing screen and moves into the chat header after your first message. Choose an avatar in **Settings → Appearance → Fibo Avatar** or long-press the avatar in Chat.
-
-| Avatar | How it moves |
-|---|---|
-| **Loop Spirit** (default) | The original purple loop mascot waves, winks, and hops, with distinct poses for reading, writing, and other activity. |
-| **[Spirit](Fibo/Assets.xcassets/FiboAvatarSpirit.imageset/avatar_spirit.jpg)** | A scarf-wearing companion who waves, blinks, and nods. |
-| **[Kitsune](Fibo/Assets.xcassets/FiboAvatarKitsune.imageset/avatar_kitsune.jpg)** | An indigo fox who waves a paw and perks its ears. |
-| **[Nano](Fibo/Assets.xcassets/FiboAvatarNano.imageset/avatar_nano.jpg)** | A visor-wearing robot who salutes and lifts its glowing halo. |
-| **[Sage](Fibo/Assets.xcassets/FiboAvatarSage.imageset/avatar_sage.jpg)** | An origami owl who raises a wing and blinks behind round glasses. |
-| **Sprout** | A mint-green seedling who perks up and waggles its leaves. |
-| **Drift** | A lavender jellyfish who floats and curls its tentacles. |
-| **Ember** | A coral hatchling dragon who flutters its wings and flicks its tail. |
-
-Tap the avatar for a greeting. Animations respect **Reduce Motion** and pause when chat is inactive or the app is in the background. The response area uses simple animated typing dots.
-
-Choose from 10 palettes in **Settings → Appearance → Color palette**: Indigo, Ocean, Forest, Berry, Sky, Teal, Violet, Ruby, Amber, and Slate. The preference is saved on this device and changes accents, controls, and your chat bubbles without changing the avatar’s artwork or the system’s light or dark appearance.
-
-General questions don't search personal records. Follow-ups stay with the latest topic, and casual questions about Fibo get conversational replies. Content-safety instructions and request-level checks decline explicit sexual content and harmful instructions while allowing non-graphic educational topics. These guardrails are not a guarantee of perfect moderation, especially with small local models.
+General questions don't search personal records. Follow-ups stay with the latest topic, and casual questions about Fibo get conversational replies.
 
 ### Ask naturally, review before saving
 
@@ -151,6 +150,8 @@ MLX generation needs Metal capabilities the Simulator does not provide. Sentence
 ## Privacy and AI modes
 
 **Strict Local is enabled by default.** Model generation always runs on your device. Turning off Strict Local enables optional network lookups, not cloud inference.
+
+Content-safety instructions and request-level checks decline explicit sexual content and harmful instructions while allowing non-graphic educational topics. These guardrails are not a guarantee of perfect moderation, especially with small local models.
 
 | Configuration | Generation | Network use |
 |---|---|---|

@@ -149,7 +149,7 @@ private struct LimbArtwork {
       shoulder = CGPoint(x: 16.3, y: 33.2)
       anchor = UnitPoint(x: 0.85, y: 0.82)
       wrist = UnitPoint(x: 0.47, y: 0.60)
-    case .loopSpirit, .sprout, .drift, .ember:
+    case .sprout, .drift, .ember:
       return nil
     }
   }

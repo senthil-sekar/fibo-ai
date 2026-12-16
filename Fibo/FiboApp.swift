@@ -14,7 +14,7 @@ import UserNotifications
 struct FiboApp: App {
     let modelContainer: ModelContainer
     @StateObject private var appState = AppState()
-    @AppStorage(FiboPalette.storageKey) private var palette: FiboPalette = .indigo
+    @AppStorage(FiboPalette.storageKey) private var palette = FiboPalette.defaultPalette
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
