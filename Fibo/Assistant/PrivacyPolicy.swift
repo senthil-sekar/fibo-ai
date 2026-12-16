@@ -64,6 +64,7 @@ final class AppLock: ObservableObject {
 }
 
 struct PrivacyShield: ViewModifier {
+    @Environment(\.fiboPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("appLockEnabled") private var enabled = false
     @ObservedObject private var lock = AppLock.shared
@@ -75,7 +76,7 @@ struct PrivacyShield: ViewModifier {
             if scenePhase != .active || (enabled && !lock.unlocked) {
                 Color(.systemBackground).ignoresSafeArea()
                 VStack(spacing: 20) {
-                    Image(systemName: "lock.shield").font(.largeTitle).foregroundStyle(.indigo)
+                    Image(systemName: "lock.shield").font(.largeTitle).foregroundStyle(palette.accent)
                     Text("Your private Fibo").font(.title2)
                     if scenePhase == .active {
                         Button("Unlock") { Task { await lock.unlock() } }.buttonStyle(.borderedProminent)

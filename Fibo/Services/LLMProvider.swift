@@ -100,11 +100,19 @@ protocol LLMProvider: Sendable {
 actor LocalGenerationGate {
     static let shared = LocalGenerationGate()
     private var busy = false
+
     func begin() throws {
         guard !busy else { throw LLMError.generationBusy }
         busy = true
     }
+
     func end() { busy = false }
+
+    func run(_ generate: @Sendable () async throws -> Void) async throws {
+        try begin()
+        defer { end() }
+        try await generate()
+    }
 }
 
 enum LocalModelRuntime {
@@ -122,9 +130,13 @@ struct LocalLLMProvider: LLMProvider {
     let modelPath: String
 
     func complete(systemPrompt: String, userMessage: String, history: [[String: String]]) async throws -> String {
+        try await complete(systemPrompt: systemPrompt, userMessage: userMessage, history: history, maxOutputTokens: nil)
+    }
+
+    func complete(systemPrompt: String, userMessage: String, history: [[String: String]], maxOutputTokens: Int?) async throws -> String {
         var result = ""
         for try await chunk in streamComplete(
-            systemPrompt: systemPrompt, userMessage: userMessage, history: history
+            systemPrompt: systemPrompt, userMessage: userMessage, history: history, maxOutputTokens: maxOutputTokens
         ) {
             result += chunk
         }
@@ -135,6 +147,12 @@ struct LocalLLMProvider: LLMProvider {
 
     func streamComplete(
         systemPrompt: String, userMessage: String, history: [[String: String]]
+    ) -> AsyncThrowingStream<String, Error> {
+        streamComplete(systemPrompt: systemPrompt, userMessage: userMessage, history: history, maxOutputTokens: nil)
+    }
+
+    private func streamComplete(
+        systemPrompt: String, userMessage: String, history: [[String: String]], maxOutputTokens: Int?
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -156,35 +174,35 @@ struct LocalLLMProvider: LLMProvider {
 
                 #if canImport(MLXLMCommon)
                     do {
-                        try await LocalGenerationGate.shared.begin()
-                        defer { Task { await LocalGenerationGate.shared.end() } }
-                        try Task.checkCancellation()
-                        let container = try await MLXModelCache.shared.container(forModelAt: modelPath)
+                        try await LocalGenerationGate.shared.run {
+                            try Task.checkCancellation()
+                            let container = try await MLXModelCache.shared.container(forModelAt: modelPath)
 
-                        let inference = Configuration.LLM.inference
-                        let boundedHistory = inference.trimHistory(
-                            history, systemPrompt: systemPrompt, userMessage: userMessage)
-                        let prior: [Chat.Message] = boundedHistory.compactMap { entry in
-                            guard let role = entry["role"],
-                                let content = entry["content"], !content.isEmpty
-                            else { return nil }
-                            switch role {
-                            case "assistant": return .assistant(content)
-                            case "system": return .system(content)
-                            default: return .user(content)
+                            let inference = Configuration.LLM.inference
+                            let boundedHistory = inference.trimHistory(
+                                history, systemPrompt: systemPrompt, userMessage: userMessage)
+                            let prior: [Chat.Message] = boundedHistory.compactMap { entry in
+                                guard let role = entry["role"],
+                                    let content = entry["content"], !content.isEmpty
+                                else { return nil }
+                                switch role {
+                                case "assistant": return .assistant(content)
+                                case "system": return .system(content)
+                                default: return .user(content)
+                                }
                             }
-                        }
 
-                        let session = ChatSession(
-                            container, instructions: systemPrompt, history: prior,
-                            generateParameters: GenerateParameters(
-                                maxTokens: inference.maxOutputTokens,
-                                maxKVSize: inference.tokenWindow,
-                                temperature: Float(inference.temperature),
-                                topP: Float(inference.topP),
-                                topK: inference.topK))
-                        for try await chunk in session.streamResponse(to: userMessage) {
-                            continuation.yield(chunk)
+                            let session = ChatSession(
+                                container, instructions: systemPrompt, history: prior,
+                                generateParameters: GenerateParameters(
+                                    maxTokens: min(maxOutputTokens ?? inference.maxOutputTokens, inference.maxOutputTokens),
+                                    maxKVSize: inference.tokenWindow,
+                                    temperature: Float(inference.temperature),
+                                    topP: Float(inference.topP),
+                                    topK: inference.topK))
+                            for try await chunk in session.streamResponse(to: userMessage) {
+                                continuation.yield(chunk)
+                            }
                         }
                         continuation.finish()
                     } catch {

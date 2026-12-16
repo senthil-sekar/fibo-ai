@@ -388,7 +388,9 @@ enum WebSearchService {
         "\n\n**Web sources**\n" + results.enumerated().map { index, result in
             // Titles come from the internet, not Markdown instructions.
             let title = result.title.replacingOccurrences(of: #"[\[\]\\\r\n]"#, with: "", options: .regularExpression)
-            return "\(index + 1). [\(title)](\(result.url.absoluteString.replacingOccurrences(of: ")", with: "%29")))"
+            let url = result.url.absoluteString.replacingOccurrences(of: "(", with: "%28")
+                .replacingOccurrences(of: ")", with: "%29")
+            return "\(index + 1). [\(title)](\(url))"
         }.joined(separator: "\n")
     }
 }

@@ -83,6 +83,20 @@ final class ChatActionSession: ObservableObject {
   private static let cancellations = ["cancel", "never mind", "nevermind", "no", "don't save", "do not save"]
   private static let confirmations = ["yes", "yes please", "confirm", "save", "save it", "do it"]
 
+  var suggestedReplies: [ChatFollowUp]? {
+    if let pending {
+      let label = pending.request.operation == .delete ? "Confirm deletion" : "Confirm"
+      return [.init(label: label, prompt: "Yes"), .cancel]
+    }
+    if let reminderWithoutTime {
+      let times = ["9 AM", "3 PM", "7 PM"].filter {
+        reminderWithoutTime.addingTime(from: $0)?.request() != nil
+      }
+      return times.prefix(2).map { .init(label: $0, prompt: $0) } + [.cancel]
+    }
+    return clarificationInput == nil ? nil : [.cancel]
+  }
+
   /// Keep supported reminder turns out of document retrieval, even with active attachments.
   func handlesLocalReminder(_ message: String) -> Bool {
     if Self.startsLocalReminder(message) || reminderWithoutTime?.addingTime(from: message) != nil {

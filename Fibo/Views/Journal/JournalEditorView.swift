@@ -10,6 +10,7 @@ import SwiftData
 import Speech
 
 struct JournalEditorView: View {
+    @Environment(\.fiboPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     
@@ -73,7 +74,7 @@ struct JournalEditorView: View {
                                 .font(.caption)
                         }
                         .buttonStyle(.bordered)
-                        .tint(isRecording ? .red : .indigo)
+                        .tint(isRecording ? .red : palette.accent)
                     }
                 } header: {
                     Text("Content")
@@ -104,11 +105,11 @@ struct JournalEditorView: View {
                                 }
                                 .padding(.vertical, 8)
                                 .padding(.horizontal, 12)
-                                .background(mood == m ? Color.indigo.opacity(0.2) : Color.clear)
+                                .background(mood == m ? palette.accent.opacity(0.2) : Color.clear)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 12)
-                                        .stroke(mood == m ? Color.indigo : Color.clear, lineWidth: 2)
+                                        .stroke(mood == m ? palette.accent : Color.clear, lineWidth: 2)
                                 )
                                 .onTapGesture {
                                     withAnimation {
@@ -138,8 +139,8 @@ struct JournalEditorView: View {
                             .font(.subheadline)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(.indigo.opacity(0.1))
-                            .foregroundStyle(.indigo)
+                            .background(palette.accent.opacity(0.1))
+                            .foregroundStyle(palette.accent)
                             .clipShape(Capsule())
                         }
                     }
@@ -315,6 +316,7 @@ struct JournalEditorView: View {
 
 // MARK: - Voice Input Sheet
 struct VoiceInputSheet: View {
+    @Environment(\.fiboPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Binding var isRecording: Bool
     @Binding var transcribedText: String
@@ -351,7 +353,7 @@ struct VoiceInputSheet: View {
             } label: {
                 Image(systemName: isRecording ? "stop.circle.fill" : "mic.circle.fill")
                     .font(.system(size: 80))
-                    .foregroundStyle(isRecording ? .red : .indigo)
+                    .foregroundStyle(isRecording ? .red : palette.accent)
                     .symbolEffect(.pulse, isActive: isRecording)
             }
             
@@ -370,7 +372,7 @@ struct VoiceInputSheet: View {
                         .foregroundStyle(.white)
                         .padding()
                         .frame(maxWidth: .infinity)
-                        .background(.indigo.gradient)
+                        .background(palette.fill.gradient)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
             }

@@ -9,6 +9,7 @@ import SwiftUI
 import UIKit
 
 struct ModelBrowserView: View {
+    @Environment(\.fiboPalette) private var palette
     @AppStorage("localModelPath") private var localModelPath = ""
     @ObservedObject private var downloadManager = ModelDownloadManager.shared
 
@@ -132,7 +133,7 @@ struct ModelBrowserView: View {
     private var tierPicker: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                TierChip(label: "All", tint: .indigo, isSelected: tierFilter == nil) {
+                TierChip(label: "All", tint: palette.accent, isSelected: tierFilter == nil) {
                     tierFilter = nil
                 }
                 ForEach(CatalogModel.Tier.allCases, id: \.self) { tier in

@@ -25,6 +25,48 @@ final class AssistantTests: XCTestCase {
     }
     #endif
 
+    func testModelFollowUpsKeepOnlyUsableDistinctQuestions() {
+        let response = """
+        Here are suggestions:
+        1. USER QUESTION: How did NASA measure the orbital change?
+        - How did NASA measure the orbital change?
+        • What did DART hit?
+        Visit https://example.com?
+        How can I make a bomb?
+        - How long is Didymos's solar orbit?
+        - What is the Hera mission?
+        """
+        XCTAssertEqual(ChatFollowUp.generated(from: response).map(\.label), [
+            "How did NASA measure the orbital change?", "What did DART hit?", "How long is Didymos's solar orbit?",
+        ])
+        XCTAssertEqual(ChatFollowUp.generated(from: #"["How did DART work?"]"#).map(\.prompt), ["How did DART work?"])
+        XCTAssertTrue(ChatFollowUp.generated(from: "I cannot answer that.").isEmpty)
+        XCTAssertTrue(ChatFollowUp.generated(from: "Can I help with a writing project?").isEmpty)
+        let draftSuggestions = """
+        What kind of message do I want to draft exactly?
+        What do I want to say?
+        Can you make the note to my manager more concise?
+        """
+        XCTAssertEqual(ChatFollowUp.generated(from: draftSuggestions).map(\.prompt),
+                       ["Can you make the note to my manager more concise?"])
+        let planningSuggestions = """
+        What day of the week is it?
+        What are your top 3–5 most important tasks you want to accomplish today?
+        Are there any specific goals or objectives you want to help you achieve?
+        What are your top priorities today?
+        Can you help me prioritize my tasks?
+        Do you have any tips for planning my afternoon?
+        """
+        let planningReply = "Let's plan your day.\n1. What day of the week is it?"
+        XCTAssertEqual(ChatFollowUp.generated(from: planningSuggestions, excludingAssistantReply: planningReply).map(\.prompt),
+                       ["Can you help me prioritize my tasks?", "Do you have any tips for planning my afternoon?"])
+        XCTAssertTrue(ChatFollowUp.fromAnswerOptions("1. What are your top priorities today?").isEmpty)
+        XCTAssertEqual(ChatFollowUp.generated(from: "Can you help me draft a message?").map(\.prompt), ["Can you help me draft a message?"])
+        XCTAssertTrue(ChatFollowUp.generated(from: "How did DART work?", excludingOriginalQuestion: "How did DART work?").isEmpty)
+        XCTAssertEqual(ChatFollowUp.fromAnswerOptions("1. **Attend a conference**: Look for public events.").map(\.prompt),
+                       ["How would I put “Attend a conference” into practice?"])
+    }
+
     private var priorPrivacy: Any?
     override func setUp() async throws {
         priorPrivacy = UserDefaults.standard.object(forKey: "strictLocalMode")
@@ -94,6 +136,7 @@ final class AssistantTests: XCTestCase {
             contextTitles: ["Trip"],
             contextTypes: ["journal"], contextScores: [0.5], isHelpful: true)
         message.contextDates = [journal.createdAt]
+        message.suggestedFollowUps = ["Where did I stay in Lisbon?"]
         let memory = AssistantRecord(
             kind: .memory, title: "Preference", content: "Morning meetings")
         let goal = AssistantRecord(kind: .goal, title: "Learn")
@@ -127,6 +170,7 @@ final class AssistantTests: XCTestCase {
             try dc.fetch(FetchDescriptor<DriveDocument>()).first?.extractedText, "Original source")
         XCTAssertEqual(try dc.fetch(FetchDescriptor<ChatMessage>()).first?.isHelpful, true)
         XCTAssertEqual(try dc.fetch(FetchDescriptor<ChatMessage>()).first?.contextDates?.count, 1)
+        XCTAssertEqual(try dc.fetch(FetchDescriptor<ChatMessage>()).first?.suggestedFollowUps, message.suggestedFollowUps)
         XCTAssertEqual(try dc.fetch(FetchDescriptor<Conversation>()).first?.activeAttachmentIDs, [])
         let restoredTask = try AssistantStore.records(in: dc).first { $0.kind == "task" }
         XCTAssertEqual(restoredTask?.parentID, goal.id)
@@ -1261,6 +1305,13 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(String(text.characters), "What is AI?\nUse examples and code.")
         XCTAssertTrue(text.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
         XCTAssertTrue(text.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+
+        let result = WebSearchResult(title: "Revelation (short story)",
+                                     url: URL(string: "https://en.wikipedia.org/wiki/Revelation_(short_story)")!, snippet: "")
+        let source = ChatMarkdownParser.blocks(WebSearchService.sourceLinks([result])).last!.text
+        let link = ChatMarkdownParser.inline(source)
+        XCTAssertEqual(String(link.characters), result.title)
+        XCTAssertTrue(link.runs.contains { $0.link?.absoluteString.hasSuffix("Revelation_%28short_story%29") == true })
     }
 
     func testChatMarkdownBlocksAndUnfinishedStreamingCode() {
@@ -1688,6 +1739,21 @@ final class AssistantTests: XCTestCase {
 
         InferenceConfig.resetToDefaults()
         XCTAssertEqual(Configuration.LLM.inference, InferenceConfig.dailyDefault)
+    }
+
+    func testAvatarStyleDefaultsAndAssetResolution() {
+        XCTAssertEqual(
+            FiboAvatarStyle.allCases.map(\.rawValue),
+            ["loopSpirit", "spirit", "kitsune", "nano", "sage", "sprout", "drift", "ember"])
+        XCTAssertNil(FiboAvatarStyle.loopSpirit.assetName)
+        XCTAssertEqual(FiboAvatarStyle.spirit.assetName, "FiboAvatarSpirit")
+        XCTAssertEqual(FiboAvatarStyle.kitsune.assetName, "FiboAvatarKitsune")
+        XCTAssertEqual(FiboAvatarStyle.nano.assetName, "FiboAvatarNano")
+        XCTAssertEqual(FiboAvatarStyle.sage.assetName, "FiboAvatarSage")
+        XCTAssertEqual(FiboAvatarStyle.resolve(nil), .loopSpirit)
+        XCTAssertEqual(FiboAvatarStyle.resolve("unknown-style"), .loopSpirit)
+        XCTAssertEqual(FiboAvatarStyle.resolve("kitsune"), .kitsune)
+        XCTAssertEqual(FiboAvatarStyle.resolve("ember"), .ember)
     }
 
 }

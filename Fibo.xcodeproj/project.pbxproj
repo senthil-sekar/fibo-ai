@@ -9,6 +9,9 @@
 /* Begin PBXBuildFile section */
 		CA7100000000000000000031 /* WebSearchService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000032; };
 		CA7100000000000000000021 /* FiboCompanion.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000022; };
+		CA7100000000000000000051 /* AvatarPortrait.metal in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000052; };
+		CA7100000000000000000053 /* AvatarLimbGesture.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000054; };
+		CA7100000000000000000055 /* FiboCreature.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000056; };
 		CA7100000000000000000011 = {isa = PBXBuildFile; fileRef = CA7100000000000000000012; };
 		CA7100000000000000000013 = {isa = PBXBuildFile; fileRef = CA7100000000000000000014; };
 		CA7100000000000000000041 = {isa = PBXBuildFile; fileRef = CA7100000000000000000042; };
@@ -83,6 +86,9 @@ C00000000000000000000001 = {isa = PBXBuildFile; fileRef = C000000000000000000000
 /* Begin PBXFileReference section */
 		CA7100000000000000000032 /* WebSearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Services/WebSearchService.swift; sourceTree = SOURCE_ROOT; };
 		CA7100000000000000000022 /* FiboCompanion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Views/Chat/FiboCompanion.swift; sourceTree = SOURCE_ROOT; };
+		CA7100000000000000000052 /* AvatarPortrait.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Fibo/Views/Chat/AvatarPortrait.metal; sourceTree = SOURCE_ROOT; };
+		CA7100000000000000000054 /* AvatarLimbGesture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Views/Chat/AvatarLimbGesture.swift; sourceTree = SOURCE_ROOT; };
+		CA7100000000000000000056 /* FiboCreature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Views/Chat/FiboCreature.swift; sourceTree = SOURCE_ROOT; };
 		CA7100000000000000000012 = {isa = PBXFileReference; lastKnownFileType = file; path = "Tests/Fixtures/chat-attachment.docx"; sourceTree = SOURCE_ROOT; };
 		CA7100000000000000000014 = {isa = PBXFileReference; lastKnownFileType = file; path = "Tests/Fixtures/chat-attachment.doc"; sourceTree = SOURCE_ROOT; };
 		CA7100000000000000000042 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Assistant/GoldenResponseEvaluation.swift; sourceTree = SOURCE_ROOT; };
@@ -219,6 +225,9 @@ B0000000000000000000000C = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147
 			isa = PBXGroup;
 			children = (
 				CA7100000000000000000022 /* FiboCompanion.swift */,
+				CA7100000000000000000052 /* AvatarPortrait.metal */,
+				CA7100000000000000000054 /* AvatarLimbGesture.swift */,
+				CA7100000000000000000056 /* FiboCreature.swift */,
 				CA7100000000000000000032 /* WebSearchService.swift */,
 				CA7100000000000000000012,
 				CA7100000000000000000014,
@@ -521,6 +530,9 @@ FB46AD51F56A59E852242825,
 				E01234562009 /* JournalEditorView.swift in Sources */,
 				E01234562010 /* ChatView.swift in Sources */,
 				CA7100000000000000000021 /* FiboCompanion.swift in Sources */,
+				CA7100000000000000000051 /* AvatarPortrait.metal in Sources */,
+				CA7100000000000000000053 /* AvatarLimbGesture.swift in Sources */,
+				CA7100000000000000000055 /* FiboCreature.swift in Sources */,
 				CA7100000000000000000031 /* WebSearchService.swift in Sources */,
 				CA7100000000000000000041,
 				D01AD507305F9FF200841D7A /* ModelCatalog.swift in Sources */,

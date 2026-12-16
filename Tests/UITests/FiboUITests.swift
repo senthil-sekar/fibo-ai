@@ -252,18 +252,25 @@ final class FiboUITests: XCTestCase {
         app.navigationBars["Settings"].buttons["Done"].tap()
     }
 
-    func testChatHeaderFloatsOverScrollingContent() {
+    func testChatHeaderStaysAboveDraftConversation() {
         let app = launchLocalApp()
         let companion = app.images["FiboCompanion"].firstMatch
         let content = app.scrollViews["ChatContent"].firstMatch
         XCTAssertTrue(companion.waitForExistence(timeout: 10))
-        XCTAssertTrue(companion.isHittable)
-        XCTAssertFalse(app.otherElements["FiboChatHeader"].exists)
-        XCTAssertFalse(app.staticTexts["FiboChatTitle"].exists)
         XCTAssertTrue(content.exists)
-        content.swipeUp()
-        XCTAssertFalse(app.otherElements["FiboChatHeader"].exists)
-        attachScreen(app, name: "Animated Fibo companion on empty landing screen")
+        let composer = app.textFields["Ask me anything..."]
+        composer.tap()
+        composer.typeText("What can you do?")
+        app.buttons["arrow.up.circle.fill"].tap()
+        let draft = app.buttons["ChatFollowUp-Draft a message"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+        draft.tap()
+        XCTAssertTrue(app.staticTexts["Sure — who’s it for, and what would you like to say?"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Web sources"].exists)
+        XCTAssertFalse(app.staticTexts["Suggested next steps"].exists)
+        let header = app.staticTexts["FiboChatTitle"]
+        XCTAssertTrue(header.exists)
+        XCTAssertLessThanOrEqual(header.frame.maxY, content.frame.minY)
     }
 
     func testChatModelSetupGateAndAboutAttribution() {
@@ -296,6 +303,57 @@ final class FiboUITests: XCTestCase {
         attachScreen(app, name: "About attribution")
     }
 
+    func testColorPaletteSelectionPersistsAcrossLaunches() {
+        let app = launchLocalApp()
+        func openPalette() -> XCUIElement {
+            app.tabBars.buttons["Today"].tap()
+            XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 5))
+            app.buttons["Settings"].tap()
+            XCTAssertTrue(app.switches["Strict Local mode"].waitForExistence(timeout: 5))
+            let picker = app.descendants(matching: .any).matching(
+                NSPredicate(format: "identifier == 'SettingsColorPalette' OR label == 'Color palette'")
+            ).firstMatch
+            reveal(picker, in: app)
+            return picker
+        }
+
+        let picker = openPalette()
+        picker.tap()
+        app.buttons["Amber"].tap()
+        XCTAssertEqual(picker.value as? String, "Amber")
+        app.terminate()
+        app.launch()
+
+        let restoredPicker = openPalette()
+        XCTAssertEqual(restoredPicker.value as? String, "Amber")
+        restoredPicker.tap()
+        app.buttons["Indigo"].tap()
+        XCTAssertEqual(restoredPicker.value as? String, "Indigo")
+    }
+
+    func testGreetingOffersUsefulStartersWithoutAModel() {
+        let app = launchLocalApp()
+        let field = app.textFields["Ask me anything..."]
+        field.tap()
+        field.typeText("hi")
+        let send = app.buttons["arrow.up.circle.fill"]
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
+        XCTAssertTrue(app.staticTexts["Hi! What would you like to work on?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Try asking"].exists)
+        let capabilities = app.buttons["ChatFollowUp-What can Fibo do?"]
+        XCTAssertTrue(capabilities.isHittable)
+        capabilities.tap()
+        XCTAssertTrue(app.staticTexts["What can you do?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "I can help you plan your day")).firstMatch.waitForExistence(timeout: 5))
+        let reminderExample = app.buttons["ChatFollowUp-See a reminder example"]
+        XCTAssertTrue(reminderExample.isHittable)
+        reminderExample.tap()
+        XCTAssertTrue(app.staticTexts["How do reminders work?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Tell me what to remind you about and when")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["ChatFollowUp-Confirm"].exists)
+    }
+
     func testChatReminderClarifiesTimeWithoutAModel() {
         let app = launchLocalApp()
         let field = app.textFields["Ask me anything..."]
@@ -311,18 +369,21 @@ final class FiboUITests: XCTestCase {
             NSPredicate(format: "label CONTAINS %@ AND label CONTAINS[c] %@", "What time on", title)
         ).firstMatch
         XCTAssertTrue(timeQuestion.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Suggested next steps"].exists)
 
-        field.tap()
-        field.typeText("3 PM")
-        XCTAssertTrue(send.isEnabled)
-        send.tap()
+        let afternoon = app.buttons["ChatFollowUp-3 PM"]
+        XCTAssertTrue(afternoon.waitForExistence(timeout: 5))
+        afternoon.tap()
+        XCTAssertTrue(app.staticTexts["3 PM"].exists)
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Nothing has changed yet")).firstMatch.waitForExistence(timeout: 5))
 
-        field.tap()
-        field.typeText("cancel")
-        XCTAssertTrue(send.isEnabled)
-        send.tap()
+        let cancel = app.buttons["ChatFollowUp-Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["ChatFollowUp-Confirm"].exists)
+        XCTAssertFalse(afternoon.exists)
+        cancel.tap()
         XCTAssertTrue(app.staticTexts["Cancelled. Nothing changed."].waitForExistence(timeout: 5))
+        XCTAssertFalse(cancel.exists)
     }
 
     func testProfileSkillCreateAndDelete() {
@@ -504,6 +565,51 @@ final class FiboUITests: XCTestCase {
         reset.tap()
         XCTAssertEqual(numericValue(outputStepper), "1024")
         XCTAssertFalse(reset.isEnabled)
+    }
+
+    func testAvatarStylePickerUpdatesSettingsAndLandingCompanion() {
+        let app = launchLocalApp()
+        let landingCompanion = app.images["FiboCompanion"]
+        XCTAssertTrue(landingCompanion.waitForExistence(timeout: 5))
+
+        app.tabBars.buttons["Today"].tap()
+        XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 5))
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.switches["Strict Local mode"].waitForExistence(timeout: 5))
+        let avatarRow = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == 'SettingsFiboAvatarRow' OR label CONTAINS 'Fibo Avatar'")
+        ).firstMatch
+        if !avatarRow.isHittable {
+            for _ in 0..<8 where !avatarRow.isHittable { app.swipeUp() }
+        }
+        XCTAssertTrue(avatarRow.isHittable, "Expected SettingsFiboAvatarRow in Settings:\n\(app.debugDescription)")
+        avatarRow.tap()
+        XCTAssertTrue(app.navigationBars["Fibo Avatar"].waitForExistence(timeout: 5))
+
+        let emberRow = app.buttons["AvatarStyleRow_ember"]
+        reveal(emberRow, in: app)
+        emberRow.tap()
+
+        let listening = app.segmentedControls["AvatarMotionPicker"].buttons["Listening"]
+        for _ in 0..<4 where !listening.isHittable { app.swipeDown() }
+        XCTAssertTrue(listening.isHittable)
+        listening.tap()
+        XCTAssertTrue(app.staticTexts["Listening to your voice"].waitForExistence(timeout: 5))
+
+        let backButton = app.navigationBars["Fibo Avatar"].buttons.element(boundBy: 0)
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5))
+        backButton.tap()
+        XCTAssertTrue(app.staticTexts["Ember"].waitForExistence(timeout: 5))
+
+        if app.buttons["Done"].exists {
+            app.buttons["Done"].tap()
+        } else {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+        }
+        let chatTab = app.tabBars.buttons["AI Chat"]
+        chatTab.tap()
+        XCTAssertTrue(chatTab.isSelected)
+        XCTAssertTrue(landingCompanion.waitForExistence(timeout: 5))
     }
 
 }

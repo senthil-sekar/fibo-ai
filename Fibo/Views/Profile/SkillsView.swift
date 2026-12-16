@@ -10,6 +10,7 @@ import SwiftData
 
 // MARK: - Profile Item Editor View
 struct ProfileItemEditorView: View {
+    @Environment(\.fiboPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     
@@ -136,8 +137,8 @@ struct ProfileItemEditorView: View {
                             .font(.subheadline)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(.indigo.opacity(0.1))
-                            .foregroundStyle(.indigo)
+                            .background(palette.accent.opacity(0.1))
+                            .foregroundStyle(palette.accent)
                             .clipShape(Capsule())
                         }
                     }
@@ -319,6 +320,7 @@ struct ProfileItemEditorView: View {
 
 // MARK: - Profile Item Detail View
 struct ProfileItemDetailView: View {
+    @Environment(\.fiboPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     
@@ -477,8 +479,8 @@ struct ProfileItemDetailView: View {
                         .font(.subheadline)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(.indigo.opacity(0.1))
-                        .foregroundStyle(.indigo)
+                        .background(palette.accent.opacity(0.1))
+                        .foregroundStyle(palette.accent)
                         .clipShape(Capsule())
                 }
             }

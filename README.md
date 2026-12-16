@@ -36,10 +36,22 @@ Start with a conversation. Add a skill, record a journal entry, ask about a docu
   <img src="docs/screenshots/demo-2026-12-15/fibo-avatar.gif" alt="Fibo’s purple loop companion waving hello" width="112" height="112"/>
 </p>
 
-Fibo's animated loop companion greets you on the landing screen and moves into a floating capsule beside her name once you enter your first message. She waves, peeks, winks, and does little hops while idle. When working, she switches to activity-specific poses: scanning a book, thinking with a hand to her chin, writing on a notepad, or saving your changes. She also responds to listening, speaking, confirmation, and errors.
+Fibo’s companion greets you on the landing screen and moves into the chat header after your first message. Choose an avatar in **Settings → Appearance → Fibo Avatar** or long-press the avatar in Chat.
 
-Tap her for a friendly wave. Animations respect **Reduce Motion** and pause when chat is inactive or the app is in the background.
-The companion appears only in the header; the response area uses simple animated typing dots.
+| Avatar | How it moves |
+|---|---|
+| **Loop Spirit** (default) | The original purple loop mascot waves, winks, and hops, with distinct poses for reading, writing, and other activity. |
+| **[Spirit](Fibo/Assets.xcassets/FiboAvatarSpirit.imageset/avatar_spirit.jpg)** | A scarf-wearing companion who waves, blinks, and nods. |
+| **[Kitsune](Fibo/Assets.xcassets/FiboAvatarKitsune.imageset/avatar_kitsune.jpg)** | An indigo fox who waves a paw and perks its ears. |
+| **[Nano](Fibo/Assets.xcassets/FiboAvatarNano.imageset/avatar_nano.jpg)** | A visor-wearing robot who salutes and lifts its glowing halo. |
+| **[Sage](Fibo/Assets.xcassets/FiboAvatarSage.imageset/avatar_sage.jpg)** | An origami owl who raises a wing and blinks behind round glasses. |
+| **Sprout** | A mint-green seedling who perks up and waggles its leaves. |
+| **Drift** | A lavender jellyfish who floats and curls its tentacles. |
+| **Ember** | A coral hatchling dragon who flutters its wings and flicks its tail. |
+
+Tap the avatar for a greeting. Animations respect **Reduce Motion** and pause when chat is inactive or the app is in the background. The response area uses simple animated typing dots.
+
+Choose from 10 palettes in **Settings → Appearance → Color palette**: Indigo, Ocean, Forest, Berry, Sky, Teal, Violet, Ruby, Amber, and Slate. The preference is saved on this device and changes accents, controls, and your chat bubbles without changing the avatar’s artwork or the system’s light or dark appearance.
 
 General questions don't search personal records. Follow-ups stay with the latest topic, and casual questions about Fibo get conversational replies. Content-safety instructions and request-level checks decline explicit sexual content and harmful instructions while allowing non-graphic educational topics. These guardrails are not a guarantee of perfect moderation, especially with small local models.
 

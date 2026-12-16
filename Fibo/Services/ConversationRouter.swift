@@ -149,6 +149,8 @@ enum ConversationRouter {
         /// Greetings, thanks, "who are you": answer conversationally, no retrieval.
         case smallTalk
         case general
+        /// Drafting and editing use the user's instructions rather than automatic search.
+        case writing
         case followUp
         /// Questions about the user's saved information.
         case retrieve
@@ -187,6 +189,7 @@ enum ConversationRouter {
         guard !tokens.isEmpty else { return .smallTalk }
         if consumesEntirely(tokens) { return .smallTalk }
         let text = tokens.joined(separator: " ")
+        if isWritingRequest(text) { return .writing }
         if ["continue", "go on", "tell me more", "more", "explain more", "why", "basics"].contains(text)
             || tokens.contains(where: anaphora.contains) && tokens.count <= 8 {
             return .followUp
@@ -200,11 +203,71 @@ enum ConversationRouter {
     }
 
     static func directReply(for message: String) -> String? {
+        if isGreeting(message) { return "Hi! What would you like to work on?" }
+        if isCapabilitiesQuestion(message) {
+            return "I can help you plan your day, draft or edit writing, find things you've saved, and set reminders. What would you like to try?"
+        }
+        if isDraftStarter(message) { return draftIntakeReply }
+        if normalizedTokens(message).joined(separator: " ") == "how do reminders work" {
+            return "Tell me what to remind you about and when, for example: Remind me tomorrow at 9 AM to water the plants. I’ll show you the details and ask you to confirm before saving."
+        }
         let text = normalizedTokens(message).filter { !["fibo", "hey", "hi", "now", "right"].contains($0) }.joined(separator: " ")
         if ["what are you doing", "what are doing you", "what you doing", "are you busy"].contains(text) {
             return "I'm here with you, ready to help. Want to chat, work through a question, or get something done?"
         }
         return nil
+    }
+
+    static let draftStarterPrompt = "Help me draft a short message."
+    static let draftIntakeReply = "Sure — who’s it for, and what would you like to say?"
+
+    static func isDraftStarter(_ message: String) -> Bool {
+        ["help me draft a short message", "draft a message", "help me write a message",
+         "help me draft a short message first ask who it's for and what i want to say"]
+            .contains(normalizedTokens(message).joined(separator: " "))
+    }
+
+    private static func isWritingRequest(_ normalizedText: String) -> Bool {
+        let prefixes = ["help me ", "can you ", "could you ", "please "]
+        var request = normalizedText
+        while let prefix = prefixes.first(where: request.hasPrefix) {
+            request = String(request.dropFirst(prefix.count))
+        }
+        let commands = ["draft ", "write ", "compose ", "rewrite ", "rephrase ", "shorten ", "proofread ",
+                        "make it shorter", "make it more formal", "make it friendlier"]
+        return commands.contains(where: request.hasPrefix)
+    }
+
+    static func isWritingTurn(_ route: Route, after previousUserMessage: String?) -> Bool {
+        route == .writing || (route == .followUp && previousUserMessage.map(Self.route) == .writing)
+    }
+
+    static func answersDraftIntake(_ message: String, after reply: String?) -> Bool {
+        guard reply == draftIntakeReply, !isExplicitSearchRequest(message), !isActionRequest(message),
+              route(message) != .smallTalk else { return false }
+        let text = normalizedTokens(message).joined(separator: " ")
+        return !["what ", "what's ", "when ", "where ", "who ", "why ", "how "].contains(where: text.hasPrefix)
+    }
+
+    static func isCapabilitiesQuestion(_ message: String) -> Bool {
+        ["what can you do", "what can fibo do", "how can you help", "how can you help me"]
+            .contains(normalizedTokens(message).joined(separator: " "))
+    }
+
+    static func isGreeting(_ message: String) -> Bool {
+        let greeting = normalizedTokens(message).filter { !fillers.contains($0) }.joined(separator: " ")
+        return ["hi", "hello", "hey", "hiya", "howdy", "yo", "greetings",
+                "good morning", "good afternoon", "good evening", "morning"].contains(greeting)
+    }
+
+    /// Some models wrap an entire one-line greeting in quotation marks.
+    static func greetingDisplayText(_ reply: String) -> String {
+        let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.contains(where: \.isNewline), text.count > 2,
+              (text.first == "\"" && text.last == "\"") || (text.first == "“" && text.last == "”") else { return reply }
+        let unquoted = text.dropFirst().dropLast()
+        guard !unquoted.contains("\""), !unquoted.contains("“"), !unquoted.contains("”") else { return reply }
+        return String(unquoted)
     }
 
     static func isActionRequest(_ message: String) -> Bool {
@@ -223,7 +286,8 @@ enum ConversationRouter {
             "search wikipedia", "search wiki", "look up on wikipedia", "on wikipedia",
             "search duckduckgo", "look up online", "look it up online", "find online",
         ]
-        return phrases.contains(where: text.contains)
+        // A command embedded in text the user wants drafted isn't a request to browse.
+        return !isWritingRequest(text) && phrases.contains(where: text.contains)
     }
 
     static func needsCurrentInformation(_ message: String) -> Bool {
@@ -283,7 +347,7 @@ enum ConversationRouter {
         guard route != .smallTalk && route != .general else { return [] }
         let relevant: [(role: String, content: String)]
         if route == .followUp,
-            let start = history.lastIndex(where: { $0.role == "user" && [.general, .retrieve].contains(Self.route($0.content)) }) {
+            let start = history.lastIndex(where: { $0.role == "user" && [.general, .writing, .retrieve].contains(Self.route($0.content)) }) {
             relevant = Array(history[start...].suffix(6))
         } else { relevant = Array(history.suffix(10)) }
         return relevant.map {

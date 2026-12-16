@@ -5,6 +5,58 @@
 
 import SwiftData
 import SwiftUI
+import UIKit
+
+enum FiboPalette: String, CaseIterable, Identifiable {
+    case indigo, ocean, forest, berry
+    case sky, teal, violet, ruby, amber, slate
+
+    static let storageKey = "fiboColorPalette"
+    var id: Self { self }
+    var title: String { rawValue.capitalized }
+
+    var accent: Color { Color(uiColor: uiAccent) }
+    var fill: Color { Color(uiColor: Self.color(colors.light)) }
+
+    var uiAccent: UIColor {
+        let colors = colors
+        return UIColor { traits in
+            Self.color(traits.userInterfaceStyle == .dark ? colors.dark : colors.light)
+        }
+    }
+
+    private var colors: (light: UInt32, dark: UInt32) {
+        switch self {
+        case .indigo: (0x5146DE, 0xA39AFF)
+        case .ocean: (0x075CB5, 0x75B7FF)
+        case .forest: (0x16674C, 0x66CDA6)
+        case .berry: (0xA32B67, 0xF091BE)
+        case .sky: (0x006A90, 0x6BD7FF)
+        case .teal: (0x006A63, 0x66E1DB)
+        case .violet: (0x7934A8, 0xD7A1FC)
+        case .ruby: (0xA6233B, 0xFF8A99)
+        case .amber: (0x8C5300, 0xFFC563)
+        case .slate: (0x48566B, 0xB5C4DB)
+        }
+    }
+
+    private static func color(_ hex: UInt32) -> UIColor {
+        UIColor(red: CGFloat((hex >> 16) & 255) / 255,
+                green: CGFloat((hex >> 8) & 255) / 255,
+                blue: CGFloat(hex & 255) / 255, alpha: 1)
+    }
+}
+
+private struct FiboPaletteKey: EnvironmentKey {
+    static let defaultValue = FiboPalette.indigo
+}
+
+extension EnvironmentValues {
+    var fiboPalette: FiboPalette {
+        get { self[FiboPaletteKey.self] }
+        set { self[FiboPaletteKey.self] = newValue }
+    }
+}
 
 struct ContentView: View {
     @EnvironmentObject var appState: AppState
@@ -43,13 +95,13 @@ struct MainTabView: View {
                 .tabItem { Image(systemName: AppState.Tab.library.icon).accessibilityLabel(AppState.Tab.library.rawValue) }
                 .tag(AppState.Tab.library)
         }
-        .tint(.indigo)
     }
 }
 
 // MARK: - Onboarding View
 struct OnboardingView: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.fiboPalette) private var palette
     @State private var currentPage = 0
 
     let pages: [(title: String, description: String, icon: String)] = [
@@ -78,7 +130,7 @@ struct OnboardingView: View {
                     VStack(spacing: 20) {
                         Image(systemName: pages[index].icon)
                             .font(.system(size: 80))
-                            .foregroundStyle(.indigo.gradient)
+                            .foregroundStyle(palette.accent.gradient)
 
                         Text(pages[index].title)
                             .font(.title)
@@ -113,7 +165,7 @@ struct OnboardingView: View {
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                     .padding()
-                    .background(.indigo.gradient)
+                    .background(palette.fill.gradient)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
             }
             .padding(.horizontal, 40)
@@ -121,7 +173,7 @@ struct OnboardingView: View {
         }
         .background(
             LinearGradient(
-                colors: [.indigo.opacity(0.1), .purple.opacity(0.05)],
+                colors: [palette.accent.opacity(0.1), palette.accent.opacity(0.05)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )

@@ -9,6 +9,7 @@ import SwiftData
 import SwiftUI
 
 struct ProfileView: View {
+    @Environment(\.fiboPalette) private var palette
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ProfileItem.createdAt, order: .reverse) private var profileItems: [ProfileItem]
 
@@ -83,7 +84,7 @@ struct ProfileView: View {
             // Avatar
             ZStack {
                 Circle()
-                    .fill(.indigo.gradient)
+                    .fill(palette.fill.gradient)
                     .frame(width: 80, height: 80)
 
                 Image(systemName: "person.fill")
@@ -107,7 +108,7 @@ struct ProfileView: View {
         .padding()
         .background(
             LinearGradient(
-                colors: [.indigo.opacity(0.1), .purple.opacity(0.05)],
+                colors: [palette.accent.opacity(0.1), palette.accent.opacity(0.05)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -136,7 +137,7 @@ struct ProfileView: View {
                         } label: {
                             Label("Edit", systemImage: "pencil")
                         }
-                        .tint(.indigo)
+                        .tint(palette.accent)
                     }
             }
         }
@@ -150,7 +151,7 @@ struct ProfileView: View {
 
             Image(systemName: selectedType.icon)
                 .font(.system(size: 50))
-                .foregroundStyle(.indigo.gradient)
+                .foregroundStyle(palette.accent.gradient)
 
             Text("No \(selectedType.rawValue)s Yet")
                 .font(.title3)
@@ -171,7 +172,7 @@ struct ProfileView: View {
                     .font(.headline)
                     .foregroundStyle(.white)
                     .padding()
-                    .background(.indigo.gradient)
+                    .background(palette.fill.gradient)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             }
 
@@ -256,6 +257,7 @@ struct TypeChip: View {
 
 // MARK: - Profile Item Row
 struct ProfileItemRow: View {
+    @Environment(\.fiboPalette) private var palette
     let item: ProfileItem
 
     var body: some View {
@@ -306,8 +308,8 @@ struct ProfileItemRow: View {
                                 .font(.caption2)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(.indigo.opacity(0.1))
-                                .foregroundStyle(.indigo)
+                                .background(palette.accent.opacity(0.1))
+                                .foregroundStyle(palette.accent)
                                 .clipShape(Capsule())
                         }
                     }
@@ -358,6 +360,7 @@ struct SettingsView: View {
     @Query private var allDocuments: [DriveDocument]
 
     @AppStorage("strictLocalMode") private var strictLocal = true
+    @AppStorage(FiboPalette.storageKey) private var palette: FiboPalette = .indigo
     @AppStorage("appLockEnabled") private var appLockEnabled = false
     @State private var confirmConnected = false
     #if DEBUG
@@ -461,6 +464,39 @@ struct SettingsView: View {
                     }
                     .accessibilityLabel("Google Drive")
                     .accessibilityValue(status.title)
+                }
+
+                Section("Appearance") {
+                    Menu {
+                        Picker("Color palette", selection: $palette) {
+                            ForEach(FiboPalette.allCases) { option in
+                                Text(option.title).tag(option)
+                            }
+                        }
+                    } label: {
+                        LabeledContent {
+                            HStack(spacing: 6) {
+                                Circle().fill(palette.accent).frame(width: 10, height: 10)
+                                Text(palette.title)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption)
+                            }
+                            .foregroundStyle(.secondary)
+                        } label: {
+                            Label("Color palette", systemImage: "paintpalette")
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Color palette")
+                    .accessibilityValue(palette.title)
+                    .accessibilityIdentifier("SettingsColorPalette")
+
+                    NavigationLink {
+                        AvatarStyleSettingsView()
+                    } label: {
+                        AvatarSettingsRow()
+                    }
+                    .accessibilityIdentifier("SettingsFiboAvatarRow")
                 }
 
                 Section {

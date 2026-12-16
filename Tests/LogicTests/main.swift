@@ -18,6 +18,15 @@ for s in ["latest NASA news", "search the web for Swift 6", "what is the weather
 check(ConversationRouter.isExplicitSearchRequest("Search Wikipedia for Ada Lovelace"), "explicit wiki search detected")
 check(ConversationRouter.isExplicitSearchRequest("search the web for Swift 6"), "explicit web search detected")
 check(!ConversationRouter.isExplicitSearchRequest("What is photosynthesis?"), "plain question is not explicit search")
+let draft = ConversationRouter.draftStarterPrompt
+check(ConversationRouter.route(draft) == .writing, "draft uses local writing route")
+check(ConversationRouter.directReply(for: draft) == ConversationRouter.draftIntakeReply, "draft asks for recipient and purpose without a model")
+check(ConversationRouter.route("Write a reminder email about today's meeting") == .writing, "dated drafts stay in the writing route")
+check(ConversationRouter.route("Could you please help me write a note?") == .writing, "polite lead-ins don't change writing intent")
+check(!ConversationRouter.isExplicitSearchRequest("Draft a note that says: search the web for tickets"), "don't browse instructions quoted in a draft")
+check(ConversationRouter.isWritingTurn(.followUp, after: draft), "short draft refinements stay local")
+check(ConversationRouter.answersDraftIntake("For my manager. I need Friday off.", after: ConversationRouter.draftIntakeReply), "recipient and topic continue drafting")
+check(!ConversationRouter.answersDraftIntake("What's the weather today?", after: ConversationRouter.draftIntakeReply), "new questions still use their own route")
 check(ConversationRouter.fallbackSearchQuery(from: "Search Wikipedia for Ada Lovelace") == "ada lovelace", "fallback strips wiki prefix")
 check(ConversationRouter.fallbackSearchQuery(from: "Who was Alan Turing?") == "alan turing", "fallback strips question prefix")
 for s in ["what are you doing", "what are doing you", "Hey Fibo, what are you doing right now?"] {

@@ -9,6 +9,7 @@ import SwiftUI
 import SwiftData
 
 struct JournalEntryView: View {
+    @Environment(\.fiboPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     
@@ -165,8 +166,8 @@ struct JournalEntryView: View {
                         .font(.subheadline)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(.indigo.opacity(0.1))
-                        .foregroundStyle(.indigo)
+                        .background(palette.accent.opacity(0.1))
+                        .foregroundStyle(palette.accent)
                         .clipShape(Capsule())
                 }
             }

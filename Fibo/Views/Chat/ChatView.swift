@@ -11,6 +11,7 @@ import PhotosUI
 import UniformTypeIdentifiers
 
 struct ChatView: View {
+    @Environment(\.fiboPalette) private var palette
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("localModelPath") private var selectedModelPath = ""
@@ -37,6 +38,7 @@ struct ChatView: View {
     @State private var isChatVisible = false
     @State private var streamingText = ""
     @State private var responseTask: Task<Void, Never>?
+    @State private var followUpGeneration: (reply: UUID, run: UUID)?
     @StateObject private var actions = ChatActionSession()
     @State private var actionNotice: String?
     @State private var showingFileImporter = false
@@ -67,33 +69,14 @@ struct ChatView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                ZStack(alignment: .top) {
-                    Group {
-                        if messages.isEmpty {
-                            emptyStateView
-                        } else {
-                            messageListView
-                        }
+                if messages.isEmpty {
+                    emptyStateView.overlay(alignment: .topTrailing) { settingsButton }
+                } else {
+                    ZStack(alignment: .trailing) {
+                        chatHeader.frame(maxWidth: .infinity)
+                        settingsButton
                     }
-                    if !messages.isEmpty {
-                        chatHeader
-                    }
-                    HStack {
-                        Spacer()
-                        Button {
-                            showingSettings = true
-                        } label: {
-                            Image(systemName: "gearshape")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 34, height: 34)
-                                .background(Color(uiColor: .secondarySystemBackground), in: Circle())
-                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
-                        }
-                        .accessibilityLabel("Settings")
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
+                    messageListView
                 }
 
                 if !ragService.isReady {
@@ -110,6 +93,9 @@ struct ChatView: View {
                 SettingsView()
             }
             .onAppear { isChatVisible = true; ragService.refreshReadiness(); restoreConversation() }
+            .task(id: replyAwaitingFollowUps?.id) {
+                if let reply = replyAwaitingFollowUps { await generateFollowUps(for: reply) }
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { ragService.refreshReadiness() }
             }
@@ -224,7 +210,23 @@ struct ChatView: View {
         }
     }
 
-    // Only the capsule is painted; chat scrolls behind the surrounding clear space.
+    private var settingsButton: some View {
+        Button {
+            showingSettings = true
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.body.weight(.medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 34, height: 34)
+                .background(Color(uiColor: .secondarySystemBackground), in: Circle())
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+        }
+        .accessibilityLabel("Settings")
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    // The capsule has its own row; the surrounding space remains transparent.
     private var chatHeader: some View {
         HStack(spacing: 7) {
             FiboCompanion(state: companionState, isActive: isChatVisible && scenePhase == .active)
@@ -303,10 +305,13 @@ struct ChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 16) {
-                    ForEach(messages.filter { !$0.isDetachedFromStore }) { message in
+                    let visible = messages.filter { !$0.isDetachedFromStore }
+                    ForEach(Array(visible.enumerated()), id: \.element.id) { index, message in
                         MessageBubble(
                             message: message,
-                            isFeedbackDisabled: isLoading,
+                            isGreetingReply: message.isAssistant && index > 0 && visible[index - 1].isUser
+                                && ConversationRouter.isGreeting(visible[index - 1].content),
+                            isFeedbackDisabled: isLoading || followUpGeneration != nil,
                             onShowContext: {
                                 let contexts = AssistantStore.references(for: message)
                                 if !contexts.isEmpty {
@@ -318,6 +323,11 @@ struct ChatView: View {
                             }
                         )
                         .id(message.id)
+                    }
+
+                    if !isLoading, let last = messages.last(where: { !$0.isDetachedFromStore }), last.isAssistant {
+                        followUpOptions(for: last)
+                            .id("followUpOptions")
                     }
 
                     if isLoading {
@@ -346,21 +356,20 @@ struct ChatView: View {
                 }
                 .padding()
             }
-            .contentMargins(.top, 72, for: .scrollContent)
             .accessibilityIdentifier("ChatContent")
             .clipped()
             .defaultScrollAnchor(.bottom)
-            .onAppear { proxy.scrollTo(messages.last?.id, anchor: .bottom) }
+            .onAppear { scrollToLatestReply(using: proxy) }
             .onChange(of: messages.count) { _, _ in
-                withAnimation {
-                    proxy.scrollTo(messages.last?.id, anchor: .bottom)
-                }
+                withAnimation { scrollToLatestReply(using: proxy) }
             }
             .onChange(of: isLoading) { _, loading in
                 if loading {
                     withAnimation {
                         proxy.scrollTo("loading", anchor: .bottom)
                     }
+                } else {
+                    withAnimation { scrollToLatestReply(using: proxy) }
                 }
             }
             .onChange(of: streamingText) { _, _ in
@@ -369,6 +378,109 @@ struct ChatView: View {
                 }
             }
         }
+    }
+
+    private func scrollToLatestReply(using proxy: ScrollViewProxy) {
+        guard let last = messages.last(where: { !$0.isDetachedFromStore }) else { return }
+        if last.isAssistant && !isLoading {
+            proxy.scrollTo("followUpOptions", anchor: .bottom)
+        } else {
+            proxy.scrollTo(last.id, anchor: .bottom)
+        }
+    }
+
+    private var lastUserMessage: String? {
+        messages.last(where: { !$0.isDetachedFromStore && $0.isUser })?.content
+    }
+
+    private var conversationStarters: [ChatFollowUp]? {
+        guard let prompt = lastUserMessage else { return nil }
+        if ConversationRouter.isGreeting(prompt) { return ChatFollowUp.greetingStarters }
+        if ConversationRouter.isCapabilitiesQuestion(prompt) { return ChatFollowUp.capabilityStarters }
+        return nil
+    }
+
+    private var replyAwaitingFollowUps: ChatMessage? {
+        guard !isLoading, isChatVisible, scenePhase == .active, !showingSettings, ragService.isReady,
+              actions.suggestedReplies == nil, conversationStarters == nil,
+              let last = messages.last(where: { !$0.isDetachedFromStore }), last.isAssistant,
+              !awaitsDraftDetails(last),
+              last.suggestedFollowUps == nil, !last.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return last
+    }
+
+    private func awaitsDraftDetails(_ reply: ChatMessage) -> Bool {
+        // The starter asks for input, including in older conversations that stored generated suggestions.
+        reply.content == ConversationRouter.draftIntakeReply || lastUserMessage.map(ConversationRouter.isDraftStarter) == true
+    }
+
+    private func generateFollowUps(for reply: ChatMessage) async {
+        let modelPath = Configuration.LocalModel.path
+        let answer = reply.content.components(separatedBy: "\n\n**Web sources**\n").first ?? reply.content
+        let question = lastUserMessage ?? ""
+        let id = reply.id
+        let revision = AssistantStore.recallRevision
+        let run = UUID()
+        followUpGeneration = (id, run)
+        defer { if followUpGeneration?.run == run { followUpGeneration = nil } }
+        let provider = LocalLLMProvider(modelPath: modelPath)
+        let output = try? await provider.complete(
+            systemPrompt: ChatFollowUp.suggestionPrompt,
+            userMessage: "Question: \(question.prefix(450))\nAnswer: \(answer.prefix(1_500))",
+            history: ChatFollowUp.suggestionExample, maxOutputTokens: 80)
+        let suggestions = ChatFollowUp.generated(from: output ?? "", excludingOriginalQuestion: question,
+                                                 excludingAssistantReply: answer)
+        guard !Task.isCancelled, revision == AssistantStore.recallRevision,
+              followUpGeneration?.run == run, replyAwaitingFollowUps?.id == id else { return }
+        reply.suggestedFollowUps = (suggestions.isEmpty ? ChatFollowUp.fromAnswerOptions(answer) : suggestions).map(\.prompt)
+        try? modelContext.save()
+    }
+
+    private func followUpOptions(for message: ChatMessage) -> some View {
+        let actionReplies = actions.suggestedReplies
+        let starters = actionReplies == nil ? conversationStarters : nil
+        let suggestions: [ChatFollowUp]
+        if let actionReplies {
+            suggestions = actionReplies
+        } else if let starters {
+            suggestions = starters.filter { ragService.isReady || ConversationRouter.directReply(for: $0.prompt) != nil }
+        } else {
+            suggestions = ChatFollowUp.generated(from: (message.suggestedFollowUps ?? []).joined(separator: "\n"),
+                                                 excludingOriginalQuestion: lastUserMessage,
+                                                 excludingAssistantReply: message.content)
+        }
+
+        return VStack(alignment: .leading, spacing: 8) {
+            if awaitsDraftDetails(message) {
+                EmptyView()
+            } else if !suggestions.isEmpty {
+                Text(starters != nil ? "Try asking" : "Suggested next steps").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                ForEach(suggestions) { suggestion in
+                    Button {
+                        sendMessage(suggestion: suggestion, answersPreviousReply: actionReplies == nil && starters == nil)
+                    } label: {
+                        Label(suggestion.label, systemImage: "arrow.turn.down.right")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .accessibilityIdentifier("ChatFollowUp-\(suggestion.label)")
+                }
+                .disabled(isImportingAttachments || speechRecognition.isRecording)
+            } else if !ragService.isReady {
+                Button("Set up on-device AI", systemImage: "gearshape") { showingSettings = true }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+            } else if followUpGeneration?.reply == message.id {
+                ProgressView("Preparing follow-ups…").font(.caption)
+            } else if message.suggestedFollowUps != nil {
+                Button("Retry suggested follow-ups", systemImage: "arrow.clockwise") { message.suggestedFollowUps = nil }
+                    .font(.caption)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Input Bar
@@ -385,7 +497,7 @@ struct ChatView: View {
                                 Label(document.name, systemImage: "doc.fill").lineLimit(1)
                                 Button { attachments.removeAll { $0.fileId == document.fileId } } label: { Image(systemName: "xmark.circle.fill") }
                                     .accessibilityLabel("Remove attachment \(document.name)")
-                            }.font(.caption).padding(8).background(.indigo.opacity(0.1), in: Capsule())
+                            }.font(.caption).padding(8).background(palette.accent.opacity(0.1), in: Capsule())
                         }
                     }.padding(.horizontal)
                 }
@@ -418,10 +530,10 @@ struct ChatView: View {
                 } label: {
                     Image(systemName: speechRecognition.isRecording ? "mic.fill" : "mic")
                         .font(.system(size: 24))
-                        .foregroundStyle(speechRecognition.isRecording ? .red : .indigo)
+                        .foregroundStyle(speechRecognition.isRecording ? .red : palette.accent)
                         .frame(width: 44, height: 44)
                         .background(
-                            speechRecognition.isRecording ? Color.red.opacity(0.1) : Color.indigo.opacity(0.1)
+                            speechRecognition.isRecording ? Color.red.opacity(0.1) : palette.accent.opacity(0.1)
                         )
                         .clipShape(Circle())
                 }
@@ -453,11 +565,11 @@ struct ChatView: View {
                 } label: {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 36))
-                        .foregroundStyle(inputText.isEmpty && attachments.isEmpty ? .gray : .indigo)
+                        .foregroundStyle(inputText.isEmpty && attachments.isEmpty ? .gray : palette.accent)
                 }
                 .disabled((inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
-                    || isLoading || isImportingAttachments || !(ragService.isReady || actions.handlesLocalReminder(inputText)
-                        || GmailReadRequest(inputText)?.isLatestLookup == true))
+                    || isLoading || followUpGeneration != nil || isImportingAttachments || !(ragService.isReady || actions.handlesLocalReminder(inputText)
+                        || GmailReadRequest(inputText)?.isLatestLookup == true || ConversationRouter.directReply(for: inputText) != nil))
             }
             .padding()
         }
@@ -475,21 +587,24 @@ struct ChatView: View {
     }
 
     // MARK: - Functions
-    private func sendMessage() {
-        let hasText = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard !isLoading, !isImportingAttachments, hasText || !attachments.isEmpty else { return }
-        let userMessage = hasText ? inputText : "Summarize the attached files."
+    private func sendMessage(suggestion: ChatFollowUp? = nil, answersPreviousReply: Bool = false) {
+        let text = suggestion?.prompt ?? inputText
+        let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !isLoading, followUpGeneration == nil, !isImportingAttachments, hasText || !attachments.isEmpty else { return }
+        let userMessage = hasText ? text : "Summarize the attached files."
         let isLocalReminder = actions.handlesLocalReminder(userMessage)
         let isLatestEmailLookup = GmailReadRequest(userMessage)?.isLatestLookup == true
-        guard ragService.isReady || isLocalReminder || isLatestEmailLookup else { return }
+        let isPendingActionReply = suggestion != nil && !answersPreviousReply && actions.suggestedReplies != nil
+        guard ragService.isReady || isLocalReminder || isLatestEmailLookup || isPendingActionReply
+                || ConversationRouter.directReply(for: userMessage) != nil else { return }
         clearCompanionFeedback()
         voiceDraftPrefix = nil
         speechRecognition.stopRecording(finalize: false)
         if currentConversation == nil { restoreConversation() }
         guard currentConversation != nil else { return }
 
-        let sentAttachments = isLocalReminder || isLatestEmailLookup ? [] : attachments
-        inputText = ""
+        let sentAttachments = suggestion != nil || isLocalReminder || isLatestEmailLookup ? [] : attachments
+        if suggestion == nil { inputText = "" }
         isInputFocused = false
         isMacInputFocused = false
 
@@ -515,7 +630,7 @@ struct ChatView: View {
         catch {
             modelContext.delete(userChatMessage)
             messages.removeAll { $0.id == userChatMessage.id }
-            inputText = userMessage
+            if suggestion == nil { inputText = userMessage }
             reportCompanionError("I couldn't save your message. Please try again.")
             return
         }
@@ -527,7 +642,8 @@ struct ChatView: View {
             conversationID: conversationID,
             history: history,
             attachmentIDs: sentAttachments.map(\.fileId),
-            isLocalReminder: isLocalReminder)
+            isLocalReminder: isLocalReminder,
+            answersPreviousReply: answersPreviousReply)
     }
 
     private static func mentionsPrivateConnector(_ message: String) -> Bool {
@@ -542,6 +658,7 @@ struct ChatView: View {
         isLocalReminder: Bool = false,
         styleAdjustment: String? = nil,
         allowChatActions: Bool = true,
+        answersPreviousReply: Bool = false,
         replacing targetMessage: ChatMessage? = nil,
         insertIndex: Int? = nil
     ) {
@@ -550,7 +667,10 @@ struct ChatView: View {
         streamingText = ""
 
         let recallRevision = AssistantStore.recallRevision
-        let canUseConnectors = !isLocalReminder && attachmentIDs.isEmpty
+        let followsDraftIntake = attachmentIDs.isEmpty && ConversationRouter.answersDraftIntake(
+            userMessage, after: history.last(where: { $0.role == MessageRole.assistant.rawValue })?.content)
+        let usesPreviousReply = answersPreviousReply || followsDraftIntake
+        let canUseConnectors = !isLocalReminder && !usesPreviousReply && attachmentIDs.isEmpty
         let driveRequest = canUseConnectors ? DriveReadRequest(userMessage) : nil
         let gmailRequest = canUseConnectors && driveRequest == nil ? GmailReadRequest(userMessage) : nil
         responseTask = Task {
@@ -562,7 +682,7 @@ struct ChatView: View {
                     accumulated = refusal
                 } else if let direct = ConversationRouter.directReply(for: userMessage) {
                     accumulated = direct
-                } else if allowChatActions, gmailRequest == nil, driveRequest == nil, attachmentIDs.isEmpty,
+                } else if allowChatActions, !usesPreviousReply, gmailRequest == nil, driveRequest == nil, attachmentIDs.isEmpty,
                           isLocalReminder || !ConversationRouter.isExplicitSearchRequest(userMessage),
                           let reply = try await actions.respond(to: userMessage, in: modelContext, planner: { prompt, message in
                     try await LLMService.activeProvider.complete(
@@ -578,13 +698,14 @@ struct ChatView: View {
                     var webResults: [WebSearchResult] = []
                     let route = ConversationRouter.route(userMessage)
                     let explicitSearch = ConversationRouter.isExplicitSearchRequest(userMessage)
-                    let needsLive = ConversationRouter.needsCurrentInformation(userMessage)
                     let previousUser = history.last(where: { $0.role == MessageRole.user.rawValue })?.content
+                    let writingTurn = ConversationRouter.isWritingTurn(route, after: previousUser)
+                    let needsLive = !writingTurn && ConversationRouter.needsCurrentInformation(userMessage)
                     let privateSourceTurn = Self.mentionsPrivateConnector(userMessage)
                         || (route == .followUp && previousUser.map(Self.mentionsPrivateConnector) == true)
                     let personalFollowUp = route == .followUp && previousUser.map { ConversationRouter.route($0) == .retrieve } == true
                     let localFulfilled: Bool
-                    if explicitSearch || needsLive || route == .smallTalk || route == .retrieve || personalFollowUp {
+                    if usesPreviousReply || explicitSearch || writingTurn || needsLive || route == .smallTalk || route == .retrieve || personalFollowUp {
                         localFulfilled = false
                     } else {
                         localFulfilled = await ragService.hasRelevantLocalMatch(
@@ -593,8 +714,8 @@ struct ChatView: View {
                             since: nil,
                             minimumScore: 0.65)
                     }
-                    let shouldTryOnlineSearch = !privateSourceTurn && !PrivacyPolicy.isStrict && attachmentIDs.isEmpty && !localFulfilled && (
-                        explicitSearch || needsLive || route == .general || (route == .followUp && !personalFollowUp)
+                    let shouldTryOnlineSearch = !usesPreviousReply && !privateSourceTurn && !PrivacyPolicy.isStrict && attachmentIDs.isEmpty && !localFulfilled && (
+                        explicitSearch || (!writingTurn && (needsLive || route == .general || (route == .followUp && !personalFollowUp)))
                     )
                     if shouldTryOnlineSearch {
                         let mode = WebSearchService.savedMode
@@ -618,11 +739,12 @@ struct ChatView: View {
                             }
                         }
                     }
-                    isReadingSources = gmailRequest != nil || driveRequest != nil || !attachmentIDs.isEmpty || (route == .retrieve && !explicitSearch)
+                    isReadingSources = !usesPreviousReply && (gmailRequest != nil || driveRequest != nil || !attachmentIDs.isEmpty || (route == .retrieve && !explicitSearch))
                     for try await event in ragService.streamResponse(
                         to: userMessage, history: history, sourceType: nil,
                         since: nil, attachmentIDs: attachmentIDs, webResults: webResults,
-                        styleAdjustment: styleAdjustment, gmailRequest: gmailRequest, driveRequest: driveRequest)
+                        styleAdjustment: styleAdjustment, gmailRequest: gmailRequest, driveRequest: driveRequest,
+                        answersPreviousReply: usesPreviousReply)
                     {
                         switch event {
                         case .sources(let contexts):
@@ -657,6 +779,7 @@ struct ChatView: View {
                 targetMessage.contextData = contextData
                 targetMessage.contextDates = contextDates
                 targetMessage.isReminderReply = isLocalReminder ? true : nil
+                targetMessage.suggestedFollowUps = nil
                 targetMessage.isHelpful = nil
                 targetMessage.feedback = nil
                 if !messages.contains(where: { $0.id == targetMessage.id }) {
@@ -903,6 +1026,7 @@ private struct MacChatInput: View {
 }
 
 private struct MacChatTextView: UIViewRepresentable {
+    @Environment(\.fiboPalette) private var palette
     @Binding var text: String
     var isFocused: Binding<Bool>
 
@@ -922,7 +1046,7 @@ private struct MacChatTextView: UIViewRepresentable {
         view.font = .preferredFont(forTextStyle: .body)
         view.adjustsFontForContentSizeCategory = true
         view.textColor = .label
-        view.tintColor = .systemIndigo
+        view.tintColor = palette.uiAccent
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.autocorrectionType = .no
@@ -934,6 +1058,7 @@ private struct MacChatTextView: UIViewRepresentable {
 
     func updateUIView(_ view: InputView, context: Context) {
         context.coordinator.parent = self
+        view.tintColor = palette.uiAccent
         if view.text != text { view.text = text }
         if !isFocused.wrappedValue && view.isFirstResponder { view.resignFirstResponder() }
     }
@@ -963,7 +1088,9 @@ private struct MacChatTextView: UIViewRepresentable {
 
 // MARK: - Message Bubble
 struct MessageBubble: View {
+    @Environment(\.fiboPalette) private var palette
     let message: ChatMessage
+    var isGreetingReply = false
     var isFeedbackDisabled = false
     let onShowContext: () -> Void
     let onFeedback: (Bool) -> Void
@@ -1005,13 +1132,13 @@ struct MessageBubble: View {
                 }
                 Group {
                     if message.isAssistant {
-                        ChatMarkdown(content: message.content)
+                        ChatMarkdown(content: isGreetingReply ? ConversationRouter.greetingDisplayText(message.content) : message.content)
                     } else {
                         Text(message.content)
                     }
                 }
                     .padding(12)
-                    .background(message.isUser ? Color.indigo : Color(.systemGray6))
+                    .background(message.isUser ? palette.fill : Color(.systemGray6))
                     .foregroundStyle(message.isUser ? .white : .primary)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
 
@@ -1028,7 +1155,7 @@ struct MessageBubble: View {
                             Image(systemName: textToSpeech.isSpeaking ? "speaker.wave.3.fill" : "speaker.wave.2")
                                 .font(.caption)
                         }
-                        .foregroundStyle(textToSpeech.isSpeaking ? .indigo : .secondary)
+                        .foregroundStyle(textToSpeech.isSpeaking ? palette.accent : .secondary)
 
                         if message.contextSnippets?.isEmpty == false {
                             Button {
@@ -1166,6 +1293,7 @@ enum ChatMarkdownParser {
 }
 
 struct ChatMarkdown: View {
+    @Environment(\.fiboPalette) private var palette
     let content: String
 
     var body: some View {
@@ -1186,7 +1314,7 @@ struct ChatMarkdown: View {
                     }
                 case .quote:
                     HStack(alignment: .top, spacing: 8) {
-                        RoundedRectangle(cornerRadius: 2).fill(.indigo.opacity(0.4)).frame(width: 3)
+                        RoundedRectangle(cornerRadius: 2).fill(palette.accent.opacity(0.4)).frame(width: 3)
                         Text(ChatMarkdownParser.inline(block.text)).foregroundStyle(.secondary)
                     }.fixedSize(horizontal: false, vertical: true)
                 case .code:
@@ -1201,12 +1329,13 @@ struct ChatMarkdown: View {
             }
         }
         .textSelection(.enabled)
-        .tint(.indigo)
+        .tint(palette.accent)
     }
 }
 
 // MARK: - Suggested Question Card
 struct SuggestedQuestionCard: View {
+    @Environment(\.fiboPalette) private var palette
     let question: SuggestedQuestion
     let action: () -> Void
 
@@ -1215,7 +1344,7 @@ struct SuggestedQuestionCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 Image(systemName: question.icon)
                     .font(.title3)
-                    .foregroundStyle(.indigo)
+                    .foregroundStyle(palette.accent)
 
                 Text(question.question)
                     .font(.subheadline)
@@ -1233,6 +1362,7 @@ struct SuggestedQuestionCard: View {
 
 // MARK: - Context View
 struct ContextView: View {
+    @Environment(\.fiboPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     let contexts: [ChatContext]
 
@@ -1260,7 +1390,7 @@ struct ContextView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
                                     Image(systemName: iconForType(context.documentType))
-                                        .foregroundStyle(.indigo)
+                                        .foregroundStyle(palette.accent)
                                     Text(context.title.isEmpty ? "Untitled" : context.title)
                                         .font(.headline)
                                         .lineLimit(2)
@@ -1269,7 +1399,7 @@ struct ContextView: View {
                                         .font(.caption)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 4)
-                                        .background(Color.indigo.opacity(0.2))
+                                        .background(palette.accent.opacity(0.2))
                                         .cornerRadius(8)
                                 }
 

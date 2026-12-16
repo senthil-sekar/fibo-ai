@@ -14,6 +14,7 @@ import UserNotifications
 struct FiboApp: App {
     let modelContainer: ModelContainer
     @StateObject private var appState = AppState()
+    @AppStorage(FiboPalette.storageKey) private var palette: FiboPalette = .indigo
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -71,6 +72,8 @@ struct FiboApp: App {
             ContentView()
                 .environmentObject(appState)
                 .modifier(PrivacyShield())
+                .tint(palette.accent)
+                .environment(\.fiboPalette, palette)
                 .onAppear {
                     FiboNotificationDelegate.shared.onOpenSchedule = {
                         appState.selectedTab = .today

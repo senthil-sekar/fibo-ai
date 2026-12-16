@@ -9,6 +9,7 @@ import SwiftUI
 import SwiftData
 
 struct JournalView: View {
+    @Environment(\.fiboPalette) private var palette
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \JournalEntry.createdAt, order: .reverse) private var entries: [JournalEntry]
     
@@ -128,7 +129,7 @@ struct JournalView: View {
                                 } label: {
                                     Label("Edit", systemImage: "pencil")
                                 }
-                                .tint(.indigo)
+                                .tint(palette.accent)
                             }
                             .swipeActions(edge: .leading) {
                                 Button {
@@ -186,6 +187,7 @@ struct JournalView: View {
 
 // MARK: - Journal Entry Row
 struct JournalEntryRow: View {
+    @Environment(\.fiboPalette) private var palette
     let entry: JournalEntry
     
     var body: some View {
@@ -243,8 +245,8 @@ struct JournalEntryRow: View {
                                 .font(.caption2)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(.indigo.opacity(0.1))
-                                .foregroundStyle(.indigo)
+                                .background(palette.accent.opacity(0.1))
+                                .foregroundStyle(palette.accent)
                                 .clipShape(Capsule())
                         }
                     }
@@ -274,6 +276,7 @@ struct JournalEntryRow: View {
 
 // MARK: - Journal Stats View
 struct JournalStatsView: View {
+    @Environment(\.fiboPalette) private var palette
     let entries: [JournalEntry]
     
     var body: some View {
@@ -283,7 +286,7 @@ struct JournalStatsView: View {
                     title: "Total Entries",
                     value: "\(entries.count)",
                     icon: "doc.text.fill",
-                    color: .indigo
+                    color: palette.accent
                 )
                 
                 StatCard(
@@ -357,13 +360,14 @@ struct StatCard: View {
 
 // MARK: - Empty Journal View
 struct EmptyJournalView: View {
+    @Environment(\.fiboPalette) private var palette
     @Binding var showingEditor: Bool
     
     var body: some View {
         VStack(spacing: 20) {
             Image(systemName: "book.closed.fill")
                 .font(.system(size: 60))
-                .foregroundStyle(.indigo.gradient)
+                .foregroundStyle(palette.accent.gradient)
             
             Text("Your Journal Awaits")
                 .font(.title2)
@@ -382,7 +386,7 @@ struct EmptyJournalView: View {
                     .font(.headline)
                     .foregroundStyle(.white)
                     .padding()
-                    .background(.indigo.gradient)
+                    .background(palette.fill.gradient)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             }
             .padding(.top, 10)
