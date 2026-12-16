@@ -88,20 +88,13 @@ Limits: **25 MB per file**, **100 pages per PDF**, and **8 MB of decompressed Wo
 
 ## See Fibo in action
 
-These demos use sample data in a separate iOS Simulator. The reminder shown works without a downloaded model: Fibo asks for a time, shows a preview, and lists the confirmed reminder in Today. Live model generation requires a supported iPhone or Apple silicon Mac.
+See how to schedule a reminder in Chat, review it in Today, save a memory in Library, and browse on-device models.
 
-<table>
-  <tr>
-    <td align="center"><a href="docs/screenshots/demo-2026-12-15/chat-reminder.gif"><img src="docs/screenshots/demo-2026-12-15/chat-reminder.gif" alt="Fibo’s animated companion, a reminder preview in Chat, and the saved reminder in Today" width="280"/></a><br/><strong>Ask for a reminder in Chat</strong></td>
-    <td align="center"><a href="docs/screenshots/demo-2026-12-15/library-memory.gif"><img src="docs/screenshots/demo-2026-12-15/library-memory.gif" alt="Fibo Library shows a newly saved meeting preference and opens its memory details" width="280"/></a><br/><strong>Save a memory in Library</strong></td>
-  </tr>
-  <tr>
-    <td align="center"><a href="docs/screenshots/demo-2026-12-15/today.png"><img src="docs/screenshots/demo-2026-12-15/today.png" alt="Today overview in Strict Local mode with a plant-watering reminder scheduled for 6 PM" width="280"/></a><br/><strong>Review your day</strong></td>
-    <td align="center"><a href="docs/screenshots/demo-2026-12-15/models.png"><img src="docs/screenshots/demo-2026-12-15/models.png" alt="On-device model catalog with downloadable MLX models" width="280"/></a><br/><strong>Choose an on-device model</strong></td>
-  </tr>
-</table>
+<p align="center">
+  <a href="docs/screenshots/fibo-in-action.gif"><img src="docs/screenshots/fibo-in-action.gif" alt="Fibo demo: request and confirm a reminder in Chat, see it in Today, save a meeting preference in Library, and browse local AI models" width="420"/></a>
+</p>
 
-Prefer still images? See the [reminder preview](docs/screenshots/demo-2026-12-15/reminder-preview.png) and [saved memory](docs/screenshots/demo-2026-12-15/saved-memory.png).
+Captured with sample data in an iOS Simulator. The reminder and memory flows work without a downloaded model. Live model generation requires a supported iPhone or Apple silicon Mac.
 
 ## Get started
 
