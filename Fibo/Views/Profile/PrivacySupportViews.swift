@@ -1,0 +1,126 @@
+//
+//  PrivacySupportViews.swift
+//  Fibo
+//
+//  In-app Privacy Policy and Support screens, linked from Settings → About.
+//  The same text is published on the web (docs/privacy-policy.md and
+//  docs/support.html) because Apple requires public URLs; keep them in sync.
+//
+
+import SwiftUI
+
+// MARK: - Privacy Policy
+
+struct PrivacyPolicyView: View {
+    var body: some View {
+        Form {
+            Section {
+                Text("Last updated: December 17, 2026")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Text(
+                    "Fibo is a personal AI assistant that runs on your iPhone. The AI model runs on your phone. Your chats stay on your phone."
+                )
+            }
+
+            Section("What stays on your phone") {
+                Text("• Your chats with Fibo")
+                Text("• The AI model you download")
+                Text("• Your settings and saved memories in the app")
+                Text("• Backups you make in the app. Backups are encrypted.")
+                Text(
+                    "We do not run a server that collects your chats. We do not sell your data. We do not show ads. We do not track you."
+                )
+            }
+
+            Section("What can leave your phone, only if you turn it on") {
+                Text(
+                    "Fibo works with no account and no sign-in. Some features are optional. They send data out only when you use them:"
+                )
+                Text(
+                    "• Model download. When you download an AI model, the app gets the model file from Hugging Face. Your chats are not sent."
+                )
+                Text(
+                    "• Web search. If you ask Fibo to search the web, your search words go to the search service you pick (for example Wikipedia, DuckDuckGo, or Tavily with your own Tavily key)."
+                )
+                Text(
+                    "• Gmail and Google Drive. If you sign in with Google, Fibo can read your email and Drive files to answer your questions. This is read-only. Fibo cannot send email or change your files. Your Google sign-in token is stored in the iPhone Keychain. You can sign out at any time in the app, and you can remove Fibo's access in your Google account settings."
+                )
+                Text(
+                    "• Voice. If you use voice, the app uses your microphone and speech recognition to turn your voice into text, only while you are speaking to it."
+                )
+                Text(
+                    "• Calendar and reminders. If you allow it, Fibo can read and add calendar events and reminders on your phone, to help you plan."
+                )
+                Text(
+                    "• Face ID. If you turn on Face ID lock, Face ID is handled by iOS. Fibo never sees your face data."
+                )
+            }
+
+            Section("Children") {
+                Text("Fibo is not made for young children. AI chat can produce open-ended text.")
+            }
+
+            Section("Changes") {
+                Text("If this policy changes, we will update this page and change the date at the top.")
+            }
+
+            Section("Contact") {
+                if let mailURL = URL(string: "mailto:fibo.ai.app.support@gmail.com") {
+                    Link("Questions about privacy: fibo.ai.app.support@gmail.com", destination: mailURL)
+                } else {
+                    Text("Questions about privacy: fibo.ai.app.support@gmail.com")
+                }
+            }
+        }
+        .navigationTitle("Privacy Policy")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Support
+
+struct SupportView: View {
+    var body: some View {
+        Form {
+            Section {
+                Text("Fibo is a personal AI assistant that runs on your iPhone. No account is needed.")
+                if let mailURL = URL(string: "mailto:fibo.ai.app.support@gmail.com") {
+                    Link(destination: mailURL) {
+                        Label("Email fibo.ai.app.support@gmail.com", systemImage: "envelope")
+                    }
+                }
+                Text("Please include your iPhone model and iOS version.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Chat does not work yet") {
+                Text(
+                    "First download a model: Settings → Browse Models. The small model is about 0.7 GB. The recommended one is about 1.8 GB. Please use Wi-Fi. Chat works after the download."
+                )
+            }
+
+            Section("Replies are slow") {
+                Text(
+                    "The AI runs on your phone, so replies take some seconds. Fibo is best on iPhone 15 Pro or newer. Older iPhones may be slow."
+                )
+            }
+
+            Section("Gmail or Google Drive sign-in fails") {
+                Text(
+                    "These features are optional. In the current test build, Google sign-in works only for testers added on Google's side. If sign-in fails, email us and we will add you."
+                )
+            }
+
+            Section("Your data") {
+                Text("Your chats stay on your phone.")
+                NavigationLink("Read the privacy policy") {
+                    PrivacyPolicyView()
+                }
+            }
+        }
+        .navigationTitle("Support")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
