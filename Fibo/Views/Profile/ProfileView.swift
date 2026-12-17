@@ -557,6 +557,17 @@ struct SettingsView: View {
                     Text("Fibo by Senthil Sekar")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+
+                    NavigationLink {
+                        PrivacyPolicyView()
+                    } label: {
+                        Label("Privacy Policy", systemImage: "lock.shield")
+                    }
+                    NavigationLink {
+                        SupportView()
+                    } label: {
+                        Label("Support", systemImage: "questionmark.circle")
+                    }
                 }
             }
             .navigationTitle("Settings")
