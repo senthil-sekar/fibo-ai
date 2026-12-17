@@ -54,6 +54,7 @@
 		E01234562009 /* JournalEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560109 /* JournalEditorView.swift */; };
 		E01234562010 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560110 /* ChatView.swift */; };
 		E01234562011 /* ProfileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560111 /* ProfileView.swift */; };
+		F1B000000000000000000002 /* PrivacySupportViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1B000000000000000000001 /* PrivacySupportViews.swift */; };
 		E01234562012 /* SkillsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560112 /* SkillsView.swift */; };
 		E01234562013 /* EmbeddingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560113 /* EmbeddingService.swift */; };
 		E01234562014 /* VectorDBService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560114 /* VectorDBService.swift */; };
@@ -129,6 +130,7 @@ C00000000000000000000001 = {isa = PBXBuildFile; fileRef = C000000000000000000000
 		E01234560109 /* JournalEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalEditorView.swift; sourceTree = "<group>"; };
 		E01234560110 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
 		E01234560111 /* ProfileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileView.swift; sourceTree = "<group>"; };
+		F1B000000000000000000001 /* PrivacySupportViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacySupportViews.swift; sourceTree = "<group>"; };
 		E01234560112 /* SkillsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillsView.swift; sourceTree = "<group>"; };
 		E01234560113 /* EmbeddingService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddingService.swift; sourceTree = "<group>"; };
 		E01234560114 /* VectorDBService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VectorDBService.swift; sourceTree = "<group>"; };
@@ -351,6 +353,7 @@ A00000000000000000000003,
 			isa = PBXGroup;
 			children = (
 				E01234560111 /* ProfileView.swift */,
+				F1B000000000000000000001 /* PrivacySupportViews.swift */,
 				E01234560112 /* SkillsView.swift */,
 			);
 			path = Profile;
@@ -541,6 +544,7 @@ FB46AD51F56A59E852242825,
 				CA7100000000000000000041,
 				D01AD507305F9FF200841D7A /* ModelCatalog.swift in Sources */,
 				E01234562011 /* ProfileView.swift in Sources */,
+				F1B000000000000000000002 /* PrivacySupportViews.swift in Sources */,
 				E01234562012 /* SkillsView.swift in Sources */,
 				E01234562013 /* EmbeddingService.swift in Sources */,
 				E01234562014 /* VectorDBService.swift in Sources */,
