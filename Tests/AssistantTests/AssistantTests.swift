@@ -1938,4 +1938,29 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(cleaned.contains("Build 1 is ready for testing"))
     }
 
+    func testDiagnosticsRecordsBreadcrumbsDetectsUncleanExitAndFormatsReport() throws {
+        let suiteName = "com.fibo.tests.diag.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let session1 = DiagnosticsService(defaults: defaults)
+        session1.start(subscribeToMetricKit: false)
+        session1.recordBreadcrumb("generating-start", modelPath: "/tmp/Llama-3.2-3B-Instruct-4bit")
+
+        // Simulate relaunch after an abrupt termination (no "background" breadcrumb recorded).
+        let session2 = DiagnosticsService(defaults: defaults)
+        session2.start(subscribeToMetricKit: false)
+
+        let events = session2.events()
+        XCTAssertTrue(events.contains { $0.kind == "unexpected-exit" && $0.summary.contains("generating-start") })
+        let report = session2.formattedReport()
+        XCTAssertTrue(report.contains("Fibo Diagnostics Report"))
+        XCTAssertTrue(report.contains("unexpected-exit"))
+        XCTAssertTrue(report.contains("generating-start"))
+
+        session2.clear()
+        XCTAssertTrue(session2.events().isEmpty)
+        XCTAssertTrue(session2.breadcrumbs().isEmpty)
+    }
+
 }

@@ -445,7 +445,11 @@ struct ChatView: View {
         let revision = AssistantStore.recallRevision
         let run = UUID()
         followUpGeneration = (id, run)
-        defer { if followUpGeneration?.run == run { followUpGeneration = nil } }
+        DiagnosticsService.shared.recordBreadcrumb("followups-start", modelPath: modelPath)
+        defer {
+            DiagnosticsService.shared.recordBreadcrumb("followups-end", modelPath: modelPath)
+            if followUpGeneration?.run == run { followUpGeneration = nil }
+        }
         let provider = LocalLLMProvider(modelPath: modelPath)
         let output = try? await provider.complete(
             systemPrompt: ChatFollowUp.suggestionPrompt,
@@ -1019,6 +1023,7 @@ struct ChatView: View {
         }
         followUpGeneration = nil
         isLoading = true
+        DiagnosticsService.shared.recordBreadcrumb("feedback-retry", detail: option.rawValue)
         RAGService.shared.configure(modelContext: modelContext)
         Task {
             do {

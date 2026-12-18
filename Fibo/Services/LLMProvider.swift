@@ -108,12 +108,14 @@ extension LLMProvider {
             #if canImport(MLX)
                 MLX.Memory.clearCache()
             #endif
+            DiagnosticsService.shared.recordBreadcrumb("model-loading", modelPath: path)
             let fresh = try await loadModelContainer(
                 from: URL(fileURLWithPath: path),
                 using: #huggingFaceTokenizerLoader()
             )
             loaded = fresh
             loadedPath = path
+            DiagnosticsService.shared.recordBreadcrumb("model-loaded", modelPath: path)
             await RAGService.shared.didLoadLocalModel(at: path)
             return fresh
         }
@@ -172,6 +174,7 @@ enum LocalModelRuntime {
     }
 
     static func handleMemoryWarning() async {
+        DiagnosticsService.shared.recordBreadcrumb("memory-warning")
         #if canImport(MLXLMCommon) && canImport(MLX)
             MLX.Memory.clearCache()
         #endif
@@ -237,6 +240,10 @@ struct LocalLLMProvider: LLMProvider {
                     do {
                         try await LocalGenerationGate.shared.run {
                             try Task.checkCancellation()
+                            DiagnosticsService.shared.recordBreadcrumb("generating-start", modelPath: modelPath)
+                            defer {
+                                DiagnosticsService.shared.recordBreadcrumb("generating-end", modelPath: modelPath)
+                            }
                             let container = try await MLXModelCache.shared.container(forModelAt: modelPath)
 
                             let inference = Configuration.LLM.inference

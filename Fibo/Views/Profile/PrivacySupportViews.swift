@@ -8,6 +8,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 // MARK: - Privacy Policy
 
@@ -81,6 +82,9 @@ struct PrivacyPolicyView: View {
 // MARK: - Support
 
 struct SupportView: View {
+    @ObservedObject private var diagnostics = DiagnosticsService.shared
+    @State private var copiedDiagnostics = false
+
     var body: some View {
         Form {
             Section {
@@ -118,6 +122,29 @@ struct SupportView: View {
                 NavigationLink("Read the privacy policy") {
                     PrivacyPolicyView()
                 }
+            }
+
+            Section("Diagnostics") {
+                LabeledContent("Free memory", value: "\(DiagnosticsService.availableMemoryMB()) MB")
+                if let unexpected = diagnostics.lastUnexpectedTermination {
+                    Text(unexpected)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                Button(copiedDiagnostics ? "Copied diagnostics" : "Copy diagnostics report") {
+                    UIPasteboard.general.string = diagnostics.formattedReport()
+                    copiedDiagnostics = true
+                }
+                ShareLink("Share diagnostics report", item: diagnostics.formattedReport())
+                if diagnostics.recentEventsCount > 0 || !diagnostics.breadcrumbs().isEmpty {
+                    Button("Clear diagnostics log", role: .destructive) {
+                        diagnostics.clear()
+                        copiedDiagnostics = false
+                    }
+                }
+                Text("Includes only app stages, memory levels, device model, and Apple MetricKit crash/exit summaries—never your chats, files, or emails.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .navigationTitle("Support")

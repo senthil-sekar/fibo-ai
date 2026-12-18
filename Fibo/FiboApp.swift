@@ -48,6 +48,7 @@ struct FiboApp: App {
             fatalError("Could not initialize ModelContainer: \(error)")
         }
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            DiagnosticsService.shared.start()
             UNUserNotificationCenter.current().delegate = FiboNotificationDelegate.shared
             let container = modelContainer
             BGTaskScheduler.shared.register(
@@ -120,11 +121,13 @@ struct FiboApp: App {
         .modelContainer(modelContainer)
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
+                DiagnosticsService.shared.recordBreadcrumb("active")
                 Task { @MainActor in
                     _ = await LocalScheduleService.runDueSchedules(
                         in: modelContainer.mainContext, allowGeneration: true)
                 }
             } else if newPhase == .background {
+                DiagnosticsService.shared.recordBreadcrumb("background")
                 SpeechRecognitionService.shared.stopRecording()
                 TextToSpeechService.shared.stop()
                 // Persist any writes still sitting in LocalVectorStore's debounce

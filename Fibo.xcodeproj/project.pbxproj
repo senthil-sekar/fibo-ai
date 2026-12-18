@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		CA7100000000000000000031 /* WebSearchService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000032; };
+		CA7100000000000000000063 /* DiagnosticsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000064 /* DiagnosticsService.swift */; };
 		CA7100000000000000000021 /* FiboCompanion.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000022; };
 		CA7100000000000000000051 /* AvatarPortrait.metal in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000052; };
 		CA7100000000000000000053 /* AvatarLimbGesture.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7100000000000000000054; };
@@ -87,6 +88,7 @@ C00000000000000000000001 = {isa = PBXBuildFile; fileRef = C000000000000000000000
 
 /* Begin PBXFileReference section */
 		CA7100000000000000000032 /* WebSearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Services/WebSearchService.swift; sourceTree = SOURCE_ROOT; };
+		CA7100000000000000000064 /* DiagnosticsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Services/DiagnosticsService.swift; sourceTree = SOURCE_ROOT; };
 		CA7100000000000000000022 /* FiboCompanion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Views/Chat/FiboCompanion.swift; sourceTree = SOURCE_ROOT; };
 		CA7100000000000000000052 /* AvatarPortrait.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Fibo/Views/Chat/AvatarPortrait.metal; sourceTree = SOURCE_ROOT; };
 		CA7100000000000000000054 /* AvatarLimbGesture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo/Views/Chat/AvatarLimbGesture.swift; sourceTree = SOURCE_ROOT; };
@@ -233,6 +235,7 @@ B0000000000000000000000C = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147
 				CA7100000000000000000054 /* AvatarLimbGesture.swift */,
 				CA7100000000000000000056 /* FiboCreature.swift */,
 				CA7100000000000000000032 /* WebSearchService.swift */,
+				CA7100000000000000000064 /* DiagnosticsService.swift */,
 				CA7100000000000000000012,
 				CA7100000000000000000014,
 				CA7100000000000000000042,
@@ -541,6 +544,7 @@ FB46AD51F56A59E852242825,
 				CA7100000000000000000053 /* AvatarLimbGesture.swift in Sources */,
 				CA7100000000000000000055 /* FiboCreature.swift in Sources */,
 				CA7100000000000000000031 /* WebSearchService.swift in Sources */,
+				CA7100000000000000000063 /* DiagnosticsService.swift in Sources */,
 				CA7100000000000000000041,
 				D01AD507305F9FF200841D7A /* ModelCatalog.swift in Sources */,
 				E01234562011 /* ProfileView.swift in Sources */,
@@ -658,7 +662,7 @@ C00000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 214748
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = FBAZ6Z7WCS;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Fibo/Info.plist; CODE_SIGN_ENTITLEMENTS = Fibo/Fibo.entitlements;
@@ -698,7 +702,7 @@ C00000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 214748
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = FBAZ6Z7WCS;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Fibo/Info.plist; CODE_SIGN_ENTITLEMENTS = Fibo/Fibo.entitlements;
@@ -734,8 +738,8 @@ C00000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 214748
 		};
 A00000000000000000000007 = {isa = XCBuildConfiguration; buildSettings = {BUNDLE_LOADER = "$(TEST_HOST)"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Fibo.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Fibo"; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.6; PRODUCT_BUNDLE_IDENTIFIER = com.fibo.personalai.tests; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
 A00000000000000000000009 = {isa = XCBuildConfiguration; buildSettings = {BUNDLE_LOADER = "$(TEST_HOST)"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Fibo.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Fibo"; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.6; PRODUCT_BUNDLE_IDENTIFIER = com.fibo.personalai.tests; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
-B00000000000000000000007 = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = FiboShare/FiboShare.entitlements; DEVELOPMENT_TEAM = FBAZ6Z7WCS; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 2; MARKETING_VERSION = 1.0; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = FiboShare/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.6; PRODUCT_BUNDLE_IDENTIFIER = com.fibo.personalai.share; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SKIP_INSTALL = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
-B00000000000000000000009 = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = FiboShare/FiboShare.entitlements; DEVELOPMENT_TEAM = FBAZ6Z7WCS; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 2; MARKETING_VERSION = 1.0; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = FiboShare/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.6; PRODUCT_BUNDLE_IDENTIFIER = com.fibo.personalai.share; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SKIP_INSTALL = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
+B00000000000000000000007 = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = FiboShare/FiboShare.entitlements; DEVELOPMENT_TEAM = FBAZ6Z7WCS; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 3; MARKETING_VERSION = 1.0; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = FiboShare/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.6; PRODUCT_BUNDLE_IDENTIFIER = com.fibo.personalai.share; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SKIP_INSTALL = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Debug; };
+B00000000000000000000009 = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = FiboShare/FiboShare.entitlements; DEVELOPMENT_TEAM = FBAZ6Z7WCS; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 3; MARKETING_VERSION = 1.0; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = FiboShare/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.6; PRODUCT_BUNDLE_IDENTIFIER = com.fibo.personalai.share; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SKIP_INSTALL = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; name = Release; };
 C00000000000000000000007 = {isa = XCBuildConfiguration; buildSettings = {GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.6; PRODUCT_BUNDLE_IDENTIFIER = com.fibo.personalai.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; TEST_TARGET_NAME = Fibo; }; name = Debug; };
 C00000000000000000000009 = {isa = XCBuildConfiguration; buildSettings = {GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.6; PRODUCT_BUNDLE_IDENTIFIER = com.fibo.personalai.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; TEST_TARGET_NAME = Fibo; }; name = Release; };
 /* End XCBuildConfiguration section */
