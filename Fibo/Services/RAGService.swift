@@ -237,6 +237,9 @@ final class RAGService: ObservableObject {
                     }
                     var hits: [RetrievedChunk] = []
                     var retrievalFailed = false
+                    var usedEscalatedDrive = false
+                    var driveSkippedDueToStrictLocal = false
+                    let intentPlan = ConversationRouter.intentPlan(for: query, route: route)
                     let personalFollowUp = !answersPreviousReply && route == .followUp && previousUser.map { ConversationRouter.route($0) == .retrieve } == true
                     if let driveRequest {
                         do {
@@ -321,7 +324,7 @@ final class RAGService: ObservableObject {
                                 return
                             }
                         }
-                    } else if !mailFollowUp && !driveFollowUp && (route == .retrieve || personalFollowUp || sourceType != nil) && attachmentIDs.isEmpty && webResults.isEmpty {
+                    } else if !mailFollowUp && !driveFollowUp && (route == .retrieve || intentPlan.kind == .personalLookup || personalFollowUp || sourceType != nil) && attachmentIDs.isEmpty && webResults.isEmpty {
                         let previousUserMessage =
                             history
                             .last(where: { $0.role == MessageRole.user.rawValue })?.content
@@ -350,6 +353,22 @@ final class RAGService: ObservableObject {
                     if let modelContext, gmailRequest == nil {
                         let excluded = AssistantStore.excludedIDs(in: modelContext)
                         hits.removeAll { excluded.contains($0.sourceId) }
+                    }
+                    // Automatic zero-RAM source escalation: if a personal lookup finds nothing locally,
+                    // check connected Google Drive (when Strict Local allows) using expanded terms.
+                    if driveRequest == nil && gmailRequest == nil && attachmentIDs.isEmpty && webResults.isEmpty
+                        && intentPlan.kind == .personalLookup && hits.isEmpty
+                    {
+                        if !PrivacyPolicy.isStrict && DriveService.shared.isAuthenticated && !intentPlan.searchTerms.isEmpty {
+                            let excluded = modelContext.map { AssistantStore.excludedIDs(in: $0) } ?? []
+                            let escalatedRequest = DriveReadRequest(terms: intentPlan.searchTerms)
+                            if let files = try? await DriveService.shared.readFiles(escalatedRequest, excluding: excluded), !files.isEmpty {
+                                hits = files.map { Self.driveChunk($0, query: query) }
+                                usedEscalatedDrive = true
+                            }
+                        } else if PrivacyPolicy.isStrict && DriveService.shared.isAuthenticated {
+                            driveSkippedDueToStrictLocal = true
+                        }
                     }
                     if !attachmentIDs.isEmpty && route != .smallTalk && webResults.isEmpty {
                         guard let modelContext else { throw AssistantError.sourceMissing }
@@ -407,7 +426,7 @@ final class RAGService: ObservableObject {
                         let maxChars = inference.maxContextCharacters(systemPromptChars: basePrompt.count, questionChars: query.count)
                         userMessage = "WEB EXCERPTS:\n\(String(excerpts.prefix(maxChars)))\n\nQUESTION: \(query)"
                     } else if !usedHits.isEmpty {
-                        if driveRequest != nil {
+                        if driveRequest != nil || usedEscalatedDrive {
                             basePrompt = Configuration.LLM.persona + """
 
 
@@ -434,12 +453,13 @@ final class RAGService: ObservableObject {
                         } else {
                             basePrompt = attachmentIDs.isEmpty ? Configuration.LLM.groundedPrompt : Configuration.LLM.attachmentPrompt
                         }
-                        let maxChars = inference.maxContextCharacters(systemPromptChars: basePrompt.count, questionChars: query.count)
+                        let goal = intentPlan.goalLine(for: query)
+                        let maxChars = inference.maxContextCharacters(systemPromptChars: basePrompt.count, questionChars: goal.count)
                         let contextBlock = Self.buildContextBlock(
-                            usedHits, maxChars: maxChars, balanceAcrossSources: gmailRequest != nil || driveRequest != nil)
-                        userMessage = "CONTEXT:\n\(contextBlock)\n\nQUESTION: \(query)"
+                            usedHits, maxChars: maxChars, balanceAcrossSources: gmailRequest != nil || driveRequest != nil || usedEscalatedDrive)
+                        userMessage = "CONTEXT:\n\(contextBlock)\n\nQUESTION: \(goal)"
                     } else {
-                        userMessage = query
+                        userMessage = intentPlan.goalLine(for: query)
                         switch (route, retrievalFailed) {
                         case (.smallTalk, _): basePrompt = Configuration.LLM.conversationPrompt(for: query)
                         case (.writing, _):
@@ -448,9 +468,16 @@ final class RAGService: ObservableObject {
                             Write or revise the requested text directly. Ask one short question only if essential.
                             Don't add unrelated context or sources, and don't claim to send anything.
                             """
+                        case (.general, _) where intentPlan.kind == .personalLookup:
+                            basePrompt = Configuration.LLM.noContextPrompt + (driveSkippedDueToStrictLocal
+                                ? " Mention briefly that Strict Local is on, so Google Drive wasn't checked."
+                                : "")
                         case (.general, _), (.followUp, _) : basePrompt = Configuration.LLM.persona
                         case (.retrieve, true): basePrompt = Configuration.LLM.retrievalUnavailablePrompt
-                        case (.retrieve, false): basePrompt = Configuration.LLM.noContextPrompt
+                        case (.retrieve, false):
+                            basePrompt = Configuration.LLM.noContextPrompt + (driveSkippedDueToStrictLocal
+                                ? " Mention briefly that Strict Local is on, so Google Drive wasn't checked."
+                                : "")
                         }
                     }
                     let stylePrefs = modelContext.map { AssistantStore.responseStylePreferences(in: $0) } ?? []
@@ -469,7 +496,7 @@ final class RAGService: ObservableObject {
                         providerHistory = followsUp ? Array(providerHistory.suffix(2)) : []
                     }
                     if answersPreviousReply && writingTurn { providerHistory = Array(providerHistory.suffix(2)) }
-                    else if answersPreviousReply || !webResults.isEmpty || gmailRequest != nil || driveRequest != nil { providerHistory = [] }
+                    else if answersPreviousReply || !webResults.isEmpty || gmailRequest != nil || driveRequest != nil || usedEscalatedDrive { providerHistory = [] }
 
                     let turnTemperature: Double? = if ConversationRouter.isSimpleMathQuery(query) {
                         0.1

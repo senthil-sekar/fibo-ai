@@ -1901,7 +1901,7 @@ final class AssistantTests: XCTestCase {
         defer { UserDefaults.standard.set(true, forKey: "strictLocalMode") }
 
         let query = try XCTUnwrap(DriveReadRequest("Can i search my drive and find my mom birthday?"))
-        XCTAssertEqual(query.terms, ["mom", "birthday"])
+        XCTAssertEqual(query.terms, ["mom", "mother", "birthday", "birth", "dob"])
 
         var listCalls = 0
         var downloadedIDs: [String] = []

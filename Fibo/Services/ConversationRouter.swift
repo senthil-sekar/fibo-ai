@@ -18,6 +18,34 @@ struct DriveReadRequest {
                       options: [.regularExpression, .caseInsensitive]) != nil
     }
 
+    init(terms: [String]) {
+        self.terms = Array(terms.prefix(6)).map { String($0.prefix(64)) }
+    }
+
+    static func expandSearchTerms(_ tokens: [String]) -> [String] {
+        var expanded: [String] = []
+        for token in tokens {
+            let lower = token.lowercased()
+            let additions: [String]
+            switch lower {
+            case "birthday", "bday", "birthdate", "born":
+                additions = [token, "birth", "dob"]
+            case "mom", "mother":
+                additions = [token, "mother"]
+            case "dad", "father":
+                additions = [token, "father"]
+            case "passport", "license", "visa":
+                additions = [token]
+            default:
+                additions = [token]
+            }
+            for item in additions where !expanded.contains(where: { $0.caseInsensitiveCompare(item) == .orderedSame }) {
+                expanded.append(item)
+            }
+        }
+        return Array(expanded.prefix(6)).map { String($0.prefix(64)) }
+    }
+
     init?(_ message: String) {
         guard Self.mentionsDrive(message), !ConversationRouter.isExplicitSearchRequest(message) else { return nil }
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -43,25 +71,7 @@ struct DriveReadRequest {
                 return raw.lowercased().hasSuffix("'s") ? String(raw.dropLast(2)) : raw
             }
             .filter { !$0.isEmpty && !filler.contains($0.lowercased()) }
-        var expanded: [String] = []
-        for token in nameOrTopic {
-            let lower = token.lowercased()
-            let additions: [String]
-            switch lower {
-            case "birthday", "bday", "birthdate", "born":
-                additions = [token, "birth", "dob"]
-            case "mom", "mother":
-                additions = [token, "mother"]
-            case "dad", "father":
-                additions = [token, "father"]
-            default:
-                additions = [token]
-            }
-            for item in additions where !expanded.contains(where: { $0.caseInsensitiveCompare(item) == .orderedSame }) {
-                expanded.append(item)
-            }
-        }
-        terms = Array(expanded.prefix(6)).map { String($0.prefix(64)) }
+        terms = Self.expandSearchTerms(nameOrTopic)
     }
 }
 
@@ -495,5 +505,109 @@ enum ConversationRouter {
             .split(separator: " ")
             .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "'")) }
             .filter { !$0.isEmpty }
+    }
+
+    // MARK: - Intent Decider & Prompt Builder (zero-RAM deterministic stage)
+
+    struct IntentPlan {
+        enum Kind: String {
+            case smallTalk
+            case writing
+            case webSearch
+            case driveLookup
+            case emailLookup
+            case personalLookup
+            case general
+            case followUp
+        }
+
+        enum Source: String {
+            case local
+            case drive
+            case email
+            case web
+        }
+
+        let kind: Kind
+        let explicitSource: Source?
+        let searchTerms: [String]
+
+        /// Rewrites short or ambiguous user messages into a crisp, task-oriented
+        /// instruction line for small on-device models (Llama 3.2 1B/3B).
+        func goalLine(for query: String) -> String {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch kind {
+            case .driveLookup:
+                return "Find the answer in the user's Google Drive files for: \(trimmed)"
+            case .emailLookup:
+                return "Find the answer in the user's emails for: \(trimmed)"
+            case .personalLookup:
+                if !searchTerms.isEmpty {
+                    let termsText = searchTerms.prefix(4).joined(separator: ", ")
+                    return "Find the user's saved personal fact (\(termsText)) to answer: \(trimmed)"
+                }
+                return "Find the answer in the user's saved records for: \(trimmed)"
+            case .webSearch:
+                return "Answer using the provided web excerpts: \(trimmed)"
+            case .writing, .smallTalk, .general, .followUp:
+                return trimmed
+            }
+        }
+    }
+
+    private static let intentStopWords: Set<String> = [
+        "a", "an", "the", "my", "me", "i", "we", "us", "our", "in", "on", "at", "from", "for", "of", "to", "with",
+        "can", "could", "would", "will", "should", "may", "might", "please", "you", "your", "do", "does", "did",
+        "is", "are", "was", "were", "be", "been", "being", "have", "has", "had", "what", "what's", "when", "where",
+        "who", "which", "how", "why", "find", "out", "tell", "give", "show", "get", "know", "look", "up", "check",
+        "search", "about", "remember", "saved", "save", "info", "information", "details", "there", "here", "any",
+        "some", "this", "that", "it", "and", "or",
+    ]
+
+    /// Classifies user intent, extracts expanded lookup terms, and identifies any
+    /// explicitly requested source without loading an extra model into RAM.
+    static func intentPlan(for message: String, route precomputedRoute: Route? = nil) -> IntentPlan {
+        let resolvedRoute = precomputedRoute ?? route(message)
+        let explicitDrive = DriveReadRequest(message)
+        if let explicitDrive {
+            return IntentPlan(kind: .driveLookup, explicitSource: .drive, searchTerms: explicitDrive.terms)
+        }
+        if GmailReadRequest.mentionsMailbox(message) {
+            let tokens = extractLookupTerms(from: message)
+            return IntentPlan(kind: .emailLookup, explicitSource: .email, searchTerms: tokens)
+        }
+        if isExplicitSearchRequest(message) {
+            return IntentPlan(kind: .webSearch, explicitSource: .web, searchTerms: extractLookupTerms(from: message))
+        }
+        switch resolvedRoute {
+        case .smallTalk:
+            return IntentPlan(kind: .smallTalk, explicitSource: nil, searchTerms: [])
+        case .writing:
+            return IntentPlan(kind: .writing, explicitSource: nil, searchTerms: [])
+        case .followUp:
+            return IntentPlan(kind: .followUp, explicitSource: nil, searchTerms: extractLookupTerms(from: message))
+        case .retrieve:
+            return IntentPlan(kind: .personalLookup, explicitSource: nil, searchTerms: extractLookupTerms(from: message))
+        case .general:
+            // Catch short elliptical personal fact lookups like "mom birthday?" or "passport number?"
+            let lower = message.lowercased()
+            let personalHints = ["birthday", "bday", "birthdate", "dob", "passport", "license", "ssn", "visa",
+                                 "anniversary", "phone number", "address", "flight", "reservation", "insurance",
+                                 "mom", "mother", "dad", "father", "wife", "husband", "son", "daughter", "sister", "brother"]
+            if personalHints.contains(where: { lower.contains($0) }) {
+                return IntentPlan(kind: .personalLookup, explicitSource: nil, searchTerms: extractLookupTerms(from: message))
+            }
+            return IntentPlan(kind: .general, explicitSource: nil, searchTerms: [])
+        }
+    }
+
+    static func extractLookupTerms(from message: String) -> [String] {
+        let tokens = message.split { !$0.isLetter && !$0.isNumber && $0 != "'" }
+            .map { raw -> String in
+                let token = String(raw)
+                return token.lowercased().hasSuffix("'s") ? String(token.dropLast(2)) : token
+            }
+            .filter { !$0.isEmpty && !intentStopWords.contains($0.lowercased()) }
+        return DriveReadRequest.expandSearchTerms(tokens)
     }
 }

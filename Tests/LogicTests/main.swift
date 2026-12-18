@@ -133,5 +133,26 @@ check(ConversationRouter.route("Cancel") == .smallTalk,
 check(DriveReadRequest("Can i search my drive and find my mom birthday?")?.terms == ["mom", "mother", "birthday", "birth", "dob"],
       "DriveReadRequest drops filler pronouns and expands mom/birthday terms for Drive search")
 
+// Zero-RAM Intent Decider & Prompt Builder tests
+let shortBirthday = ConversationRouter.intentPlan(for: "mom birthday?")
+check(shortBirthday.kind == .personalLookup && shortBirthday.explicitSource == nil,
+      "short 'mom birthday?' classifies as personalLookup without explicit source")
+check(shortBirthday.searchTerms == ["mom", "mother", "birthday", "birth", "dob"],
+      "short 'mom birthday?' expands mom/birthday/dob terms")
+check(shortBirthday.goalLine(for: "mom birthday?").contains("Find the user's saved personal fact"),
+      "goalLine expands terse lookup into explicit objective")
+
+let driveBirthday = ConversationRouter.intentPlan(for: "Can i search my drive and find my mom birthday?")
+check(driveBirthday.kind == .driveLookup && driveBirthday.explicitSource == .drive,
+      "explicit drive query classifies as driveLookup")
+
+let mailIntent = ConversationRouter.intentPlan(for: "check my email for flight confirmation")
+check(mailIntent.kind == .emailLookup && mailIntent.explicitSource == .email,
+      "explicit email query classifies as emailLookup")
+
+let generalIntent = ConversationRouter.intentPlan(for: "Explain photosynthesis simply")
+check(generalIntent.kind == .general && generalIntent.searchTerms.isEmpty,
+      "general knowledge query skips lookup terms")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
 if failures > 0 { exit(1) }
