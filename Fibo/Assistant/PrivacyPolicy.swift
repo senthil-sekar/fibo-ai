@@ -50,15 +50,19 @@ final class AppLock: ObservableObject {
     static let shared = AppLock()
     @Published var unlocked = false
     @Published var error: String?
-    func unlock() async {
+    @discardableResult
+    func unlock() async -> Bool {
         let context = LAContext()
         do {
-            unlocked = try await context.evaluatePolicy(
+            let didUnlock = try await context.evaluatePolicy(
                 .deviceOwnerAuthentication,
                 localizedReason: "Unlock your private Fibo library")
+            unlocked = didUnlock
             error = nil
+            return didUnlock
         } catch {
             self.error = "Could not unlock. Try again with Face ID, Touch ID, or your device passcode."
+            return false
         }
     }
 }
@@ -68,6 +72,9 @@ struct PrivacyShield: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("appLockEnabled") private var enabled = false
     @ObservedObject private var lock = AppLock.shared
+    private var shouldPromptUnlock: Bool {
+        enabled && !lock.unlocked && scenePhase == .active
+    }
     func body(content: Content) -> some View {
         ZStack {
             content
@@ -88,6 +95,8 @@ struct PrivacyShield: ViewModifier {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { lock.unlocked = false }
         }
-        .task { if enabled && !lock.unlocked { await lock.unlock() } }
+        .task(id: shouldPromptUnlock) {
+            if shouldPromptUnlock { await lock.unlock() }
+        }
     }
 }

@@ -189,15 +189,36 @@ private struct HFModelInfo: Decodable {
     let siblings: [HFSibling]
 }
 
-/// Reports byte-level progress for a single file download. URLSession streams
-/// straight to disk, so there's no per-byte work on our side.
-private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate,
+/// Streams a file download via a session-level `URLSessionDownloadDelegate` so
+/// redirected HuggingFace LFS transfers report live byte progress.
+private final class DownloadSessionRunner: NSObject, URLSessionDownloadDelegate,
     @unchecked Sendable
 {
     private let onWrite: @Sendable (Int64, Int64) -> Void
+    private let lock = NSLock()
+    private var lastReportTime: TimeInterval = 0
+    private var lastReportedBytes: Int64 = -1
+    private var movedTempURL: URL?
+    private var moveError: Error?
+    private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
 
     init(onWrite: @escaping @Sendable (Int64, Int64) -> Void) {
         self.onWrite = onWrite
+    }
+
+    func download(from url: URL) async throws -> (URL, URLResponse) {
+        let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+        let task = session.downloadTask(with: url)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                self.continuation = continuation
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     func urlSession(
@@ -207,16 +228,64 @@ private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelega
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        onWrite(totalBytesWritten, totalBytesExpectedToWrite)
+        let now = Date.timeIntervalSinceReferenceDate
+        let shouldReport: Bool = lock.withLock {
+            let elapsed = now - lastReportTime
+            let delta = totalBytesWritten - lastReportedBytes
+            let finished = totalBytesExpectedToWrite > 0 && totalBytesWritten >= totalBytesExpectedToWrite
+            guard elapsed >= 0.15 || delta >= 512 * 1024 || finished else { return false }
+            lastReportTime = now
+            lastReportedBytes = totalBytesWritten
+            return true
+        }
+        if shouldReport {
+            onWrite(totalBytesWritten, totalBytesExpectedToWrite)
+        }
     }
 
-    // The async download(from:delegate:) API takes ownership of the temp file,
-    // so there's nothing to do here — but the protocol requires it.
     func urlSession(
         _ session: URLSession,
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
-    ) {}
+    ) {
+        let staged = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fibo-dl-\(UUID().uuidString)")
+        do {
+            try FileManager.default.moveItem(at: location, to: staged)
+            lock.withLock { movedTempURL = staged }
+        } catch {
+            lock.withLock { moveError = error }
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        defer { session.finishTasksAndInvalidate() }
+        let (cont, staged, capturedMoveError): (
+            CheckedContinuation<(URL, URLResponse), Error>?, URL?, Error?
+        ) = lock.withLock {
+            let c = continuation
+            continuation = nil
+            return (c, movedTempURL, moveError)
+        }
+        guard let cont else {
+            if let staged { try? FileManager.default.removeItem(at: staged) }
+            return
+        }
+        if let error {
+            if let staged { try? FileManager.default.removeItem(at: staged) }
+            cont.resume(throwing: error)
+        } else if let capturedMoveError {
+            cont.resume(throwing: capturedMoveError)
+        } else if let staged, let response = task.response {
+            cont.resume(returning: (staged, response))
+        } else {
+            cont.resume(throwing: URLError(.cannotOpenFile))
+        }
+    }
 }
 
 @MainActor
@@ -393,22 +462,22 @@ private func downloadModel(
             try? fm.removeItem(at: dst)  // truncated or unknown size — refetch
         }
 
-        // The delegate closure captures only immutable values.
-        let delegate = DownloadProgressDelegate { written, _ in
+        let runner = DownloadSessionRunner { written, expected in
+            let knownFileTotal = sibling.size ?? (expected > 0 ? expected : 0)
+            let updatedTotal = max(totalBytes, base + max(written, knownFileTotal))
             Task {
                 await onProgress(
                     .init(
                         fileIndex: fileIndex, totalFiles: fileCount,
-                        bytesDownloaded: base + written, totalBytes: totalBytes,
+                        bytesDownloaded: base + written, totalBytes: updatedTotal,
                         currentFileName: fileName
                     ))
             }
         }
 
-        let (tempURL, response) = try await URLSession.shared.download(
+        let (tempURL, response) = try await runner.download(
             from: URL(
-                string: "https://huggingface.co/\(model.id)/resolve/\(info.sha)/\(sibling.rfilename)")!,
-            delegate: delegate
+                string: "https://huggingface.co/\(model.id)/resolve/\(info.sha)/\(sibling.rfilename)")!
         )
         try Task.checkCancellation()
 

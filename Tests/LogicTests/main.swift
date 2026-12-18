@@ -128,6 +128,10 @@ let longHistory: [[String: String]] = [
 let trimmedHistory = tightBudget.trimHistory(longHistory, systemPrompt: "System", userMessage: "Now")
 check(trimmedHistory.count == 2 && trimmedHistory.last?["content"] == "Recent question",
       "trimHistory drops oldest message while keeping latest turns inside input budget")
+check(ConversationRouter.route("Cancel") == .smallTalk,
+      "standalone Cancel routes to smallTalk instead of general/search")
+check(DriveReadRequest("Can i search my drive and find my mom birthday?")?.terms == ["mom", "birthday"],
+      "DriveReadRequest drops filler pronouns and keeps mom/birthday terms")
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
 if failures > 0 { exit(1) }

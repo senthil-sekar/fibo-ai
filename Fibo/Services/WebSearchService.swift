@@ -338,7 +338,8 @@ enum WebSearchService {
         history: [(role: String, content: String)] = [],
         planner: ((String, String) async throws -> String)? = nil
     ) async -> String? {
-        guard AssistantSafety.refusal(for: message) == nil, !PrivacyPolicy.isStrict else { return nil }
+        guard AssistantSafety.refusal(for: message) == nil, !PrivacyPolicy.isStrict,
+              ConversationRouter.route(message) != .smallTalk else { return nil }
         let explicit = ConversationRouter.isExplicitSearchRequest(message)
         let live = ConversationRouter.needsCurrentInformation(message)
         if let planner {

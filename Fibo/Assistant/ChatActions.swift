@@ -123,10 +123,10 @@ final class ChatActionSession: ObservableObject {
     -> Reply?
   {
     let normalized = ConversationRouter.normalizedTokens(message).joined(separator: " ")
-    if Self.cancellations.contains(normalized), pending != nil || clarificationInput != nil || reminderWithoutTime != nil
-    {
+    if Self.cancellations.contains(normalized) {
+      let hadActive = pending != nil || clarificationInput != nil || reminderWithoutTime != nil
       reset()
-      return Reply(text: "Cancelled. Nothing changed.")
+      return Reply(text: hadActive ? "Cancelled. Nothing changed." : "Okay — nothing was saved or changed.")
     }
     if Self.confirmations.contains(normalized)
       || (pending?.schedule == nil && ["delete it", "yes delete it"].contains(normalized))
@@ -174,6 +174,7 @@ final class ChatActionSession: ObservableObject {
       guard revision == AssistantStore.recallRevision else { throw CancellationError() }
       do { request = try .decode(response) } catch {
         // A bad classifier must not break normal conversation or execute partial JSON.
+        reset()
         if Self.looksLikeAction(normalized) { throw ChatActionError.invalid }
         return nil
       }
@@ -269,22 +270,38 @@ final class ChatActionSession: ObservableObject {
     private let day: Date
     private let time: DateComponents?
 
-    private static let timePattern = #"(?:noon|midnight|(?:[0-9]{1,2})(?::[0-9]{2})?(?:\s*[ap]\.?m\.?)?)"#
+    private static let timePattern =
+      #"(?:noon|midnight|morning|afternoon|evening|night|tonight|(?:[0-9]{1,2})(?::[0-9]{2})?(?:\s*[ap]\.?m\.?)?)"#
+    private static let timeConnector = #"(?:at(?:\s+the)?|in\s+the)"#
 
     init?(_ message: String) {
-      let prefix = #"^(?:(?:fibo|please|can you|could you|would you)[,:]?\s+)*remind me\s+"#
+      let prefix =
+        #"^(?:(?:fibo|please|can you|could you|would you)[,:]?\s+)*(?:remind me|(?:set|add|create|make|schedule)\s+(?:a\s+)?reminder)\s+"#
       let clock = Self.timePattern
-      let dayFirst = prefix + #"(today|tomorrow)(?:\s+at\s+("# + clock + #"))?\s+(?:to|for|about)\s+(.+?)[.!?]*$"#
-      let taskFirst = prefix + #"(?:to|for|about)\s+(.+?)\s+(today|tomorrow)(?:\s+at\s+("# + clock + #"))?[.!?]*$"#
+      let conn = Self.timeConnector
+      let dayTaskTime =
+        prefix + #"(today|tomorrow|tonight)\s+(?:to|for|about)\s+(.+?)\s+"# + conn + #"\s+("# + clock + #")[.!?]*$"#
+      let dayFirst =
+        prefix + #"(today|tomorrow|tonight)(?:\s+"# + conn + #"\s+("# + clock + #"))?\s+(?:to|for|about)\s+(.+?)[.!?]*$"#
+      let taskFirst =
+        prefix + #"(?:to|for|about)\s+(.+?)\s+(today|tomorrow|tonight)(?:\s+"# + conn + #"\s+("# + clock + #"))?[.!?]*$"#
       let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
-      if let fields = Self.captures(dayFirst, in: text) {
-        title = fields[2]
+      if let fields = Self.captures(dayTaskTime, in: text) {
         day = Self.day(for: fields[0])
-        time = Self.readTime(fields[1])
+        title = fields[1]
+        time = Self.readTime(fields[2])
+      } else if let fields = Self.captures(dayFirst, in: text) {
+        day = Self.day(for: fields[0])
+        title = fields[2]
+        time = fields[1].isEmpty && fields[0].lowercased() == "tonight"
+          ? DateComponents(hour: 20, minute: 0)
+          : Self.readTime(fields[1])
       } else if let fields = Self.captures(taskFirst, in: text) {
         title = fields[0]
         day = Self.day(for: fields[1])
-        time = Self.readTime(fields[2])
+        time = fields[2].isEmpty && fields[1].lowercased() == "tonight"
+          ? DateComponents(hour: 20, minute: 0)
+          : Self.readTime(fields[2])
       } else {
         return nil
       }
@@ -302,7 +319,7 @@ final class ChatActionSession: ObservableObject {
 
     func addingTime(from message: String) -> Self? {
       let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard let fields = Self.captures(#"^(?:at\s+)?("# + Self.timePattern + #")[.!?]*$"#, in: text)
+      guard let fields = Self.captures(#"^(?:"# + Self.timeConnector + #"\s+)?("# + Self.timePattern + #")[.!?]*$"#, in: text)
       else { return nil }
       return Self(title: title, day: day, time: Self.readTime(fields[0]))
     }
@@ -326,9 +343,16 @@ final class ChatActionSession: ObservableObject {
     }
 
     private static func readTime(_ value: String) -> DateComponents? {
-      let text = value.lowercased()
-      if text == "noon" { return DateComponents(hour: 12, minute: 0) }
-      if text == "midnight" { return DateComponents(hour: 0, minute: 0) }
+      let text = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      switch text {
+      case "morning": return DateComponents(hour: 9, minute: 0)
+      case "noon": return DateComponents(hour: 12, minute: 0)
+      case "afternoon": return DateComponents(hour: 14, minute: 0)
+      case "evening": return DateComponents(hour: 18, minute: 0)
+      case "night", "tonight": return DateComponents(hour: 20, minute: 0)
+      case "midnight": return DateComponents(hour: 0, minute: 0)
+      default: break
+      }
       guard let fields = captures(#"^([0-9]{1,2})(?::([0-9]{2}))?(?:\s*([ap])\.?m\.?)?$"#, in: text),
         let hour = Int(fields[0]), let minute = Int(fields[1].isEmpty ? "0" : fields[1]),
         (0...59).contains(minute)

@@ -319,10 +319,14 @@ class DriveService: NSObject, ObservableObject {
         transport: (URLRequest) async throws -> (Data, URLResponse)
     ) async throws -> [DriveExcerpt] {
         let api = URL(string: "https://www.googleapis.com/drive/v3/files")!
-        var clauses = ["trashed = false", "mimeType != 'application/vnd.google-apps.folder'"]
-        for term in request.terms {
-            let escaped = term.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
-            clauses.append("(name contains '\(escaped)' or fullText contains '\(escaped)')")
+        let baseClauses = ["trashed = false", "mimeType != 'application/vnd.google-apps.folder'"]
+        var clauses = baseClauses
+        if !request.terms.isEmpty {
+            let termClauses = request.terms.map { term in
+                let escaped = term.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+                return "(name contains '\(escaped)' or fullText contains '\(escaped)')"
+            }
+            clauses.append(termClauses.count == 1 ? termClauses[0] : "(" + termClauses.joined(separator: " or ") + ")")
         }
         let list = try await fetch(api, query: [
             URLQueryItem(name: "q", value: clauses.joined(separator: " and ")),
@@ -330,12 +334,30 @@ class DriveService: NSObject, ObservableObject {
             URLQueryItem(name: "pageSize", value: "16"),
             URLQueryItem(name: "orderBy", value: "modifiedTime desc"),
         ], transport: transport)
-        let matches = try JSONDecoder().decode(DriveFilesResponse.self, from: list).files ?? []
+        var matches = (try JSONDecoder().decode(DriveFilesResponse.self, from: list).files ?? [])
+            .filter { !excludedIDs.contains($0.id) }
+
+        // Scanned PDFs/images often lack Drive server-side fullText matches; fall back to recent readable files.
+        var usedFallback = false
+        if matches.isEmpty, !request.terms.isEmpty {
+            usedFallback = true
+            let recentList = try await fetch(api, query: [
+                URLQueryItem(name: "q", value: baseClauses.joined(separator: " and ")),
+                URLQueryItem(name: "fields", value: "files(id,name,mimeType,size,modifiedTime)"),
+                URLQueryItem(name: "pageSize", value: "12"),
+                URLQueryItem(name: "orderBy", value: "modifiedTime desc"),
+            ], transport: transport)
+            matches = (try JSONDecoder().decode(DriveFilesResponse.self, from: recentList).files ?? [])
+                .filter { !excludedIDs.contains($0.id) && DriveFormats.readingMimeType($0.mimeType) != nil }
+        }
+
+        let rankedMatches = rankDriveFiles(matches, terms: request.terms, prioritizeReadable: usedFallback)
         let dates = ISO8601DateFormatter()
         dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let datesWithoutFractions = ISO8601DateFormatter()
         var results: [DriveExcerpt] = []
-        for file in matches.lazy.filter({ !excludedIDs.contains($0.id) }).prefix(3) {
+        let candidateLimit = rankedMatches.prefix(usedFallback ? 5 : 3)
+        for file in candidateLimit {
             try Task.checkCancellation()
             var text = "This file matched the search, but its contents could not be read."
             if let mime = DriveFormats.readingMimeType(file.mimeType),
@@ -366,6 +388,29 @@ class DriveService: NSObject, ObservableObject {
         try Task.checkCancellation()
         try PrivacyPolicy.requireConnection()
         return results
+    }
+
+    private static func rankDriveFiles(
+        _ files: [DriveFile], terms: [String], prioritizeReadable: Bool
+    ) -> [DriveFile] {
+        guard !terms.isEmpty else { return files }
+        let loweredTerms = terms.map { $0.lowercased() }
+        return files.enumerated().sorted { lhs, rhs in
+            let lScore = driveMatchScore(lhs.element, terms: loweredTerms, prioritizeReadable: prioritizeReadable)
+            let rScore = driveMatchScore(rhs.element, terms: loweredTerms, prioritizeReadable: prioritizeReadable)
+            return lScore == rScore ? lhs.offset < rhs.offset : lScore > rScore
+        }.map(\.element)
+    }
+
+    private static func driveMatchScore(
+        _ file: DriveFile, terms: [String], prioritizeReadable: Bool
+    ) -> Int {
+        let name = file.name.lowercased()
+        let nameHits = terms.filter { name.contains($0) }.count * 10
+        guard prioritizeReadable else { return nameHits }
+        let readableBonus = DriveFormats.readingMimeType(file.mimeType) != nil ? 2 : 0
+        let pdfBonus = file.mimeType.contains("pdf") ? 1 : 0
+        return nameHits + readableBonus + pdfBonus
     }
 
     private static func fetch(

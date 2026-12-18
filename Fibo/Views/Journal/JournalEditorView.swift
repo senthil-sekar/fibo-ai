@@ -181,9 +181,6 @@ struct JournalEditorView: View {
                 // Options Section
                 Section {
                     Toggle("Add to Favorites", isOn: $isFavorite)
-                    
-                    Toggle("Sync to AI immediately", isOn: .constant(true))
-                        .disabled(true)
                 }
             }
             .navigationTitle(isNewEntry ? "New Entry" : "Edit Entry")

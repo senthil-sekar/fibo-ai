@@ -1855,4 +1855,87 @@ final class AssistantTests: XCTestCase {
             try KeychainService.shared.retrieveToken(for: account, type: .refreshToken))
     }
 
+    @MainActor
+    func testSetReminderTomorrowEveningAndCancelDoesNotSearchWeb() async throws {
+        let db = try container()
+        let session = ChatActionSession()
+        let unused: ChatActionSession.Planner = { _, _ in
+            XCTFail("Relative reminder should parse directly without model JSON")
+            return ""
+        }
+        let preview = try await session.respond(
+            to: "Set a reminder tomorrow for tamil school at the evening",
+            in: db.mainContext,
+            planner: unused)
+        XCTAssertEqual(session.activity, .waiting)
+        XCTAssertTrue(preview?.text.contains("tamil school") == true)
+        XCTAssertTrue(preview?.text.contains("6:00") == true)
+
+        let cancelled = try await session.respond(to: "Cancel", in: db.mainContext, planner: unused)
+        XCTAssertEqual(cancelled?.text, "Cancelled. Nothing changed.")
+        XCTAssertEqual(session.activity, .idle)
+
+        let standaloneCancel = try await session.respond(to: "Cancel", in: db.mainContext, planner: unused)
+        XCTAssertEqual(standaloneCancel?.text, "Okay — nothing was saved or changed.")
+
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        defer { UserDefaults.standard.set(true, forKey: "strictLocalMode") }
+        let query = await WebSearchService.buildSearchQuery(for: "Cancel", planner: { _, _ in
+            XCTFail("Cancel should never build a web search query")
+            return "Cancel"
+        })
+        XCTAssertNil(query)
+    }
+
+    func testDriveSearchUsesOrTermsAndFallsBackToRecentPDFs() async throws {
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        defer { UserDefaults.standard.set(true, forKey: "strictLocalMode") }
+
+        let query = try XCTUnwrap(DriveReadRequest("Can i search my drive and find my mom birthday?"))
+        XCTAssertEqual(query.terms, ["mom", "birthday"])
+
+        var listCalls = 0
+        var downloadedIDs: [String] = []
+        let transport: (URLRequest) async throws -> (Data, URLResponse) = { request in
+            let url = try XCTUnwrap(request.url)
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let body: String
+            if url.lastPathComponent == "files" {
+                listCalls += 1
+                let q = items.first(where: { $0.name == "q" })?.value ?? ""
+                if listCalls == 1 {
+                    XCTAssertTrue(q.contains(" or "))
+                    body = #"{"files":[]}"#
+                } else {
+                    XCTAssertFalse(q.contains("birthday"))
+                    body = #"{"files":[{"id":"chat","name":"WhatsApp Chat.txt","mimeType":"text/plain"},{"id":"mompdf","name":"Mom Passport.pdf","mimeType":"application/pdf"}]}"#
+                }
+            } else {
+                downloadedIDs.append(url.lastPathComponent)
+                body = url.lastPathComponent == "mompdf" ? "Not a real PDF header" : "Hello friend"
+            }
+            return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+
+        let results = try await DriveService.fetchMatchingFiles(query, transport: transport)
+        XCTAssertEqual(listCalls, 2)
+        XCTAssertEqual(downloadedIDs.first, "mompdf")
+        XCTAssertEqual(results.map(\.id), ["mompdf", "chat"])
+    }
+
+    func testEmailCleaningStripsStyleBlocksAndHiddenCharacters() {
+        let html = """
+        <html><head><style>body { color: #333; font-size: 14px; }</style></head>
+        <body><!-- hidden comment --><script>alert(1);</script>
+        <p>Build 1 is ready for testing\u{200B} — see https://tracking.example.com/abcdefghijklmnopqrstuvwxyz0123456789longtrackingid for details.</p>
+        </body></html>
+        """
+        let cleaned = EmailService.cleanEmailBody(html, isHTML: true)
+        XCTAssertFalse(cleaned.contains("font-size"))
+        XCTAssertFalse(cleaned.contains("hidden comment"))
+        XCTAssertFalse(cleaned.contains("alert(1)"))
+        XCTAssertFalse(cleaned.contains("tracking.example.com"))
+        XCTAssertTrue(cleaned.contains("Build 1 is ready for testing"))
+    }
+
 }

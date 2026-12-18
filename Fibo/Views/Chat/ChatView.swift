@@ -38,10 +38,12 @@ struct ChatView: View {
     @State private var isChatVisible = false
     @State private var streamingText = ""
     @State private var responseTask: Task<Void, Never>?
+    @State private var activeResponseRunID: UUID?
     @State private var followUpGeneration: (reply: UUID, run: UUID)?
     @StateObject private var actions = ChatActionSession()
     @State private var actionNotice: String?
     @State private var showingFileImporter = false
+    @State private var showingPhotoPicker = false
     @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var attachments: [DriveDocument] = []
     @State private var isImportingAttachments = false
@@ -51,6 +53,7 @@ struct ChatView: View {
     @State private var companionFeedback: FiboCompanionState?
     @State private var companionFeedbackTask: Task<Void, Never>?
     @State private var feedbackTargetMessage: ChatMessage?
+    @State private var feedbackPreviousHelpful: (id: UUID, wasHelpful: Bool?)?
 
     private var companionState: FiboCompanionState {
         FiboCompanionState.resolve(
@@ -114,6 +117,9 @@ struct ChatView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                 ragService.refreshReadiness()
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                Task { await LocalModelRuntime.handleMemoryWarning() }
+            }
             .onChange(of: attachments.map(\.fileId)) { _, ids in
                 currentConversation?.activeAttachmentIDs = ids
                 do { try modelContext.save() }
@@ -154,6 +160,7 @@ struct ChatView: View {
                 case .failure(let error): reportCompanionError(error.localizedDescription)
                 }
             }
+            .photosPicker(isPresented: $showingPhotoPicker, selection: $selectedPhotos, maxSelectionCount: max(1, 4 - attachments.count), matching: .images)
             .onChange(of: selectedPhotos) { _, items in
                 guard !items.isEmpty else { return }
                 Task {
@@ -178,7 +185,7 @@ struct ChatView: View {
                 "What should Fibo adjust?",
                 isPresented: Binding(
                     get: { feedbackTargetMessage != nil },
-                    set: { if !$0 { feedbackTargetMessage = nil } }
+                    set: { if !$0 { dismissFeedbackDialogRestoringIfCancelled() } }
                 ),
                 titleVisibility: .visible
             ) {
@@ -188,17 +195,19 @@ struct ChatView: View {
                     ForEach(options) { option in
                         Button(option.buttonTitle) {
                             feedbackTargetMessage = nil
+                            feedbackPreviousHelpful = nil
                             applyFeedbackAdjustment(option, to: target)
                         }
                     }
                     if target.isHelpful == false {
                         Button("Clear feedback", role: .destructive) {
                             feedbackTargetMessage = nil
+                            feedbackPreviousHelpful = nil
                             do { try AssistantStore.clearFeedback(for: target, in: modelContext) }
                             catch { reportCompanionError("Couldn't clear feedback.") }
                         }
                     }
-                    Button("Cancel", role: .cancel) { feedbackTargetMessage = nil }
+                    Button("Cancel", role: .cancel) { dismissFeedbackDialogRestoringIfCancelled() }
                 }
             } message: {
                 if let target = feedbackTargetMessage, isReminderRequest(for: target) {
@@ -309,9 +318,10 @@ struct ChatView: View {
                     ForEach(Array(visible.enumerated()), id: \.element.id) { index, message in
                         MessageBubble(
                             message: message,
+                            isHelpful: message.isHelpful,
                             isGreetingReply: message.isAssistant && index > 0 && visible[index - 1].isUser
                                 && ConversationRouter.isGreeting(visible[index - 1].content),
-                            isFeedbackDisabled: isLoading || followUpGeneration != nil,
+                            isFeedbackDisabled: isLoading,
                             onShowContext: {
                                 let contexts = AssistantStore.references(for: message)
                                 if !contexts.isEmpty {
@@ -347,6 +357,7 @@ struct ChatView: View {
                                 role: MessageRole.assistant.rawValue,
                                 conversationId: currentConversation?.id ?? UUID()
                             ),
+                            isHelpful: nil,
                             isFeedbackDisabled: true,
                             onShowContext: {},
                             onFeedback: { _ in }
@@ -523,10 +534,8 @@ struct ChatView: View {
                 Menu {
                     Button("Choose files", systemImage: "folder") { showingFileImporter = true }
                         .disabled(attachments.count >= 4)
-                    PhotosPicker(selection: $selectedPhotos, maxSelectionCount: max(1, 4 - attachments.count), matching: .images) {
-                        Label("Photo Library", systemImage: "photo")
-                    }
-                    .disabled(attachments.count >= 4)
+                    Button("Photo Library", systemImage: "photo") { showingPhotoPicker = true }
+                        .disabled(attachments.count >= 4)
                 } label: {
                     Image(systemName: "plus")
                         .font(.title2)
@@ -687,7 +696,20 @@ struct ChatView: View {
         let canUseConnectors = !isLocalReminder && !usesPreviousReply && attachmentIDs.isEmpty
         let driveRequest = canUseConnectors ? DriveReadRequest(userMessage) : nil
         let gmailRequest = canUseConnectors && driveRequest == nil ? GmailReadRequest(userMessage) : nil
+        followUpGeneration = nil
+        responseTask?.cancel()
+        let runID = UUID()
+        activeResponseRunID = runID
         responseTask = Task {
+            defer {
+                if activeResponseRunID == runID {
+                    streamingText = ""
+                    isReadingSources = false
+                    isSearchingWeb = false
+                    isLoading = false
+                    activeResponseRunID = nil
+                }
+            }
             var collected: [ChatContext] = []
             var accumulated = ""
             do {
@@ -778,14 +800,28 @@ struct ChatView: View {
                 }
             } catch {
                 isSearchingWeb = false
-                if error is CancellationError || Task.isCancelled { isReadingSources = false; return }
+                if error is CancellationError || Task.isCancelled {
+                    if let targetMessage, !targetMessage.isDetachedFromStore,
+                       !messages.contains(where: { $0.id == targetMessage.id }) {
+                        let targetIndex = min(insertIndex ?? messages.count, messages.count)
+                        messages.insert(targetMessage, at: targetIndex)
+                    }
+                    return
+                }
                 showCompanionFeedback(.attention)
                 if accumulated.isEmpty {
                     accumulated = "Sorry — \(error.localizedDescription)"
                 }
             }
 
-            guard !Task.isCancelled, recallRevision == AssistantStore.recallRevision else { return }
+            guard !Task.isCancelled, recallRevision == AssistantStore.recallRevision else {
+                if let targetMessage, !targetMessage.isDetachedFromStore,
+                   !messages.contains(where: { $0.id == targetMessage.id }) {
+                    let targetIndex = min(insertIndex ?? messages.count, messages.count)
+                    messages.insert(targetMessage, at: targetIndex)
+                }
+                return
+            }
             let contextData = try? JSONEncoder().encode(collected)
             let contextDates = collected.map(\.date)
             if let targetMessage, !targetMessage.isDetachedFromStore {
@@ -933,11 +969,34 @@ struct ChatView: View {
             } catch {
                 reportCompanionError("Couldn't save feedback. Please try again.")
             }
+        } else if message.isHelpful == false {
+            do {
+                try AssistantStore.clearFeedback(for: message, in: modelContext)
+            } catch {
+                reportCompanionError("Couldn't clear feedback. Please try again.")
+            }
         } else {
+            feedbackPreviousHelpful = (message.id, message.isHelpful)
             message.isHelpful = false
             try? modelContext.save()
             feedbackTargetMessage = message
         }
+    }
+
+    private func dismissFeedbackDialogRestoringIfCancelled() {
+        let target = feedbackTargetMessage
+        let previous = feedbackPreviousHelpful
+        feedbackTargetMessage = nil
+        feedbackPreviousHelpful = nil
+        guard let target, let previous, previous.id == target.id, !target.isDetachedFromStore else { return }
+        if previous.wasHelpful == true {
+            target.isHelpful = true
+            target.feedback = "helpful"
+        } else {
+            target.isHelpful = nil
+            target.feedback = nil
+        }
+        try? modelContext.save()
     }
 
     private func isReminderRequest(for assistantMessage: ChatMessage) -> Bool {
@@ -947,6 +1006,7 @@ struct ChatView: View {
     }
 
     private func applyFeedbackAdjustment(_ option: ResponseFeedbackOption, to assistantMessage: ChatMessage) {
+        guard !isLoading, !assistantMessage.isDetachedFromStore else { return }
         if isReminderRequest(for: assistantMessage) {
             // Repair an old mistaken reply only at the live turn. Retrying a past turn must
             // not silently replace the current proposal or reinterpret its relative date.
@@ -957,27 +1017,41 @@ struct ChatView: View {
             regenerateResponse(for: assistantMessage, adjustment: nil, retryingReminder: true)
             return
         }
+        followUpGeneration = nil
+        isLoading = true
+        RAGService.shared.configure(modelContext: modelContext)
         Task {
             do {
                 try await AssistantStore.applyNegativeFeedback(option, to: assistantMessage, in: modelContext)
                 if option != .tryAgain { showCompanionFeedback(.success) }
             } catch {
+                isLoading = false
                 reportCompanionError("Couldn't save your response preference.")
                 return
             }
-            regenerateResponse(for: assistantMessage, adjustment: option.regenerationHint)
+            regenerateResponse(for: assistantMessage, adjustment: option.regenerationHint, allowWhenAlreadyLoading: true)
         }
     }
 
     private func regenerateResponse(
-        for assistantMessage: ChatMessage, adjustment: String?, retryingReminder: Bool = false
+        for assistantMessage: ChatMessage, adjustment: String?, retryingReminder: Bool = false,
+        allowWhenAlreadyLoading: Bool = false
     ) {
-        guard !isLoading, assistantMessage.isReminderReply != true else { return }
+        guard (allowWhenAlreadyLoading || !isLoading), assistantMessage.isReminderReply != true else {
+            if allowWhenAlreadyLoading { isLoading = false }
+            return
+        }
         guard let assistantIndex = messages.firstIndex(where: { $0.id == assistantMessage.id }),
-              let userIndex = messages[..<assistantIndex].lastIndex(where: { $0.isUser }) else { return }
+              let userIndex = messages[..<assistantIndex].lastIndex(where: { $0.isUser }) else {
+            if allowWhenAlreadyLoading { isLoading = false }
+            return
+        }
         let userMessage = messages[userIndex].content
         let isLatestEmailLookup = GmailReadRequest(userMessage)?.isLatestLookup == true
-        guard ragService.isReady || retryingReminder || isLatestEmailLookup else { return }
+        guard ragService.isReady || retryingReminder || isLatestEmailLookup else {
+            if allowWhenAlreadyLoading { isLoading = false }
+            return
+        }
         let attachmentIDs = retryingReminder || isLatestEmailLookup ? [] : AssistantStore.references(for: messages[userIndex]).map(\.documentId)
         let history: [(role: String, content: String)] = messages[..<userIndex]
             .suffix(10)
@@ -1109,6 +1183,7 @@ private struct MacChatTextView: UIViewRepresentable {
 struct MessageBubble: View {
     @Environment(\.fiboPalette) private var palette
     let message: ChatMessage
+    let isHelpful: Bool?
     var isGreetingReply = false
     var isFeedbackDisabled = false
     let onShowContext: () -> Void
@@ -1187,17 +1262,20 @@ struct MessageBubble: View {
                             .buttonBorderShape(.capsule)
                         }
 
-                        HStack(spacing: 8) {
+                        HStack(spacing: 4) {
                             Button {
                                 onFeedback(true)
                             } label: {
                                 Image(
-                                    systemName: message.isHelpful == true ? "hand.thumbsup.fill" : "hand.thumbsup"
+                                    systemName: isHelpful == true ? "hand.thumbsup.fill" : "hand.thumbsup"
                                 )
                                 .font(.caption)
+                                .padding(6)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.borderless)
                             .accessibilityLabel("Helpful reply")
-                            .foregroundStyle(message.isHelpful == true ? .green : .secondary)
+                            .foregroundStyle(isHelpful == true ? .green : .secondary)
                             .disabled(isFeedbackDisabled)
 
                             if message.isReminderReply != true {
@@ -1205,13 +1283,16 @@ struct MessageBubble: View {
                                     onFeedback(false)
                                 } label: {
                                     Image(
-                                        systemName: message.isHelpful == false
+                                        systemName: isHelpful == false
                                             ? "hand.thumbsdown.fill" : "hand.thumbsdown"
                                     )
                                     .font(.caption)
+                                    .padding(6)
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.borderless)
                                 .accessibilityLabel("Adjust reply")
-                                .foregroundStyle(message.isHelpful == false ? .red : .secondary)
+                                .foregroundStyle(isHelpful == false ? .red : .secondary)
                                 .disabled(isFeedbackDisabled)
                             }
                         }

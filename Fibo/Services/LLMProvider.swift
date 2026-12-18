@@ -78,6 +78,9 @@ extension LLMProvider {
 // Models are downloaded in-app via Settings → On-Device Model → Browse Models.
 
 #if canImport(MLXLMCommon)
+    #if canImport(MLX)
+        import MLX
+    #endif
     import MLXLLM
     import MLXLMCommon
     import MLXHuggingFace
@@ -95,6 +98,16 @@ extension LLMProvider {
 
         func container(forModelAt path: String) async throws -> ModelContainer {
             if let loaded, loadedPath == path { return loaded }
+            #if canImport(MLX)
+                // Bound Metal buffer cache so back-to-back replies don't trigger iOS jetsam kills.
+                MLX.Memory.cacheLimit = 20 * 1024 * 1024
+            #endif
+            // Evict any prior weights before loading new ones so two models don't coexist in RAM.
+            loaded = nil
+            loadedPath = nil
+            #if canImport(MLX)
+                MLX.Memory.clearCache()
+            #endif
             let fresh = try await loadModelContainer(
                 from: URL(fileURLWithPath: path),
                 using: #huggingFaceTokenizerLoader()
@@ -109,6 +122,9 @@ extension LLMProvider {
         func evict() {
             loaded = nil
             loadedPath = nil
+            #if canImport(MLX)
+                MLX.Memory.clearCache()
+            #endif
         }
     }
 #endif
@@ -126,9 +142,21 @@ actor LocalGenerationGate {
 
     func end() { busy = false }
 
+    var isBusy: Bool { busy }
+
     func run(_ generate: @Sendable () async throws -> Void) async throws {
+        // Wait briefly if a cancelling follow-up or prior generation is unwinding.
+        for _ in 0..<25 where busy {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(100))
+        }
         try begin()
-        defer { end() }
+        defer {
+            #if canImport(MLXLMCommon) && canImport(MLX)
+                MLX.Memory.clearCache()
+            #endif
+            end()
+        }
         try await generate()
     }
 }
@@ -141,6 +169,15 @@ enum LocalModelRuntime {
             await MLXModelCache.shared.evict()
         #endif
         await RAGService.shared.didUnloadLocalModel()
+    }
+
+    static func handleMemoryWarning() async {
+        #if canImport(MLXLMCommon) && canImport(MLX)
+            MLX.Memory.clearCache()
+        #endif
+        if await !LocalGenerationGate.shared.isBusy {
+            await unloadModel()
+        }
     }
 }
 

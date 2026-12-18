@@ -22,19 +22,27 @@ struct DriveReadRequest {
         guard Self.mentionsDrive(message), !ConversationRouter.isExplicitSearchRequest(message) else { return nil }
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let options: String.CompareOptions = [.caseInsensitive, .regularExpression]
-        guard text.range(of: #"\b(?:search|find|show|open|read|summari[sz]e|compare|check|look|list|latest|recent|what|which)\b"#, options: options) != nil,
+        guard text.range(of: #"\b(?:search|find|show|open|read|summari[sz]e|compare|check|look|list|latest|recent|what|which|extract|scrap(?:e)?|get|tell|give|has)\b"#, options: options) != nil,
             text.range(of: #"^(?:(?:please|can you|could you|would you)\s+)*(?:connect|disconnect|upload|delete|remove|rename|move|share|schedule|remind)\b|^how (?:do|can|does|should)\b|^(?:what is|what's)\s+google drive[?!.]*$"#, options: options) == nil
         else { return nil }
         let withoutSource = text.replacingOccurrences(
             of: #"\b(?:google drive|my drive|(?:in|on|from|search|check)\s+drive)\b"#, with: " ", options: options)
         let filler: Set<String> = [
-            "a", "an", "the", "my", "me", "in", "on", "from", "for", "can", "could", "please", "you",
-            "about", "what", "does", "say", "show", "find", "search", "check", "look", "up", "read", "open", "list", "summarize",
-            "summarise", "summary", "of", "and", "to", "compare", "give", "is", "original",
-            "file", "files", "document", "documents", "recent", "recently", "latest", "last", "modified", "today",
+            "a", "an", "the", "my", "me", "i", "we", "us", "our", "in", "on", "from", "for", "can", "could", "would",
+            "will", "should", "may", "might", "please", "you", "your", "about", "what", "does", "do", "did", "say", "show",
+            "find", "search", "check", "look", "up", "read", "open", "list", "summarize", "summarise", "summary", "of",
+            "and", "or", "to", "compare", "give", "tell", "get", "see", "have", "has", "had", "was", "were", "are", "is",
+            "want", "need", "know", "original", "file", "files", "document", "documents", "pdf", "data", "content",
+            "contents", "info", "information", "details", "extract", "scrap", "scrape", "recent", "recently", "latest",
+            "last", "modified", "today", "any", "some", "all", "this", "that", "there", "here", "where", "when", "who",
+            "which", "how", "why", "reply", "back", "with",
         ]
         let nameOrTopic = withoutSource.split { !$0.isLetter && !$0.isNumber && $0 != "'" }
-            .map(String.init).filter { !filler.contains($0.lowercased()) }
+            .map { token -> String in
+                let raw = String(token)
+                return raw.lowercased().hasSuffix("'s") ? String(raw.dropLast(2)) : raw
+            }
+            .filter { !$0.isEmpty && !filler.contains($0.lowercased()) }
         terms = Array(nameOrTopic.prefix(6)).map { String($0.prefix(64)) }
     }
 }
@@ -165,6 +173,7 @@ enum ConversationRouter {
         "good morning", "good afternoon", "good evening", "good night", "morning",
         "thanks", "thank you", "thx", "ty", "cheers", "appreciate it",
         "ok", "okay", "cool", "great", "nice", "awesome", "perfect", "got it",
+        "cancel", "never mind", "nevermind", "stop", "no thanks", "nope", "forget it",
         "bye", "goodbye", "see you", "see you later", "later",
         "how are you", "how are you doing", "how is it going", "hows it going",
         "how's it going", "what's up", "whats up", "sup",

@@ -363,6 +363,8 @@ struct SettingsView: View {
     @AppStorage(FiboPalette.storageKey) private var palette = FiboPalette.defaultPalette
     @AppStorage("appLockEnabled") private var appLockEnabled = false
     @State private var confirmConnected = false
+    @State private var isUpdatingAppLock = false
+    @State private var appLockError: String?
     #if DEBUG
     @State private var notificationStatus: String?
     #endif
@@ -390,7 +392,34 @@ struct SettingsView: View {
                                     confirmConnected = true
                                 }
                             }))
-                    Toggle("Require Face ID or device passcode", isOn: $appLockEnabled)
+                    Toggle(
+                        "Require Face ID or device passcode",
+                        isOn: Binding(
+                            get: { appLockEnabled },
+                            set: { enable in
+                                appLockError = nil
+                                if enable {
+                                    guard !isUpdatingAppLock else { return }
+                                    isUpdatingAppLock = true
+                                    Task {
+                                        defer { isUpdatingAppLock = false }
+                                        if await AppLock.shared.unlock() {
+                                            appLockEnabled = true
+                                        } else {
+                                            appLockEnabled = false
+                                            appLockError = AppLock.shared.error
+                                        }
+                                    }
+                                } else {
+                                    appLockEnabled = false
+                                }
+                            }))
+                        .disabled(isUpdatingAppLock)
+                    if let appLockError {
+                        Text(appLockError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                     NavigationLink("Online search") {
                         OnlineSearchForm()
                             .navigationTitle("Online search")

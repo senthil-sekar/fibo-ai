@@ -683,7 +683,9 @@ class EmailService: NSObject, ObservableObject {
 
         // Extract and decode body from Gmail API
         // Gmail can put body in: payload.body.data OR payload.parts[].body.data
-        let body = extractEmailBody(from: detail.payload) ?? detail.snippet
+        let rawBody = extractEmailBody(from: detail.payload)
+        let cleanedBody = rawBody?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let body = cleanedBody.isEmpty ? Self.cleanEmailBody(detail.snippet, isHTML: true) : cleanedBody
 
         let isRead = !detail.labelIds.contains("UNREAD")
 
@@ -708,11 +710,15 @@ class EmailService: NSObject, ObservableObject {
     /// Prefer inline plain text, including nested multipart alternatives. Skip attachments.
     private func extractEmailBody(from payload: GmailPayload) -> String? {
         if let text = payload.body.data?.base64URLDecoded(), !text.isEmpty {
-            return payload.mimeType == "text/plain" ? text : stripHTML(text)
+            let isPlain = payload.mimeType == "text/plain"
+            return Self.cleanEmailBody(text, isHTML: !isPlain)
         }
         let parts = payload.parts ?? []
-        return inlineText(in: parts, mimeType: "text/plain")
-            ?? inlineText(in: parts, mimeType: "text/html").map(stripHTML)
+        if let plain = inlineText(in: parts, mimeType: "text/plain") {
+            let cleaned = Self.cleanEmailBody(plain, isHTML: false)
+            if !cleaned.isEmpty { return cleaned }
+        }
+        return inlineText(in: parts, mimeType: "text/html").map { Self.cleanEmailBody($0, isHTML: true) }
     }
 
     private func inlineText(in parts: [GmailPart], mimeType: String) -> String? {
@@ -724,18 +730,32 @@ class EmailService: NSObject, ObservableObject {
         return nil
     }
 
-    /// Strips HTML tags from content for better AI processing
-    private func stripHTML(_ html: String) -> String {
-        // Remove HTML tags
-        var text = html.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-        // Replace HTML entities
-        text = text.replacingOccurrences(of: "&nbsp;", with: " ")
-        text = text.replacingOccurrences(of: "&amp;", with: "&")
-        text = text.replacingOccurrences(of: "&lt;", with: "<")
-        text = text.replacingOccurrences(of: "&gt;", with: ">")
-        text = text.replacingOccurrences(of: "&quot;", with: "\"")
-        text = text.replacingOccurrences(of: "&#39;", with: "'")
-        // Collapse multiple whitespaces
+    /// Removes HTML, embedded `<style>`/`<script>`/`<head>` blocks, zero-width spacer chars, and noisy long URLs.
+    static func cleanEmailBody(_ raw: String, isHTML: Bool) -> String {
+        var text = raw
+        if isHTML {
+            for block in [
+                #"(?is)<head\b[^>]*>.*?</head>"#,
+                #"(?is)<style\b[^>]*>.*?</style>"#,
+                #"(?is)<script\b[^>]*>.*?</script>"#,
+                #"(?is)<!--.*?-->"#,
+            ] {
+                text = text.replacingOccurrences(of: block, with: " ", options: .regularExpression)
+            }
+            text = text.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+            for (entity, replacement) in [
+                ("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"),
+                ("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'"),
+                ("&rsquo;", "’"), ("&lsquo;", "‘"), ("&rdquo;", "”"), ("&ldquo;", "“"),
+                ("&mdash;", "—"), ("&ndash;", "–"), ("&hellip;", "…"),
+            ] {
+                text = text.replacingOccurrences(of: entity, with: replacement)
+            }
+        }
+        for invisible in ["\u{200B}", "\u{200C}", "\u{200D}", "\u{FEFF}", "\u{034F}", "\u{00AD}"] {
+            text = text.replacingOccurrences(of: invisible, with: "")
+        }
+        text = text.replacingOccurrences(of: #"https?://\S{50,}"#, with: " ", options: .regularExpression)
         text = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
