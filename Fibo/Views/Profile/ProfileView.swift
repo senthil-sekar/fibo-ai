@@ -568,6 +568,11 @@ struct SettingsView: View {
                     } label: {
                         Label("Support", systemImage: "questionmark.circle")
                     }
+                    NavigationLink {
+                        ThirdPartyLicensesView()
+                    } label: {
+                        Label("Third-Party Licenses", systemImage: "doc.text")
+                    }
                 }
             }
             .navigationTitle("Settings")

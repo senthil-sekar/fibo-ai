@@ -124,3 +124,120 @@ struct SupportView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 }
+
+// MARK: - Third-Party Licenses & Attribution
+
+private struct ThirdPartyNotice: Identifiable {
+    let title: String
+    let subtitle: String
+    let urlString: String?
+    var id: String { title }
+}
+
+struct ThirdPartyLicensesView: View {
+    private static let modelNotices: [ThirdPartyNotice] = [
+        ThirdPartyNotice(
+            title: "Meta Llama 3.2 (Built with Llama)",
+            subtitle: "Llama 3.2 1B and 3B weights are licensed under the Meta Llama 3.2 Community License.",
+            urlString: "https://www.llama.com/llama3_2/license/"
+        ),
+        ThirdPartyNotice(
+            title: "Google Gemma 3",
+            subtitle: "Gemma 3 1B and 4B weights are provided under the Gemma Terms of Use.",
+            urlString: "https://ai.google.dev/gemma/terms"
+        ),
+        ThirdPartyNotice(
+            title: "Alibaba Qwen (2.5 & 3)",
+            subtitle: "Qwen 2.5 3B, Qwen 3 1.7B, and Qwen 3 4B weights are licensed under Apache License 2.0.",
+            urlString: "https://www.apache.org/licenses/LICENSE-2.0"
+        ),
+        ThirdPartyNotice(
+            title: "Microsoft Phi-4 Mini",
+            subtitle: "Phi-4 Mini weights are licensed under the MIT License.",
+            urlString: "https://opensource.org/licenses/MIT"
+        ),
+        ThirdPartyNotice(
+            title: "Mistral 7B",
+            subtitle: "Mistral 7B Instruct weights are licensed under Apache License 2.0.",
+            urlString: "https://www.apache.org/licenses/LICENSE-2.0"
+        ),
+    ]
+
+    private static let searchNotices: [ThirdPartyNotice] = [
+        ThirdPartyNotice(
+            title: "Wikipedia (CC BY-SA 4.0)",
+            subtitle: "Reference article summaries retrieved via the English Wikipedia API are licensed under Creative Commons Attribution-ShareAlike 4.0 with source links shown in chat.",
+            urlString: "https://creativecommons.org/licenses/by-sa/4.0/"
+        ),
+        ThirdPartyNotice(
+            title: "DuckDuckGo Instant Answer API",
+            subtitle: "Optional reference summaries with source attribution links.",
+            urlString: "https://duckduckgo.com"
+        ),
+        ThirdPartyNotice(
+            title: "Tavily Web Search",
+            subtitle: "Optional live search when enabled with your own Tavily API key.",
+            urlString: "https://tavily.com"
+        ),
+    ]
+
+    private static let packageNotices: [ThirdPartyNotice] = [
+        ThirdPartyNotice(
+            title: "MLX Swift & MLX Swift LM",
+            subtitle: "Apple Silicon / Metal inference frameworks (MIT License).",
+            urlString: "https://github.com/ml-explore/mlx-swift"
+        ),
+        ThirdPartyNotice(
+            title: "Swift Transformers, Swift HuggingFace & Swift Jinja",
+            subtitle: "Tokenization, Hub client, and chat template libraries (Apache License 2.0).",
+            urlString: "https://github.com/huggingface/swift-transformers"
+        ),
+        ThirdPartyNotice(
+            title: "Swift Crypto, Collections, Numerics, ASN1 & Syntax",
+            subtitle: "Swift ecosystem libraries (Apache License 2.0).",
+            urlString: "https://github.com/apple/swift-crypto"
+        ),
+        ThirdPartyNotice(
+            title: "EventSource & yyjson",
+            subtitle: "Streaming and JSON parsing libraries (MIT License).",
+            urlString: "https://github.com/mattt/EventSource"
+        ),
+    ]
+
+    var body: some View {
+        Form {
+            Section {
+                Text(
+                    "Fibo does not bundle third-party AI model weights inside the app. When you download an optional model, it is retrieved directly from mlx-community on Hugging Face under the model's respective license."
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+
+            noticeSection("On-Device AI Models", items: Self.modelNotices)
+            noticeSection("Optional Online Search", items: Self.searchNotices)
+            noticeSection("Open-Source Libraries", items: Self.packageNotices)
+        }
+        .navigationTitle("Third-Party Licenses")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func noticeSection(_ title: String, items: [ThirdPartyNotice]) -> some View {
+        Section(title) {
+            ForEach(items) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.title)
+                        .font(.subheadline.weight(.medium))
+                    Text(item.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let urlString = item.urlString, let url = URL(string: urlString) {
+                        Link(urlString, destination: url)
+                            .font(.caption2)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+}
