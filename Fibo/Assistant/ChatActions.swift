@@ -277,14 +277,15 @@ final class ChatActionSession: ObservableObject {
     init?(_ message: String) {
       let prefix =
         #"^(?:(?:fibo|please|can you|could you|would you)[,:]?\s+)*(?:remind me|(?:set|add|create|make|schedule)\s+(?:a\s+)?reminder)\s+"#
+      let dayConn = #"(?:(?:for|on)\s+)?"#
       let clock = Self.timePattern
       let conn = Self.timeConnector
       let dayTaskTime =
-        prefix + #"(today|tomorrow|tonight)\s+(?:to|for|about)\s+(.+?)\s+"# + conn + #"\s+("# + clock + #")[.!?]*$"#
+        prefix + dayConn + #"(today|tomorrow|tonight)\s+(?:to|for|about)\s+(.+?)\s+"# + conn + #"\s+("# + clock + #")[.!?]*$"#
       let dayFirst =
-        prefix + #"(today|tomorrow|tonight)(?:\s+"# + conn + #"\s+("# + clock + #"))?\s+(?:to|for|about)\s+(.+?)[.!?]*$"#
+        prefix + dayConn + #"(today|tomorrow|tonight)(?:\s+"# + conn + #"\s+("# + clock + #"))?\s+(?:to|for|about)\s+(.+?)[.!?]*$"#
       let taskFirst =
-        prefix + #"(?:to|for|about)\s+(.+?)\s+(today|tomorrow|tonight)(?:\s+"# + conn + #"\s+("# + clock + #"))?[.!?]*$"#
+        prefix + #"(?:to|for|about)\s+(.+?)\s+"# + dayConn + #"(today|tomorrow|tonight)(?:\s+"# + conn + #"\s+("# + clock + #"))?[.!?]*$"#
       let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
       if let fields = Self.captures(dayTaskTime, in: text) {
         day = Self.day(for: fields[0])

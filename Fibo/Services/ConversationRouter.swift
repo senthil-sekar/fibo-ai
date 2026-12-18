@@ -43,7 +43,25 @@ struct DriveReadRequest {
                 return raw.lowercased().hasSuffix("'s") ? String(raw.dropLast(2)) : raw
             }
             .filter { !$0.isEmpty && !filler.contains($0.lowercased()) }
-        terms = Array(nameOrTopic.prefix(6)).map { String($0.prefix(64)) }
+        var expanded: [String] = []
+        for token in nameOrTopic {
+            let lower = token.lowercased()
+            let additions: [String]
+            switch lower {
+            case "birthday", "bday", "birthdate", "born":
+                additions = [token, "birth", "dob"]
+            case "mom", "mother":
+                additions = [token, "mother"]
+            case "dad", "father":
+                additions = [token, "father"]
+            default:
+                additions = [token]
+            }
+            for item in additions where !expanded.contains(where: { $0.caseInsensitiveCompare(item) == .orderedSame }) {
+                expanded.append(item)
+            }
+        }
+        terms = Array(expanded.prefix(6)).map { String($0.prefix(64)) }
     }
 }
 

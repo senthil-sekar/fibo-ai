@@ -1875,6 +1875,15 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(cancelled?.text, "Cancelled. Nothing changed.")
         XCTAssertEqual(session.activity, .idle)
 
+        let forTomorrow = try await session.respond(
+            to: "Set a reminder for tomorrow at 4 PM to see if you are really working",
+            in: db.mainContext,
+            planner: unused)
+        XCTAssertEqual(session.activity, .waiting)
+        XCTAssertTrue(forTomorrow?.text.contains("see if you are really working") == true)
+        XCTAssertTrue(forTomorrow?.text.contains("4:00") == true)
+        _ = try await session.respond(to: "Cancel", in: db.mainContext, planner: unused)
+
         let standaloneCancel = try await session.respond(to: "Cancel", in: db.mainContext, planner: unused)
         XCTAssertEqual(standaloneCancel?.text, "Okay — nothing was saved or changed.")
 

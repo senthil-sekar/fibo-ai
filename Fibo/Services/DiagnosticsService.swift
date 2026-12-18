@@ -109,13 +109,18 @@ final class DiagnosticsService: NSObject, ObservableObject, @unchecked Sendable 
         }
     }
 
+    static func displayModelName(for path: String?) -> String? {
+        guard let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        let last = URL(fileURLWithPath: trimmed).lastPathComponent
+        return (last.isEmpty || last == "/") ? nil : last
+    }
+
     func recordBreadcrumb(_ stage: String, detail: String = "", modelPath: String? = nil) {
         let availMB = Self.availableMemoryMB()
         let activePath = modelPath ?? UserDefaults.standard.string(forKey: "localModelPath")
-        let modelName = activePath.flatMap { path -> String? in
-            let last = URL(fileURLWithPath: path).lastPathComponent
-            return last.isEmpty ? nil : last
-        }
+        let modelName = Self.displayModelName(for: activePath)
         let now = Date()
         let crumb = Breadcrumb(
             timestamp: now,
@@ -186,7 +191,7 @@ final class DiagnosticsService: NSObject, ObservableObject, @unchecked Sendable 
         let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
         let device = Self.deviceModelIdentifier()
         let availMB = Self.availableMemoryMB()
-        let modelName = URL(fileURLWithPath: Configuration.LocalModel.path).lastPathComponent
+        let modelName = Self.displayModelName(for: Configuration.LocalModel.path) ?? "none"
         let recordedEvents = events()
         let recordedBreadcrumbs = breadcrumbs()
 
@@ -194,7 +199,7 @@ final class DiagnosticsService: NSObject, ObservableObject, @unchecked Sendable 
             "Fibo Diagnostics Report",
             "Generated: \(ISO8601DateFormatter().string(from: Date()))",
             "App: \(version) (\(build)) | Device: \(device) | OS: \(osVersion)",
-            "Available RAM now: \(availMB) MB | Selected model: \(modelName.isEmpty ? "none" : modelName)",
+            "Available RAM now: \(availMB) MB | Selected model: \(modelName)",
             "",
         ]
 
