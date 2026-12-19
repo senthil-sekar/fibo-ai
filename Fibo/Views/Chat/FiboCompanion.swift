@@ -61,12 +61,12 @@ enum FiboCompanionState: String, CaseIterable {
 /// Selectable visual styles for the Fibo companion avatar.
 enum FiboAvatarStyle: String, CaseIterable, Identifiable, Sendable {
   case drift
-  case spirit
-  case kitsune
-  case nano
-  case sage
   case sprout
   case ember
+  case nimbus
+  case ripple
+  case pebble
+  case pip
 
   static let storageKey = "companionAvatarStyle"
   static let defaultStyle: Self = .drift
@@ -75,80 +75,55 @@ enum FiboAvatarStyle: String, CaseIterable, Identifiable, Sendable {
 
   var title: String {
     switch self {
-    case .spirit: "Spirit"
-    case .kitsune: "Kitsune"
-    case .nano: "Nano"
-    case .sage: "Sage"
-    case .sprout: "Sprout"
     case .drift: "Drift"
+    case .sprout: "Sprout"
     case .ember: "Ember"
+    case .nimbus: "Nimbus"
+    case .ripple: "Ripple"
+    case .pebble: "Pebble"
+    case .pip: "Pip"
     }
   }
 
   var subtitle: String {
     switch self {
-    case .spirit: "Anime companion with Fibonacci scarf"
-    case .kitsune: "Indigo guardian fox with spiral emblem"
-    case .nano: "Chibi visor bot with violet halo"
-    case .sage: "Geometric indigo origami owl"
-    case .sprout: "Mint-green seedling"
     case .drift: "Lavender jellyfish"
+    case .sprout: "Mint-green seedling"
     case .ember: "Coral hatchling dragon"
+    case .nimbus: "Sky-blue floating cloud"
+    case .ripple: "Teal droplet spirit"
+    case .pebble: "Indigo eared pebble sprite"
+    case .pip: "Berry-rose puff chick"
     }
   }
 
   var matchingPalette: FiboPalette {
     switch self {
-    case .drift, .spirit: .violet
-    case .kitsune, .sage: .indigo
-    case .nano: .sky
+    case .drift: .violet
     case .sprout: .forest
     case .ember: .amber
+    case .nimbus: .sky
+    case .ripple: .teal
+    case .pebble: .indigo
+    case .pip: .berry
     }
   }
 
-  var assetName: String? {
-    switch self {
-    case .sprout, .drift, .ember: nil
-    case .spirit: "FiboAvatarSpirit"
-    case .kitsune: "FiboAvatarKitsune"
-    case .nano: "FiboAvatarNano"
-    case .sage: "FiboAvatarSage"
-    }
-  }
+  var assetName: String? { nil }
 
   fileprivate var creature: FiboCreature.Kind? {
     switch self {
-    case .sprout: .sprout
     case .drift: .drift
+    case .sprout: .sprout
     case .ember: .ember
-    default: nil
+    case .nimbus: .nimbus
+    case .ripple: .ripple
+    case .pebble: .pebble
+    case .pip: .pip
     }
   }
 
-  fileprivate var portraitRig: AvatarPortraitRig? {
-    switch self {
-    case .sprout, .drift, .ember:
-      nil
-    case .spirit:
-      // Head nod, followed by the loose end of the scarf.
-      .init(zoom: 1.04, eyes: SIMD4(0.42, 0.476, 0.58, 0.476), eyeRadius: SIMD2(0.073, 0.039),
-            first: .init(centerX: 0.49, centerY: 0.36, radiusX: 0.35, radiusY: 0.39, travel: SIMD2(0.009, 0.046)),
-            second: .init(centerX: 0.61, centerY: 0.81, radiusX: 0.14, radiusY: 0.18, travel: SIMD2(0.04, 0.009)))
-    case .kitsune:
-      .init(zoom: 1, eyes: SIMD4(0.385, 0.548, 0.615, 0.548), eyeRadius: SIMD2(0.084, 0.042),
-            first: .init(centerX: 0.235, centerY: 0.175, radiusX: 0.15, radiusY: 0.18, travel: SIMD2(-0.062, -0.02)),
-            second: .init(centerX: 0.765, centerY: 0.175, radiusX: 0.15, radiusY: 0.18, travel: SIMD2(0.062, -0.02)))
-    case .nano:
-      .init(zoom: 1.08, eyes: SIMD4(0.387, 0.54, 0.61, 0.54), eyeRadius: SIMD2(0.087, 0.032),
-            first: .init(centerX: 0.5, centerY: 0.195, radiusX: 0.28, radiusY: 0.12, travel: SIMD2(0, -0.042)),
-            second: .init(centerX: 0.5, centerY: 0.78, radiusX: 0.29, radiusY: 0.16, travel: SIMD2(0, 0)))
-    case .sage:
-      .init(zoom: 1.24, eyes: SIMD4(0.405, 0.401, 0.595, 0.401), eyeRadius: SIMD2(0.051, 0.032),
-            first: .init(centerX: 0.28, centerY: 0.65, radiusX: 0.14, radiusY: 0.2, travel: SIMD2(-0.065, -0.044)),
-            second: .init(centerX: 0.72, centerY: 0.65, radiusX: 0.14, radiusY: 0.2, travel: SIMD2(0.065, -0.044)))
-    }
-  }
+  fileprivate var portraitRig: AvatarPortraitRig? { nil }
 
   static func resolve(_ rawValue: String?) -> FiboAvatarStyle {
     guard let rawValue, let style = FiboAvatarStyle(rawValue: rawValue) else {

@@ -16,19 +16,20 @@ Start with a conversation. Add a skill, record a journal entry, ask about a docu
 
 ## Meet Fibo
 
-Fibo is a personal AI assistant for the things you want to remember and get done. Choose a companion that feels right to you. Every avatar is the same Fibo underneath, with the same tools and the same conversation.
+Fibo is a personal AI assistant for the things you want to remember and get done. Choose a companion that feels right to you. Every avatar is drawn in code as a crisp, lightweight SwiftUI `Canvas` vector character—zero bundled avatar image assets, smooth animations, and the same Fibo underneath.
 
 <table>
   <tr>
-    <td align="center"><img src="docs/avatars/drift.png" alt="Drift" width="96" height="96"/><br/><strong>Drift</strong> (default)<br/>A lavender jellyfish</td>
-    <td align="center"><img src="Fibo/Assets.xcassets/FiboAvatarSpirit.imageset/avatar_spirit.jpg" alt="Spirit" width="96" height="96"/><br/><strong>Spirit</strong><br/>A scarf-wearing companion</td>
-    <td align="center"><img src="Fibo/Assets.xcassets/FiboAvatarKitsune.imageset/avatar_kitsune.jpg" alt="Kitsune" width="96" height="96"/><br/><strong>Kitsune</strong><br/>An indigo guardian fox</td>
-    <td align="center"><img src="Fibo/Assets.xcassets/FiboAvatarNano.imageset/avatar_nano.jpg" alt="Nano" width="96" height="96"/><br/><strong>Nano</strong><br/>A tiny robot with a violet halo</td>
+    <td align="center"><img src="docs/avatars/drift.png" alt="Drift" width="96" height="96"/><br/><strong>Drift</strong> (default)<br/>Lavender jellyfish · Violet</td>
+    <td align="center"><img src="docs/avatars/sprout.png" alt="Sprout" width="96" height="96"/><br/><strong>Sprout</strong><br/>Mint-green seedling · Forest</td>
+    <td align="center"><img src="docs/avatars/ember.png" alt="Ember" width="96" height="96"/><br/><strong>Ember</strong><br/>Coral hatchling dragon · Amber</td>
+    <td align="center"><strong>Nimbus</strong><br/>Sky-blue floating cloud · Sky</td>
   </tr>
   <tr>
-    <td align="center"><img src="Fibo/Assets.xcassets/FiboAvatarSage.imageset/avatar_sage.jpg" alt="Sage" width="96" height="96"/><br/><strong>Sage</strong><br/>An origami owl with round glasses</td>
-    <td align="center"><img src="docs/avatars/sprout.png" alt="Sprout" width="96" height="96"/><br/><strong>Sprout</strong><br/>A mint-green seedling</td>
-    <td align="center"><img src="docs/avatars/ember.png" alt="Ember" width="96" height="96"/><br/><strong>Ember</strong><br/>A coral hatchling dragon</td>
+    <td align="center"><strong>Ripple</strong><br/>Teal droplet spirit · Teal</td>
+    <td align="center"><strong>Pebble</strong><br/>Indigo eared pebble sprite · Indigo</td>
+    <td align="center"><strong>Pip</strong><br/>Berry-rose puff chick · Berry</td>
+    <td align="center"><em>All 7 companions animate locally with zero extra image RAM.</em></td>
   </tr>
 </table>
 
@@ -40,17 +41,18 @@ Start in **Chat** to think something through, ask about your files, or capture a
 
 | Feature | What you get |
 |---|---|
-| **Conversation-first assistance** | One saved, continuous conversation that opens at the latest messages. Create, find, update, and remove supported local records through chat, with confirmation before writes. |
+| **Conversation-first assistance** | One saved, continuous conversation that opens at the latest messages. A zero-RAM intent decider classifies requests, expands terse queries (e.g. “mom birthday?”) with synonyms, and previews proposed local writes before saving. |
 | **Personal memory & feedback** | Save facts and response-style preferences, inspect their sources, correct or forget them, and use thumbs-up/down on replies to save local style adjustments and regenerate answers. |
+| **Visual charts in Chat** | Ask for a chart, graph, or breakdown to render interactive native **Swift Charts** (bar, line, and pie/donut) right inside chat bubbles using lightweight `fibo-chart` JSON blocks—zero extra model RAM. |
 | **Journal and profile** | Capture entries with categories, tags, and mood; keep skills, education, experience, projects, and achievements together. |
 | **Documents and capture** | Import files, extract text from images and scanned PDFs locally, and ask questions using selected attachments as sources. |
-| **Today, reminders, and tasks** | Ask Fibo to schedule a local reminder, confirm the time in Chat, and review scheduled items, deadlines, and goal progress in Today. |
-| **Optional Gmail and Google Drive** | Search connected accounts on demand. Ask for your latest Gmail message to see its subject, sender, and received time without using the language model. No mailbox or Drive library needs to be downloaded first. |
+| **Today, reminders, and tasks** | Ask Fibo to schedule a local reminder (including natural phrasing like “Set a reminder for tomorrow at 4 PM to …”), confirm in Chat, and review scheduled items, deadlines, and goal progress in Today. |
+| **Optional Gmail and Google Drive** | Search connected accounts on demand. Gmail summaries pre-extract sender names, amounts, dates, and categories (**Action needed**, **Bills / Dates**, **Updates**) and attach one-tap reminder chips—no extra LLM call. Personal lookups automatically escalate to Drive when local records don't match and Strict Local is off. |
 | **Saved outputs and workflows** | Keep editable summaries, checklists, and reply drafts; reuse source-based prompts. |
 | **Voice** | Dictate a longer draft without losing earlier text when recognition restarts; listen to replies aloud. Dictation requires on-device recognition support. |
 | **Optional web lookup** | When Strict Local is off, Fibo automatically builds a concise search query from your chat message if local sources aren't enough—using free keyless Wikipedia and DuckDuckGo Instant Answer lookups, or Tavily with your free key for live web search. |
 | **Reviewed native actions** | Review exact fields and destination before exporting a calendar event or reminder. |
-| **Privacy and recovery** | Strict Local controls, app lock, notification-preview controls, and encrypted backup/restore with a portable recovery key. |
+| **Privacy, diagnostics, and recovery** | Strict Local controls, app lock, notification-preview controls, on-device MetricKit crash/exit & memory diagnostics (**Settings → Support → Diagnostics**), and encrypted backup/restore with a portable recovery key. |
 
 General questions don't search personal records. Follow-ups stay with the latest topic, and casual questions about Fibo get conversational replies.
 
@@ -156,7 +158,7 @@ Content-safety instructions and request-level checks decline explicit sexual con
 Additional controls:
 
 - Personal records use local SwiftData storage; retrieval uses a rebuildable local index.
-- Gmail credentials and the Tavily key are stored in Keychain. The current Drive connector stores its tokens in local app preferences.
+- Gmail, Google Drive, and Tavily credentials are stored in Keychain.
 - Dictation requires on-device speech recognition and does not fall back to server transcription. Language and device support vary.
 - Local file protection, app lock, and notification-preview settings help protect access.
 - Encrypted backup/restore excludes credentials and uses a portable recovery key. Keep that key safe.
@@ -201,10 +203,12 @@ flowchart TD
     Execute --> Records
 ```
 
-- **SwiftUI** provides the interface and code-drawn animated companion.
+- **SwiftUI** provides the interface and code-drawn animated vector companions (`FiboCreature`).
+- **Swift Charts** renders native bar, line, and pie/donut charts inside chat bubbles (`ChatChartBlockView`).
 - **SwiftData** stores journals, profile items, conversations, imported-document records, and assistant records.
 - **NaturalLanguage + Accelerate** provide sentence embeddings and local vector similarity, with keyword retrieval as a fallback.
-- **MLX** runs the downloaded model on the device GPU.
+- **MLX** runs the downloaded model on the device GPU with `increased-memory-limit` headroom and cache caps.
+- **MetricKit** records local-only crash/exit summaries and stage/memory breadcrumbs (no remote telemetry).
 - **Vision + PDFKit** extract document and image text locally.
 - **CryptoKit** supports authenticated encrypted recovery.
 

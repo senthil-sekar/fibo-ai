@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Small companions drawn as continuous silhouettes, so their gestures stay attached at every size.
 struct FiboCreature: View {
-  enum Kind { case sprout, drift, ember }
+  enum Kind { case sprout, drift, ember, nimbus, ripple, pebble, pip }
 
   let kind: Kind
   let state: FiboCompanionState
@@ -17,6 +17,10 @@ struct FiboCreature: View {
     case .sprout: (Color(red: 0.66, green: 0.98, blue: 0.72), Color(red: 0.23, green: 0.72, blue: 0.49))
     case .drift: (Color(red: 0.83, green: 0.81, blue: 1), Color(red: 0.55, green: 0.47, blue: 0.91))
     case .ember: (Color(red: 1, green: 0.79, blue: 0.52), Color(red: 0.94, green: 0.43, blue: 0.40))
+    case .nimbus: (Color(red: 0.82, green: 0.95, blue: 1.0), Color(red: 0.35, green: 0.69, blue: 0.96))
+    case .ripple: (Color(red: 0.67, green: 0.96, blue: 0.94), Color(red: 0.16, green: 0.68, blue: 0.72))
+    case .pebble: (Color(red: 0.79, green: 0.83, blue: 1.0), Color(red: 0.39, green: 0.45, blue: 0.84))
+    case .pip: (Color(red: 1.0, green: 0.80, blue: 0.90), Color(red: 0.91, green: 0.36, blue: 0.62))
     }
   }
 
@@ -37,11 +41,15 @@ struct FiboCreature: View {
       canvas.fill(Path(ellipseIn: CGRect(x: 15, y: 41, width: 18, height: 2)), with: .color(ink.opacity(0.13)))
 
       var character = canvas
-      character.translateBy(x: 0, y: breathing * (kind == .drift ? 1.5 : 0.45) - perk * 2)
+      character.translateBy(x: 0, y: breathing * (kind == .drift || kind == .nimbus ? 1.5 : 0.45) - perk * 2)
       switch kind {
       case .sprout: drawSprout(in: character, paint: paint, shade: shade, sway: breathing * 1.4 + lively * 4 + focus * 3)
       case .drift: drawDrift(in: character, paint: paint, shade: shade, curl: breathing + lively * 2, extend: perk * 3 + focus * 2)
       case .ember: drawEmber(in: character, paint: paint, shade: shade, flick: breathing + lively * 3, lift: perk * 7 + focus * 2)
+      case .nimbus: drawNimbus(in: character, paint: paint, shade: shade, bob: breathing * 1.2 + lively * 2, glow: perk + focus)
+      case .ripple: drawRipple(in: character, paint: paint, shade: shade, sway: breathing * 1.3 + lively * 3, ripple: perk * 3 + focus * 2)
+      case .pebble: drawPebble(in: character, paint: paint, shade: shade, wiggle: breathing * 1.2 + lively * 3.5 + focus * 2.5)
+      case .pip: drawPip(in: character, paint: paint, shade: shade, flap: breathing * 1.4 + lively * 3.5 + perk * 5 + focus * 2)
       }
       drawFace(in: character, ink: ink, perk: perk)
 
@@ -126,6 +134,104 @@ struct FiboCreature: View {
     }
     ctx.fill(Path(roundedRect: CGRect(x: 11, y: 14, width: 26, height: 25), cornerRadius: 11), with: paint)
     ctx.fill(Path(ellipseIn: CGRect(x: 18, y: 25, width: 12, height: 9)), with: .color(.white.opacity(0.36)))
+  }
+
+  private func drawNimbus(in ctx: GraphicsContext, paint: GraphicsContext.Shading, shade: Color,
+                          bob: Double, glow: Double) {
+    // Floating cloud base with side puffs and tiny raindrop sparkle when active.
+    if glow > 0.1 {
+      for (dx, dy) in [(17.0, 36.0), (24.0, 38.0), (31.0, 36.0)] {
+        ctx.fill(Path(ellipseIn: CGRect(x: dx - 1.3, y: dy + bob * 0.5, width: 2.6, height: 4.0)),
+                 with: .color(shade.opacity(min(0.85, 0.35 + glow * 0.5))))
+      }
+    }
+    ctx.fill(Path(ellipseIn: CGRect(x: 6, y: 19 + bob * 0.4, width: 15, height: 14)), with: .color(shade.opacity(0.85)))
+    ctx.fill(Path(ellipseIn: CGRect(x: 27, y: 19 - bob * 0.4, width: 15, height: 14)), with: .color(shade.opacity(0.85)))
+    ctx.fill(Path(ellipseIn: CGRect(x: 13, y: 11, width: 22, height: 20)), with: paint)
+    ctx.fill(Path(roundedRect: CGRect(x: 8, y: 19, width: 32, height: 16), cornerRadius: 8), with: paint)
+    ctx.fill(Path(ellipseIn: CGRect(x: 16, y: 14.5, width: 8, height: 3)), with: .color(.white.opacity(0.7)))
+  }
+
+  private func drawRipple(in ctx: GraphicsContext, paint: GraphicsContext.Shading, shade: Color,
+                          sway: Double, ripple: Double) {
+    // Soft expanding ring beneath the droplet spirit.
+    let ringW = 24 + ripple * 2.5
+    let ring = Path(ellipseIn: CGRect(x: 24 - ringW / 2, y: 36.5, width: ringW, height: 4.2))
+    ctx.stroke(ring, with: .color(shade.opacity(0.45)), style: StrokeStyle(lineWidth: 1.4))
+    // Continuous teardrop body with a playful leaning tip.
+    let drop = Path { p in
+      p.move(to: CGPoint(x: 24 + sway * 0.9, y: 7))
+      p.addCurve(to: CGPoint(x: 37, y: 26),
+                 control1: CGPoint(x: 28 + sway * 0.5, y: 13),
+                 control2: CGPoint(x: 37, y: 19))
+      p.addCurve(to: CGPoint(x: 24, y: 37),
+                 control1: CGPoint(x: 37, y: 33),
+                 control2: CGPoint(x: 31, y: 37))
+      p.addCurve(to: CGPoint(x: 11, y: 26),
+                 control1: CGPoint(x: 17, y: 37),
+                 control2: CGPoint(x: 11, y: 33))
+      p.addCurve(to: CGPoint(x: 24 + sway * 0.9, y: 7),
+                 control1: CGPoint(x: 11, y: 19),
+                 control2: CGPoint(x: 20 + sway * 0.5, y: 13))
+      p.closeSubpath()
+    }
+    ctx.fill(drop, with: paint)
+    ctx.fill(Path(ellipseIn: CGRect(x: 15.5, y: 20, width: 4.5, height: 8)), with: .color(.white.opacity(0.55)))
+  }
+
+  private func drawPebble(in ctx: GraphicsContext, paint: GraphicsContext.Shading, shade: Color,
+                          wiggle: Double) {
+    // Little stubby feet.
+    for x in [15.5, 26.5] {
+      ctx.fill(Path(ellipseIn: CGRect(x: x, y: 35, width: 6, height: 4.5)), with: .color(shade))
+    }
+    // Rounded bunny/owl ear tufts that wiggle gently.
+    for side in [-1.0, 1.0] {
+      let ear = Path { p in
+        p.move(to: CGPoint(x: 24 + side * 6, y: 17))
+        p.addQuadCurve(to: CGPoint(x: 24 + side * 11 + wiggle * 0.5, y: 8),
+                       control: CGPoint(x: 24 + side * 6 + wiggle * 0.3, y: 9))
+        p.addQuadCurve(to: CGPoint(x: 24 + side * 12, y: 18),
+                       control: CGPoint(x: 24 + side * 14 + wiggle * 0.4, y: 11))
+        p.closeSubpath()
+      }
+      ctx.fill(ear, with: .color(shade))
+    }
+    // Smooth rounded-pebble silhouette.
+    ctx.fill(Path(roundedRect: CGRect(x: 10, y: 14, width: 28, height: 23), cornerRadius: 12), with: paint)
+    ctx.fill(Path(ellipseIn: CGRect(x: 17, y: 28, width: 14, height: 6.5)), with: .color(.white.opacity(0.32)))
+    ctx.fill(Path(ellipseIn: CGRect(x: 15, y: 17, width: 6, height: 2.5)), with: .color(.white.opacity(0.58)))
+  }
+
+  private func drawPip(in ctx: GraphicsContext, paint: GraphicsContext.Shading, shade: Color,
+                       flap: Double) {
+    // Little fluttering wings on both sides.
+    for side in [-1.0, 1.0] {
+      let wing = Path { p in
+        p.move(to: CGPoint(x: 24 + side * 11, y: 23))
+        p.addQuadCurve(to: CGPoint(x: 24 + side * 18, y: 26 - flap * 0.65),
+                       control: CGPoint(x: 24 + side * 16, y: 19 - flap * 0.8))
+        p.addQuadCurve(to: CGPoint(x: 24 + side * 11, y: 31),
+                       control: CGPoint(x: 24 + side * 16, y: 32))
+        p.closeSubpath()
+      }
+      ctx.fill(wing, with: .color(shade))
+    }
+    // Bouncy crown feather tuft.
+    let tuft = Path { p in
+      p.move(to: CGPoint(x: 24, y: 15))
+      p.addQuadCurve(to: CGPoint(x: 21 + flap * 0.35, y: 7), control: CGPoint(x: 20, y: 11))
+      p.addQuadCurve(to: CGPoint(x: 24, y: 13), control: CGPoint(x: 24, y: 9))
+      p.addQuadCurve(to: CGPoint(x: 28 + flap * 0.35, y: 8.5), control: CGPoint(x: 27, y: 7))
+      p.addQuadCurve(to: CGPoint(x: 24, y: 15), control: CGPoint(x: 28, y: 12))
+      p.closeSubpath()
+    }
+    ctx.fill(tuft, with: .color(shade))
+    // Plump oval puff body.
+    ctx.fill(Path(ellipseIn: CGRect(x: 11, y: 13, width: 26, height: 25)), with: paint)
+    // Soft rosy cheek blush.
+    ctx.fill(Path(ellipseIn: CGRect(x: 14, y: 25, width: 4.5, height: 2.5)), with: .color(.white.opacity(0.45)))
+    ctx.fill(Path(ellipseIn: CGRect(x: 29.5, y: 25, width: 4.5, height: 2.5)), with: .color(.white.opacity(0.45)))
   }
 
   private func drawFace(in ctx: GraphicsContext, ink: Color, perk: Double) {

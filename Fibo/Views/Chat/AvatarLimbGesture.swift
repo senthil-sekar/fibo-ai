@@ -51,13 +51,13 @@ struct AvatarLimbGesture {
       let width = art.size.width * scale
       let height = art.size.height * scale
       let raisedAngle: Double = switch motion {
-      case .wave: style == .nano ? 23 : 12
+      case .wave: 12
       case .ponder: 32
       case .present: -16
       case .cheer: 8
       }
       let armAngle = -42 * (1 - lift) + raisedAngle * lift
-      let flex = wristRock * (style == .nano ? 0.34 : 1)
+      let flex = wristRock
 
       ZStack {
         Image(art.asset)
@@ -124,33 +124,6 @@ private struct LimbArtwork {
   let wrist: UnitPoint
 
   init?(style: FiboAvatarStyle) {
-    switch style {
-    case .spirit:
-      asset = "FiboAvatarSpiritGesture"
-      size = CGSize(width: 11.7, height: 18.5)
-      shoulder = CGPoint(x: 17.0, y: 38.6)
-      anchor = UnitPoint(x: 0.83, y: 0.81)
-      wrist = UnitPoint(x: 0.25, y: 0.42)
-    case .kitsune:
-      asset = "FiboAvatarKitsuneGesture"
-      size = CGSize(width: 11.5, height: 17.5)
-      shoulder = CGPoint(x: 17.2, y: 37.8)
-      anchor = UnitPoint(x: 0.82, y: 0.83)
-      wrist = UnitPoint(x: 0.23, y: 0.36)
-    case .nano:
-      asset = "FiboAvatarNanoGesture"
-      size = CGSize(width: 12.9, height: 17.0)
-      shoulder = CGPoint(x: 16.0, y: 39.0)
-      anchor = UnitPoint(x: 0.83, y: 0.83)
-      wrist = UnitPoint(x: 0.35, y: 0.41)
-    case .sage:
-      asset = "FiboAvatarSageGesture"
-      size = CGSize(width: 10.4, height: 12.3)
-      shoulder = CGPoint(x: 16.3, y: 33.2)
-      anchor = UnitPoint(x: 0.85, y: 0.82)
-      wrist = UnitPoint(x: 0.47, y: 0.60)
-    case .sprout, .drift, .ember:
-      return nil
-    }
+    return nil
   }
 }

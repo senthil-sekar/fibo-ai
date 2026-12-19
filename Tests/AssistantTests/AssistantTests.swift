@@ -1764,16 +1764,21 @@ final class AssistantTests: XCTestCase {
     func testAvatarStyleDefaultsAndAssetResolution() {
         XCTAssertEqual(
             FiboAvatarStyle.allCases.map(\.rawValue),
-            ["drift", "spirit", "kitsune", "nano", "sage", "sprout", "ember"])
-        XCTAssertNil(FiboAvatarStyle.drift.assetName)
-        XCTAssertEqual(FiboAvatarStyle.spirit.assetName, "FiboAvatarSpirit")
-        XCTAssertEqual(FiboAvatarStyle.kitsune.assetName, "FiboAvatarKitsune")
-        XCTAssertEqual(FiboAvatarStyle.nano.assetName, "FiboAvatarNano")
-        XCTAssertEqual(FiboAvatarStyle.sage.assetName, "FiboAvatarSage")
+            ["drift", "sprout", "ember", "nimbus", "ripple", "pebble", "pip"])
+        for style in FiboAvatarStyle.allCases {
+            XCTAssertNil(style.assetName)
+        }
         XCTAssertEqual(FiboAvatarStyle.resolve(nil), .drift)
         XCTAssertEqual(FiboAvatarStyle.resolve("loopSpirit"), .drift)
+        XCTAssertEqual(FiboAvatarStyle.resolve("spirit"), .drift)
+        XCTAssertEqual(FiboAvatarStyle.resolve("kitsune"), .drift)
+        XCTAssertEqual(FiboAvatarStyle.resolve("nano"), .drift)
+        XCTAssertEqual(FiboAvatarStyle.resolve("sage"), .drift)
         XCTAssertEqual(FiboAvatarStyle.resolve("unknown-style"), .drift)
-        XCTAssertEqual(FiboAvatarStyle.resolve("kitsune"), .kitsune)
+        XCTAssertEqual(FiboAvatarStyle.resolve("nimbus"), .nimbus)
+        XCTAssertEqual(FiboAvatarStyle.resolve("ripple"), .ripple)
+        XCTAssertEqual(FiboAvatarStyle.resolve("pebble"), .pebble)
+        XCTAssertEqual(FiboAvatarStyle.resolve("pip"), .pip)
         XCTAssertEqual(FiboAvatarStyle.resolve("ember"), .ember)
         XCTAssertEqual(FiboPalette.defaultPalette, .violet)
         XCTAssertEqual(FiboAvatarStyle.ember.matchingPalette, .amber)
