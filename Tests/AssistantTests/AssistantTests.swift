@@ -1321,7 +1321,7 @@ final class AssistantTests: XCTestCase {
             .init(text: "**Learn**", style: .list("•")),
             .init(text: "Practice", style: .list("2.")),
             .init(text: "A note", style: .quote),
-            .init(text: "  let x = \"**literal**\"", style: .code),
+            .init(text: "  let x = \"**literal**\"", style: .code, language: "swift"),
         ])
         XCTAssertEqual(ChatMarkdownParser.blocks("```\n- literal\n```\n\nDone").map(\.style), [.code, .paragraph])
     }
@@ -2002,6 +2002,22 @@ final class AssistantTests: XCTestCase {
         }
         XCTAssertEqual(session.activity, .waiting)
         XCTAssertTrue(reply?.text.contains("Electric Bill Statement") == true)
+    }
+
+    func testChatMarkdownParserPreservesChartFenceLanguage() {
+        let markdown = """
+        Here is your breakdown:
+        ```fibo-chart
+        {"type":"bar","title":"Bills","unit":"$","points":[{"label":"Power","value":142},{"label":"Water","value":58}]}
+        ```
+        """
+        let blocks = ChatMarkdownParser.blocks(markdown)
+        let chartBlock = blocks.first { $0.style == .code }
+        XCTAssertEqual(chartBlock?.language, "fibo-chart")
+        let spec = ChatChartSpec.parse(language: chartBlock?.language, body: chartBlock?.text ?? "")
+        XCTAssertEqual(spec?.type, .bar)
+        XCTAssertEqual(spec?.title, "Bills")
+        XCTAssertEqual(spec?.points.count, 2)
     }
 
 }

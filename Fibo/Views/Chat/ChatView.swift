@@ -5,6 +5,7 @@
 //  AI Chat interface with RAG
 //
 
+import Charts
 import SwiftData
 import SwiftUI
 import PhotosUI
@@ -1348,6 +1349,13 @@ enum ChatMarkdownParser {
     struct Block: Equatable {
         let text: String
         let style: Style
+        let language: String?
+
+        init(text: String, style: Style, language: String? = nil) {
+            self.text = text
+            self.style = style
+            self.language = language
+        }
     }
 
     static func inline(_ text: String) -> AttributedString {
@@ -1361,6 +1369,7 @@ enum ChatMarkdownParser {
         var paragraph: [String] = []
         var code: [String] = []
         var fence: String?
+        var fenceLanguage: String?
         func flushParagraph() {
             if !paragraph.isEmpty {
                 result.append(Block(text: paragraph.joined(separator: "\n"), style: .paragraph))
@@ -1371,15 +1380,18 @@ enum ChatMarkdownParser {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if let delimiter = fence {
                 if trimmed.hasPrefix(delimiter), trimmed.dropFirst(delimiter.count).allSatisfy({ $0 == delimiter.first || $0.isWhitespace }) {
-                    result.append(Block(text: code.joined(separator: "\n"), style: .code))
-                    code = []; fence = nil
+                    result.append(Block(text: code.joined(separator: "\n"), style: .code, language: fenceLanguage))
+                    code = []; fence = nil; fenceLanguage = nil
                 } else { code.append(line) }
                 continue
             }
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
                 flushParagraph()
                 let marker = trimmed.first!
-                fence = String(trimmed.prefix(while: { $0 == marker }))
+                let delim = String(trimmed.prefix(while: { $0 == marker }))
+                fence = delim
+                let info = trimmed.dropFirst(delim.count).trimmingCharacters(in: .whitespaces)
+                fenceLanguage = info.isEmpty ? nil : info.split(whereSeparator: \.isWhitespace).first.map(String.init)
             } else if trimmed.isEmpty {
                 flushParagraph()
             } else {
@@ -1402,7 +1414,7 @@ enum ChatMarkdownParser {
         }
         flushParagraph()
         // A streaming reply may not have delivered its closing fence yet.
-        if fence != nil { result.append(Block(text: code.joined(separator: "\n"), style: .code)) }
+        if fence != nil { result.append(Block(text: code.joined(separator: "\n"), style: .code, language: fenceLanguage)) }
         return result
     }
 }
@@ -1433,18 +1445,84 @@ struct ChatMarkdown: View {
                         Text(ChatMarkdownParser.inline(block.text)).foregroundStyle(.secondary)
                     }.fixedSize(horizontal: false, vertical: true)
                 case .code:
-                    ScrollView(.horizontal) {
-                        Text(verbatim: block.text)
-                            .font(.system(.body, design: .monospaced))
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(10)
+                    if let spec = ChatChartSpec.parse(language: block.language, body: block.text) {
+                        ChatChartBlockView(spec: spec)
+                    } else {
+                        ScrollView(.horizontal) {
+                            Text(verbatim: block.text)
+                                .font(.system(.body, design: .monospaced))
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(10)
+                        }
+                        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
                     }
-                    .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
                 }
             }
         }
         .textSelection(.enabled)
         .tint(palette.accent)
+    }
+}
+
+struct ChatChartBlockView: View {
+    @Environment(\.fiboPalette) private var palette
+    let spec: ChatChartSpec
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let title = spec.title {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+            }
+            chartBody
+                .frame(height: 190)
+            if let unit = spec.unit {
+                Text("Values in \(unit)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder
+    private var chartBody: some View {
+        switch spec.type {
+        case .bar:
+            Chart(Array(spec.points.enumerated()), id: \.offset) { _, point in
+                BarMark(
+                    x: .value("Label", point.label),
+                    y: .value("Value", point.value)
+                )
+                .foregroundStyle(palette.accent)
+                .cornerRadius(4)
+            }
+        case .line:
+            Chart(Array(spec.points.enumerated()), id: \.offset) { _, point in
+                LineMark(
+                    x: .value("Label", point.label),
+                    y: .value("Value", point.value)
+                )
+                .foregroundStyle(palette.accent)
+                .interpolationMethod(.catmullRom)
+                PointMark(
+                    x: .value("Label", point.label),
+                    y: .value("Value", point.value)
+                )
+                .foregroundStyle(palette.accent)
+            }
+        case .pie:
+            Chart(Array(spec.points.enumerated()), id: \.offset) { _, point in
+                SectorMark(
+                    angle: .value("Value", max(0, point.value)),
+                    innerRadius: .ratio(0.5),
+                    angularInset: 1.5
+                )
+                .foregroundStyle(by: .value("Label", point.label))
+            }
+            .chartLegend(position: .bottom, spacing: 8)
+        }
     }
 }
 

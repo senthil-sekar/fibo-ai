@@ -192,5 +192,23 @@ let chipPrompts = EmailDigest.reminderPrompts(from: [
 ])
 check(chipPrompts.count == 2, "EmailDigest.reminderPrompts returns only actionable reminder chips")
 
+// Native ChatChartSpec tests
+let barSpec = ChatChartSpec.parse(
+    language: "fibo-chart",
+    body: #"{"type":"bar","title":"Monthly Bills","unit":"$","points":[{"label":"Power","value":142.5},{"label":"Internet","value":79}]}"#
+)
+check(barSpec?.type == .bar && barSpec?.title == "Monthly Bills" && barSpec?.points.count == 2,
+      "ChatChartSpec parses valid bar chart JSON")
+check(ChatChartSpec.parse(language: "swift", body: #"{"type":"bar","points":[{"label":"A","value":1}]}"#) == nil,
+      "ChatChartSpec ignores non-chart code blocks")
+check(ChatChartSpec.parse(language: "fibo-chart", body: #"{"type":"pie","points":[{"label":"A","value":-5}]}"#) == nil,
+      "ChatChartSpec rejects negative values in pie charts")
+check(ChatChartSpec.parse(language: "fibo-chart", body: #"{"type":"line","points":[{"label":"A""#) == nil,
+      "ChatChartSpec returns nil for incomplete streaming JSON")
+check(ConversationRouter.wantsChart("Show a bar chart of my expenses"),
+      "wantsChart detects bar chart request")
+check(!ConversationRouter.wantsChart("What is the capital of France?"),
+      "wantsChart ignores ordinary questions")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
 if failures > 0 { exit(1) }

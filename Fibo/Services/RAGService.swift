@@ -486,7 +486,15 @@ final class RAGService: ObservableObject {
                     let clockSuffix = route == .smallTalk
                         ? ""
                         : "\nToday is \(Date().formatted(date: .complete, time: .shortened))."
-                    let systemPrompt = basePrompt + clockSuffix + (styleSuffix ?? "")
+                    let chartSuffix = ConversationRouter.wantsChart(query)
+                        ? """
+
+                        To render a visual chart, output a fenced block labeled ```fibo-chart containing valid JSON:
+                        {"type":"bar","title":"Title","unit":"$","points":[{"label":"A","value":12},{"label":"B","value":24}]}
+                        Supported types: bar, line, pie.
+                        """
+                        : ""
+                    let systemPrompt = basePrompt + clockSuffix + chartSuffix + (styleSuffix ?? "")
                     var providerHistory = ConversationRouter.generationHistory(
                         for: route, history: history)
                     if !attachmentIDs.isEmpty {

@@ -748,3 +748,60 @@ struct EmailDigest {
         return results
     }
 }
+
+// MARK: - Native Chat Chart Spec (zero-RAM Swift Charts payload)
+
+struct ChatChartSpec: Codable, Equatable {
+    enum ChartType: String, Codable {
+        case bar
+        case line
+        case pie
+    }
+
+    struct Point: Codable, Equatable {
+        let label: String
+        let value: Double
+    }
+
+    let type: ChartType
+    let title: String?
+    let unit: String?
+    let points: [Point]
+
+    static func parse(language: String?, body: String) -> ChatChartSpec? {
+        let lang = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        guard lang == "fibo-chart" || lang == "chart" else { return nil }
+        return parse(json: body)
+    }
+
+    static func parse(json: String) -> ChatChartSpec? {
+        guard let data = json.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(ChatChartSpec.self, from: data)
+        else { return nil }
+        let validPoints = decoded.points.filter {
+            !$0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.value.isFinite
+        }
+        guard !validPoints.isEmpty, validPoints.count <= 24 else { return nil }
+        if decoded.type == .pie, validPoints.contains(where: { $0.value < 0 }) {
+            return nil
+        }
+        let cleanedTitle = decoded.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedUnit = decoded.unit?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ChatChartSpec(
+            type: decoded.type,
+            title: (cleanedTitle?.isEmpty == false) ? cleanedTitle : nil,
+            unit: (cleanedUnit?.isEmpty == false) ? cleanedUnit : nil,
+            points: Array(validPoints.prefix(24))
+        )
+    }
+}
+
+extension ConversationRouter {
+    /// True when the user asks for a chart, graph, plot, or visual breakdown.
+    static func wantsChart(_ message: String) -> Bool {
+        message.range(
+            of: #"\b(?:chart|graph|plot|histogram|visuali[sz]e|visual representation|bar graph|pie chart|line graph|line chart|donut chart)\b"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
+    }
+}
