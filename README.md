@@ -23,12 +23,12 @@ Fibo is a personal AI assistant for the things you want to remember and get done
     <td align="center"><img src="docs/avatars/drift.png" alt="Drift" width="96" height="96"/><br/><strong>Drift</strong> (default)<br/>Lavender jellyfish · Violet</td>
     <td align="center"><img src="docs/avatars/sprout.png" alt="Sprout" width="96" height="96"/><br/><strong>Sprout</strong><br/>Mint-green seedling · Forest</td>
     <td align="center"><img src="docs/avatars/ember.png" alt="Ember" width="96" height="96"/><br/><strong>Ember</strong><br/>Coral hatchling dragon · Amber</td>
-    <td align="center"><strong>Nimbus</strong><br/>Sky-blue floating cloud · Sky</td>
+    <td align="center"><img src="docs/avatars/nimbus.png" alt="Nimbus" width="96" height="96"/><br/><strong>Nimbus</strong><br/>Sky-blue floating cloud · Sky</td>
   </tr>
   <tr>
-    <td align="center"><strong>Ripple</strong><br/>Teal droplet spirit · Teal</td>
-    <td align="center"><strong>Pebble</strong><br/>Indigo eared pebble sprite · Indigo</td>
-    <td align="center"><strong>Pip</strong><br/>Berry-rose puff chick · Berry</td>
+    <td align="center"><img src="docs/avatars/ripple.png" alt="Ripple" width="96" height="96"/><br/><strong>Ripple</strong><br/>Teal droplet spirit · Teal</td>
+    <td align="center"><img src="docs/avatars/pebble.png" alt="Pebble" width="96" height="96"/><br/><strong>Pebble</strong><br/>Indigo eared pebble sprite · Indigo</td>
+    <td align="center"><img src="docs/avatars/pip.png" alt="Pip" width="96" height="96"/><br/><strong>Pip</strong><br/>Berry-rose puff chick · Berry</td>
     <td align="center"><em>All 7 companions animate locally with zero extra image RAM.</em></td>
   </tr>
 </table>
