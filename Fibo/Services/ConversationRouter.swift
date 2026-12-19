@@ -611,3 +611,140 @@ enum ConversationRouter {
         return DriveReadRequest.expandSearchTerms(tokens)
     }
 }
+
+// MARK: - Structured Email Digest (zero-RAM pre-extraction for small local models)
+
+struct EmailDigest {
+    enum Category: String {
+        case billing
+        case meeting
+        case action
+        case update
+
+        var label: String {
+            switch self {
+            case .billing: return "BILL / PAYMENT"
+            case .meeting: return "MEETING / EVENT"
+            case .action: return "ACTION NEEDED"
+            case .update: return "UPDATE"
+            }
+        }
+    }
+
+    let senderName: String
+    let subject: String
+    let category: Category
+    let amounts: [String]
+    let dateHints: [String]
+    let suggestedReminderPrompt: String?
+
+    func contextTagLine() -> String {
+        var parts = ["Type: \(category.label)"]
+        if !amounts.isEmpty {
+            parts.append("Amounts: \(amounts.joined(separator: ", "))")
+        }
+        if !dateHints.isEmpty {
+            parts.append("Dates/Times: \(dateHints.joined(separator: ", "))")
+        }
+        return parts.joined(separator: " | ")
+    }
+
+    static func cleanSenderName(_ raw: String) -> String {
+        let withoutAngle = raw
+            .replacingOccurrences(of: #"\s*<[^>]+>"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+        if !withoutAngle.isEmpty { return withoutAngle }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func extract(subject: String, sender: String, body: String) -> EmailDigest {
+        let senderName = cleanSenderName(sender)
+        let combined = "\(subject)\n\(body)"
+        let lower = combined.lowercased()
+
+        let amounts = matches(
+            in: combined,
+            pattern: #"(?:\$|USD\s*)[0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})?"#,
+            limit: 3
+        )
+        let dateHints = matches(
+            in: combined,
+            pattern: #"(?:(?:due(?:\s+(?:on|by))?\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+[0-9]{1,2}(?:,\s*[0-9]{4})?|\b(?:tomorrow|today|tonight)(?:\s+(?:at|in the)\s+(?:[0-9]{1,2}(?::[0-9]{2})?\s*(?:[ap]\.?m\.?)?|morning|afternoon|evening|night))?|\b[0-9]{1,2}/[0-9]{1,2}(?:/[0-9]{2,4})?|\b[0-9]{1,2}(?::[0-9]{2})?\s*(?:[ap]\.?m\.?))"#,
+            limit: 3
+        )
+
+        let billingSignals = ["payment due", "amount due", "bill", "invoice", "statement", "autopay", "overdue", "balance due", "minimum payment", "subscription renewal"]
+        let meetingSignals = ["meeting", "appointment", "calendar", "zoom", "google meet", "teams meeting", "interview", "rsvp", "invitation", "reschedule", "call with"]
+        let actionSignals = ["action required", "please review", "please confirm", "verify your", "expires", "deadline", "reply by", "respond by", "sign ", "submit "]
+
+        let category: Category
+        if billingSignals.contains(where: { lower.contains($0) }) || (!amounts.isEmpty && lower.contains("due")) {
+            category = .billing
+        } else if meetingSignals.contains(where: { lower.contains($0) }) {
+            category = .meeting
+        } else if actionSignals.contains(where: { lower.contains($0) }) {
+            category = .action
+        } else {
+            category = .update
+        }
+
+        let shortSubject = subject
+            .replacingOccurrences(of: #"^(?:re|fwd|fw)\s*:\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleBase = shortSubject.isEmpty ? senderName : String(shortSubject.prefix(48))
+        let suggestedPrompt: String?
+        switch category {
+        case .billing:
+            let amountSuffix = amounts.first.map { " (\($0))" } ?? ""
+            suggestedPrompt = "Set a reminder for tomorrow at 9 AM to pay \(titleBase)\(amountSuffix)"
+        case .meeting:
+            suggestedPrompt = "Set a reminder for tomorrow at 9 AM to prepare for \(titleBase)"
+        case .action:
+            suggestedPrompt = "Set a reminder for tomorrow at 9 AM to review \(titleBase)"
+        case .update:
+            suggestedPrompt = nil
+        }
+
+        return EmailDigest(
+            senderName: senderName,
+            subject: subject,
+            category: category,
+            amounts: amounts,
+            dateHints: dateHints,
+            suggestedReminderPrompt: suggestedPrompt
+        )
+    }
+
+    static func reminderPrompts(
+        from items: [(subject: String, sender: String, body: String)],
+        limit: Int = 2
+    ) -> [String] {
+        var seen = Set<String>()
+        var prompts: [String] = []
+        for item in items {
+            let digest = extract(subject: item.subject, sender: item.sender, body: item.body)
+            guard let prompt = digest.suggestedReminderPrompt else { continue }
+            let key = prompt.lowercased()
+            if seen.insert(key).inserted {
+                prompts.append(prompt)
+            }
+            if prompts.count >= limit { break }
+        }
+        return prompts
+    }
+
+    private static func matches(in text: String, pattern: String, limit: Int) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        let range = NSRange(text.startIndex..., in: text)
+        var results: [String] = []
+        for match in regex.matches(in: text, range: range) {
+            guard let swiftRange = Range(match.range, in: text) else { continue }
+            let value = text[swiftRange].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.isEmpty && !results.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
+                results.append(value)
+            }
+            if results.count >= limit { break }
+        }
+        return results
+    }
+}

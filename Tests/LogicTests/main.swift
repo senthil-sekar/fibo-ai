@@ -154,5 +154,43 @@ let generalIntent = ConversationRouter.intentPlan(for: "Explain photosynthesis s
 check(generalIntent.kind == .general && generalIntent.searchTerms.isEmpty,
       "general knowledge query skips lookup terms")
 
+// Structured EmailDigest tests
+let billDigest = EmailDigest.extract(
+    subject: "Electric Bill Statement",
+    sender: "\"Acme Power\" <billing@acmepower.com>",
+    body: "Your payment due is $142.50 due Dec 22."
+)
+check(billDigest.senderName == "Acme Power", "EmailDigest strips raw email address from sender")
+check(billDigest.category == .billing, "EmailDigest classifies bill email as billing")
+check(billDigest.amounts.contains("$142.50"), "EmailDigest extracts dollar amount")
+check(billDigest.contextTagLine().contains("BILL / PAYMENT") && billDigest.contextTagLine().contains("$142.50"),
+      "EmailDigest contextTagLine includes category and amount")
+check(billDigest.suggestedReminderPrompt?.contains("Set a reminder for tomorrow at 9 AM to pay") == true,
+      "EmailDigest creates actionable bill reminder prompt")
+
+let meetingDigest = EmailDigest.extract(
+    subject: "Re: Design Review",
+    sender: "Alex Rivera <alex@example.com>",
+    body: "Reminder: Zoom meeting tomorrow at 2 PM to finalize the layout."
+)
+check(meetingDigest.category == .meeting, "EmailDigest classifies Zoom invite as meeting")
+check(meetingDigest.suggestedReminderPrompt?.contains("Design Review") == true,
+      "EmailDigest strips Re: prefix from meeting reminder prompt")
+
+let updateDigest = EmailDigest.extract(
+    subject: "Weekly Newsletter",
+    sender: "Digest <news@example.com>",
+    body: "Here are the top engineering stories from this week."
+)
+check(updateDigest.category == .update && updateDigest.suggestedReminderPrompt == nil,
+      "EmailDigest leaves plain newsletters as update with no reminder chip")
+
+let chipPrompts = EmailDigest.reminderPrompts(from: [
+    (subject: "Electric Bill", sender: "Acme <b@acme.com>", body: "Payment due $142.50 due Dec 22"),
+    (subject: "Team Sync", sender: "Alex <a@ex.com>", body: "Zoom meeting tomorrow at 2 PM"),
+    (subject: "Newsletter", sender: "News <n@ex.com>", body: "Top stories this week"),
+])
+check(chipPrompts.count == 2, "EmailDigest.reminderPrompts returns only actionable reminder chips")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
 if failures > 0 { exit(1) }

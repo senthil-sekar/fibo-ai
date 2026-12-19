@@ -1972,4 +1972,36 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(session2.breadcrumbs().isEmpty)
     }
 
+    @MainActor
+    func testEmailDigestContextBlockAndReminderChipFlow() async throws {
+        let hit = RetrievedChunk(
+            id: "mail-1-chunk-0",
+            sourceId: "mail-1",
+            type: "email",
+            title: "Electric Bill Statement",
+            text: "Your amount due is $142.50 due Dec 22.",
+            subtitle: "\"Acme Power\" <billing@acmepower.com>",
+            sourceDate: Date(),
+            score: 0.9,
+            sourceVersion: "1"
+        )
+        let block = RAGService.buildContextBlock([hit], maxChars: 1200, balanceAcrossSources: true)
+        XCTAssertTrue(block.contains("Acme Power"))
+        XCTAssertFalse(block.contains("billing@acmepower.com"))
+        XCTAssertTrue(block.contains("Type: BILL / PAYMENT"))
+        XCTAssertTrue(block.contains("$142.50"))
+
+        let chip = try XCTUnwrap(
+            EmailDigest.extract(subject: hit.title, sender: hit.subtitle, body: hit.text).suggestedReminderPrompt
+        )
+        let db = try container()
+        let session = ChatActionSession()
+        let reply = try await session.respond(to: chip, in: db.mainContext) { _, _ in
+            XCTFail("Generated email reminder chip should parse directly without model JSON")
+            return ""
+        }
+        XCTAssertEqual(session.activity, .waiting)
+        XCTAssertTrue(reply?.text.contains("Electric Bill Statement") == true)
+    }
+
 }

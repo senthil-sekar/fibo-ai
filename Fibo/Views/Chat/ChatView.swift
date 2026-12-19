@@ -741,11 +741,13 @@ struct ChatView: View {
                 } else {
                     var webResults: [WebSearchResult] = []
                     let route = ConversationRouter.route(userMessage)
+                    let intentPlan = ConversationRouter.intentPlan(for: userMessage, route: route)
                     let explicitSearch = ConversationRouter.isExplicitSearchRequest(userMessage)
                     let previousUser = history.last(where: { $0.role == MessageRole.user.rawValue })?.content
                     let writingTurn = ConversationRouter.isWritingTurn(route, after: previousUser)
                     let needsLive = !writingTurn && ConversationRouter.needsCurrentInformation(userMessage)
                     let privateSourceTurn = Self.mentionsPrivateConnector(userMessage)
+                        || intentPlan.kind == .personalLookup
                         || (route == .followUp && previousUser.map(Self.mentionsPrivateConnector) == true)
                     let personalFollowUp = route == .followUp && previousUser.map { ConversationRouter.route($0) == .retrieve } == true
                     let simpleMath = ConversationRouter.isSimpleMathQuery(userMessage)
@@ -828,6 +830,13 @@ struct ChatView: View {
             }
             let contextData = try? JSONEncoder().encode(collected)
             let contextDates = collected.map(\.date)
+            let emailReminderChips = EmailDigest.reminderPrompts(
+                from: collected
+                    .filter { $0.documentType == "email" || $0.documentType == "gmail" }
+                    .map { (subject: $0.title, sender: "", body: $0.snippet) },
+                limit: 2
+            )
+            let prebuiltFollowUps = emailReminderChips.isEmpty ? nil : emailReminderChips
             if let targetMessage, !targetMessage.isDetachedFromStore {
                 targetMessage.content = accumulated
                 targetMessage.contextIds = collected.map { $0.documentId }
@@ -838,7 +847,7 @@ struct ChatView: View {
                 targetMessage.contextData = contextData
                 targetMessage.contextDates = contextDates
                 targetMessage.isReminderReply = isLocalReminder ? true : nil
-                targetMessage.suggestedFollowUps = nil
+                targetMessage.suggestedFollowUps = prebuiltFollowUps
                 targetMessage.isHelpful = nil
                 targetMessage.feedback = nil
                 if !messages.contains(where: { $0.id == targetMessage.id }) {
@@ -859,6 +868,7 @@ struct ChatView: View {
                 assistantMessage.contextData = contextData
                 assistantMessage.contextDates = contextDates
                 assistantMessage.isReminderReply = isLocalReminder ? true : nil
+                assistantMessage.suggestedFollowUps = prebuiltFollowUps
                 modelContext.insert(assistantMessage)
                 messages.append(assistantMessage)
             }
