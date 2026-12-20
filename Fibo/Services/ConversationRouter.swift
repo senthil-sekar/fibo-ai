@@ -81,6 +81,7 @@ struct GmailReadRequest {
     let query: String
     let limit: Int
     let isLatestLookup: Bool
+    let isInboxOverview: Bool
     let since: Date?
     let until: Date?
 
@@ -118,6 +119,9 @@ struct GmailReadRequest {
         }
         since = start
         until = end
+        isInboxOverview = Self.contains(
+            #"^(?:(?:please|can you|could you|fibo)[ ,:]+)*(?:check|summari[sz]e|catch me up on|what['’]s new in|what is new in)\s+(?:my|the)\s+inbox[?!.]*$"#,
+            in: text)
         // Identifying the latest message is a lookup, not a request to summarize its body.
         isLatestLookup = Self.contains(
             #"^(?:(?:please|fibo)[ ,:]+)*(?:(?:what is|what['’]s|show me|find|which is|tell me)\s+)?(?:my|the)\s+(?:last|latest|newest|most recent)\s+(?:e-?mail|gmail message)[?!.]*$"#,
@@ -159,7 +163,7 @@ struct GmailReadRequest {
 
         let count = Self.capture(#"\b(?:last|latest|recent|first)\s+(\d{1,3})\s+(?:g-?mail|e-?mails?|messages?)\b"#, in: text).flatMap(Int.init)
         let singular = Self.contains(#"\b(?:last|latest|newest|most recent)\s+(?:e-?mail|message)\b"#, in: text)
-        limit = count.map { min(max($0, 1), 5) } ?? (singular ? 1 : 5)
+        limit = count.map { min(max($0, 1), 5) } ?? (singular ? 1 : isInboxOverview ? 8 : 5)
     }
 
     private static func contains(_ pattern: String, in text: String) -> Bool {
@@ -246,6 +250,7 @@ enum ConversationRouter {
             return "I can help you plan your day, draft or edit writing, find things you've saved, and set reminders. What would you like to try?"
         }
         if isDraftStarter(message) { return draftIntakeReply }
+        if let answer = arithmeticReply(for: message) { return answer }
         let query = normalizedTokens(message).joined(separator: " ")
         switch query {
         case "what time is it", "what time is it now", "what time is it right now", "what's the current time", "what is the current time":
@@ -278,6 +283,30 @@ enum ConversationRouter {
             of: #"^(?:(?:what(?:'s| is)|calculate|compute|evaluate|solve)\s+)?[-+]?\d+(?:\.\d+)?(?:\s*(?:\+|-|\*|x|×|/|÷|plus|minus|times|divided by)\s*[-+]?\d+(?:\.\d+)?)+[\s?=]*$"#,
             options: .regularExpression
         ) != nil
+    }
+
+    private static func arithmeticReply(for message: String) -> String? {
+        let query = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let pattern = #"^(?:(?:what(?:'s|’s| is)|calculate|compute|evaluate|solve)\s+)?([+-]?[0-9]+(?:\.[0-9]+)?)\s*(\+|-|\*|x|×|/|÷|plus|minus|times|divided by)\s*([+-]?[0-9]+(?:\.[0-9]+)?)[\s?=]*$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: query, range: NSRange(query.startIndex..., in: query)) else { return nil }
+        let parts = (1...3).compactMap { Range(match.range(at: $0), in: query).map { String(query[$0]) } }
+        let locale = Locale(identifier: "en_US_POSIX")
+        guard parts.count == 3, var left = Decimal(string: parts[0], locale: locale),
+              var right = Decimal(string: parts[2], locale: locale) else { return nil }
+
+        var result = Decimal.zero
+        let error: Decimal.CalculationError
+        switch parts[1] {
+        case "+", "plus": error = NSDecimalAdd(&result, &left, &right, .plain)
+        case "-", "minus": error = NSDecimalSubtract(&result, &left, &right, .plain)
+        case "*", "x", "×", "times": error = NSDecimalMultiply(&result, &left, &right, .plain)
+        default:
+            guard right != .zero else { return "Division by zero is undefined." }
+            error = NSDecimalDivide(&result, &left, &right, .plain)
+        }
+        guard error == .noError || error == .lossOfPrecision else { return nil }
+        return NSDecimalNumber(decimal: result).description(withLocale: Locale.current)
     }
 
     static func isDayPlanRequest(_ message: String) -> Bool {

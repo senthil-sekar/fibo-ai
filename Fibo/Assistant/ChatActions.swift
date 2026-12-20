@@ -80,6 +80,11 @@ final class ChatActionSession: ObservableObject {
   }
   private var clarificationInput: String?
   private var reminderWithoutTime: RelativeReminder?
+  private enum ReminderIntake {
+    case title
+    case date(title: String)
+  }
+  private var reminderIntake: ReminderIntake?
   private static let cancellations = ["cancel", "never mind", "nevermind", "no", "don't save", "do not save"]
   private static let confirmations = ["yes", "yes please", "confirm", "save", "save it", "do it"]
 
@@ -94,15 +99,16 @@ final class ChatActionSession: ObservableObject {
       }
       return times.prefix(2).map { .init(label: $0, prompt: $0) } + [.cancel]
     }
-    return clarificationInput == nil ? nil : [.cancel]
+    return clarificationInput == nil && reminderIntake == nil ? nil : [.cancel]
   }
 
   /// Keep supported reminder turns out of document retrieval, even with active attachments.
   func handlesLocalReminder(_ message: String) -> Bool {
-    if Self.startsLocalReminder(message) || reminderWithoutTime?.addingTime(from: message) != nil {
+    if Self.startsLocalReminder(message) || Self.isReminderIntakeRequest(message)
+      || reminderWithoutTime?.addingTime(from: message) != nil || acceptsReminderDetail(message) {
       return true
     }
-    guard reminderWithoutTime != nil || pending?.schedule != nil else { return false }
+    guard reminderWithoutTime != nil || reminderIntake != nil || pending?.schedule != nil else { return false }
     let normalized = ConversationRouter.normalizedTokens(message).joined(separator: " ")
     return Self.cancellations.contains(normalized) || Self.confirmations.contains(normalized)
   }
@@ -111,11 +117,28 @@ final class ChatActionSession: ObservableObject {
     RelativeReminder(message) != nil
   }
 
+  private static func isReminderIntakeRequest(_ message: String) -> Bool {
+    let text = ConversationRouter.normalizedTokens(message).joined(separator: " ")
+    return text.range(
+      of: #"^(?:(?:please|can i|can you|could you|would you) )?(?:(?:set|add|create|make|schedule) (?:a )?reminder(?: for (?:a specific event|an event|something))?|remind me)$"#,
+      options: .regularExpression) != nil
+  }
+
+  private func acceptsReminderDetail(_ message: String) -> Bool {
+    guard reminderIntake != nil else { return false }
+    let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    return !text.isEmpty && text.count <= 200 && !text.hasSuffix("?")
+      && ConversationRouter.route(text) != .smallTalk && !ConversationRouter.isActionRequest(text)
+      && !ConversationRouter.isExplicitSearchRequest(text) && !ConversationRouter.needsCurrentInformation(text)
+      && GmailReadRequest(text) == nil && DriveReadRequest(text) == nil
+  }
+
   func reset() {
     activity = .idle
     pending = nil
     clarificationInput = nil
     reminderWithoutTime = nil
+    reminderIntake = nil
   }
 
   /// Returns nil for ordinary chat, which continues through the normal RAG answer path.
@@ -124,7 +147,7 @@ final class ChatActionSession: ObservableObject {
   {
     let normalized = ConversationRouter.normalizedTokens(message).joined(separator: " ")
     if Self.cancellations.contains(normalized) {
-      let hadActive = pending != nil || clarificationInput != nil || reminderWithoutTime != nil
+      let hadActive = pending != nil || clarificationInput != nil || reminderWithoutTime != nil || reminderIntake != nil
       reset()
       return Reply(text: hadActive ? "Cancelled. Nothing changed." : "Okay — nothing was saved or changed.")
     }
@@ -145,10 +168,31 @@ final class ChatActionSession: ObservableObject {
     // A different message supersedes the old proposal, never silently confirms it.
     let unfinished = pending?.userRequest ?? clarificationInput
     let reminder = reminderWithoutTime
+    let intake = acceptsReminderDetail(message) ? reminderIntake : nil
     reset()
     guard ConversationRouter.route(message) != .smallTalk else { return nil }
+    if Self.isReminderIntakeRequest(message) {
+      reminderIntake = .title
+      activity = .waiting
+      return Reply(text: "What should I remind you about?")
+    }
+    if case .title = intake {
+      let title = message.trimmingCharacters(in: .whitespacesAndNewlines)
+      reminderIntake = .date(title: title)
+      activity = .waiting
+      return Reply(text: "When should I remind you about **\(title)**? For example, “tomorrow at 7 PM”.")
+    }
+    var reminderFromIntake: RelativeReminder?
+    if case let .date(title) = intake {
+      guard let dated = RelativeReminder(dateReply: message, title: title) else {
+        reminderIntake = .date(title: title)
+        activity = .waiting
+        return Reply(text: "Please give me a day and time for **\(title)**, like “tomorrow at 7 PM”.")
+      }
+      reminderFromIntake = dated
+    }
     var direct = Self.directRequest(message)
-    if let relativeReminder = RelativeReminder(message) ?? reminder?.addingTime(from: message) {
+    if let relativeReminder = RelativeReminder(message) ?? reminder?.addingTime(from: message) ?? reminderFromIntake {
       guard let request = relativeReminder.request() else {
         reminderWithoutTime = relativeReminder
         activity = .waiting
@@ -312,6 +356,16 @@ final class ChatActionSession: ObservableObject {
       self.title = title
       self.day = day
       self.time = time
+    }
+
+    init?(dateReply: String, title: String) {
+      let pattern = #"^(?:for\s+|on\s+)?(today|tomorrow|tonight)(?:\s+"# + Self.timeConnector
+        + #"\s+("# + Self.timePattern + #"))?[.!?]*$"#
+      let text = dateReply.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard let fields = Self.captures(pattern, in: text) else { return nil }
+      let time = fields[1].isEmpty && fields[0].lowercased() == "tonight"
+        ? DateComponents(hour: 20, minute: 0) : Self.readTime(fields[1])
+      self.init(title: title, day: Self.day(for: fields[0]), time: time)
     }
 
     var timeQuestion: String {

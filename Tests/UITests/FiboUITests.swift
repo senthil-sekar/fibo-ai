@@ -373,6 +373,42 @@ final class FiboUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Suggested next steps"].exists)
     }
 
+    func testChatAnswersBasicArithmeticWithoutAModelOrSources() {
+        let app = launchLocalApp()
+        let field = app.textFields["Ask me anything..."]
+        field.tap()
+        field.typeText("what is 1 +2 ?")
+        let send = app.buttons["arrow.up.circle.fill"]
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
+        XCTAssertTrue(app.staticTexts["3"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["View Sources"].exists)
+        XCTAssertFalse(app.staticTexts["Suggested next steps"].exists)
+    }
+
+    func testChatRemembersEventNameThroughReminderConfirmation() {
+        let app = launchLocalApp()
+        let field = app.textFields["Ask me anything..."]
+        let send = app.buttons["arrow.up.circle.fill"]
+
+        func submit(_ message: String) {
+            field.tap()
+            field.typeText(message)
+            XCTAssertTrue(send.isEnabled)
+            send.tap()
+        }
+
+        submit("Can I set a reminder for a specific event?")
+        XCTAssertTrue(app.staticTexts["What should I remind you about?"].waitForExistence(timeout: 5))
+        submit("Movie time")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(
+            format: "label BEGINSWITH %@", "When should I remind you about Movie time?")).firstMatch.waitForExistence(timeout: 5))
+        submit("Tomorrow at 7 PM")
+        XCTAssertTrue(app.buttons["ChatFollowUp-Confirm"].waitForExistence(timeout: 5))
+        app.buttons["ChatFollowUp-Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["Cancelled. Nothing changed."].waitForExistence(timeout: 5))
+    }
+
     func testChatReminderClarifiesTimeWithoutAModel() {
         let app = launchLocalApp()
         let field = app.textFields["Ask me anything..."]

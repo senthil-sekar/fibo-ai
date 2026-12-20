@@ -697,7 +697,7 @@ struct ChatView: View {
         let recallRevision = AssistantStore.recallRevision
         let followsDraftIntake = attachmentIDs.isEmpty && ConversationRouter.answersDraftIntake(
             userMessage, after: history.last(where: { $0.role == MessageRole.assistant.rawValue })?.content)
-        let usesPreviousReply = answersPreviousReply || followsDraftIntake
+        let usesPreviousReply = !isLocalReminder && (answersPreviousReply || followsDraftIntake)
         let canUseConnectors = !isLocalReminder && !usesPreviousReply && attachmentIDs.isEmpty
         let driveRequest = canUseConnectors ? DriveReadRequest(userMessage) : nil
         let gmailRequest = canUseConnectors && driveRequest == nil ? GmailReadRequest(userMessage) : nil
