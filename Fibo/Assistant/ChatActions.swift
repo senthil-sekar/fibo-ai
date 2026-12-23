@@ -219,12 +219,12 @@ final class ChatActionSession: ObservableObject {
       do { request = try .decode(response) } catch {
         // A bad classifier must not break normal conversation or execute partial JSON.
         reset()
-        if Self.looksLikeAction(normalized) { throw ChatActionError.invalid }
+        if Self.looksLikeAction(normalized) || ConversationRouter.isReminderCommand(message) { throw ChatActionError.invalid }
         return nil
       }
     }
     if request.operation == .chat {
-      if Self.looksLikeAction(normalized) { throw ChatActionError.invalid }
+      if Self.looksLikeAction(normalized) || ConversationRouter.isReminderCommand(message) { throw ChatActionError.invalid }
       return nil
     }
     if request.operation == .clarify {
@@ -314,39 +314,39 @@ final class ChatActionSession: ObservableObject {
     private let day: Date
     private let time: DateComponents?
 
+    private static let weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+    private static let weekdayPattern = weekdays.joined(separator: "|")
+    private static let dayPattern = "today|tomorrow|tonight|" + weekdayPattern
     private static let timePattern =
       #"(?:noon|midnight|morning|afternoon|evening|night|tonight|(?:[0-9]{1,2})(?::[0-9]{2})?(?:\s*[ap]\.?m\.?)?)"#
     private static let timeConnector = #"(?:at(?:\s+the)?|in\s+the)"#
 
     init?(_ message: String) {
       let prefix =
-        #"^(?:(?:fibo|please|can you|could you|would you)[,:]?\s+)*(?:remind me|(?:set|add|create|make|schedule)\s+(?:a\s+)?reminder)\s+"#
+        #"^(?:(?:fibo|please|can you|could you|would you|i want you to)[,:]?\s+)*(?:remind me|(?:set|add|create|make|schedule)\s+(?:a\s+)?reminder)"#
       let dayConn = #"(?:(?:for|on)\s+)?"#
+      let day = "(" + Self.dayPattern + ")"
       let clock = Self.timePattern
       let conn = Self.timeConnector
+      let taskConnector = #"(?:\s+(?:to|for|about)\s+|\s*[-–—:]\s*)"#
       let dayTaskTime =
-        prefix + dayConn + #"(today|tomorrow|tonight)\s+(?:to|for|about)\s+(.+?)\s+"# + conn + #"\s+("# + clock + #")[.!?]*$"#
+        prefix + #"\s+"# + dayConn + day + #"\s+(?:to|for|about)\s+(.+?)\s+"# + conn + #"\s+("# + clock + #")[.!?]*$"#
       let dayFirst =
-        prefix + dayConn + #"(today|tomorrow|tonight)(?:\s+"# + conn + #"\s+("# + clock + #"))?\s+(?:to|for|about)\s+(.+?)[.!?]*$"#
+        prefix + #"\s+"# + dayConn + day + #"(?:\s+"# + conn + #"\s+("# + clock + #"))?\s+(?:to|for|about)\s+(.+?)[.!?]*$"#
       let taskFirst =
-        prefix + #"(?:to|for|about)\s+(.+?)\s+"# + dayConn + #"(today|tomorrow|tonight)(?:\s+"# + conn + #"\s+("# + clock + #"))?[.!?]*$"#
+        prefix + taskConnector + #"(.+?)\s+"# + dayConn + day + #"(?:\s+"# + conn + #"\s+("# + clock + #"))?[.!?]*$"#
+      let beforeWeekday = prefix + taskConnector + #"(.+?)\s+before\s+("# + Self.weekdayPattern + #")[.!?]*$"#
       let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
-      if let fields = Self.captures(dayTaskTime, in: text) {
-        day = Self.day(for: fields[0])
-        title = fields[1]
-        time = Self.readTime(fields[2])
+      if let fields = Self.captures(beforeWeekday, in: text),
+         let dayBefore = Calendar.current.date(byAdding: .day, value: -1, to: Self.day(for: fields[1])) {
+        self.init(title: fields[0], day: dayBefore, time: nil)
+      } else if let fields = Self.captures(dayTaskTime, in: text) {
+        self.init(title: fields[1], day: Self.day(for: fields[0]), time: Self.readTime(fields[2]))
       } else if let fields = Self.captures(dayFirst, in: text) {
-        day = Self.day(for: fields[0])
-        title = fields[2]
-        time = fields[1].isEmpty && fields[0].lowercased() == "tonight"
-          ? DateComponents(hour: 20, minute: 0)
-          : Self.readTime(fields[1])
+        self.init(title: fields[2], day: Self.day(for: fields[0]), time: Self.readTime(fields[1], on: fields[0]))
       } else if let fields = Self.captures(taskFirst, in: text) {
-        title = fields[0]
-        day = Self.day(for: fields[1])
-        time = fields[2].isEmpty && fields[1].lowercased() == "tonight"
-          ? DateComponents(hour: 20, minute: 0)
-          : Self.readTime(fields[2])
+        guard !fields[0].trimmingCharacters(in: .whitespaces).lowercased().hasSuffix(" before") else { return nil }
+        self.init(title: fields[0], day: Self.day(for: fields[1]), time: Self.readTime(fields[2], on: fields[1]))
       } else {
         return nil
       }
@@ -359,13 +359,11 @@ final class ChatActionSession: ObservableObject {
     }
 
     init?(dateReply: String, title: String) {
-      let pattern = #"^(?:for\s+|on\s+)?(today|tomorrow|tonight)(?:\s+"# + Self.timeConnector
+      let pattern = #"^(?:for\s+|on\s+)?("# + Self.dayPattern + #")(?:\s+"# + Self.timeConnector
         + #"\s+("# + Self.timePattern + #"))?[.!?]*$"#
       let text = dateReply.trimmingCharacters(in: .whitespacesAndNewlines)
       guard let fields = Self.captures(pattern, in: text) else { return nil }
-      let time = fields[1].isEmpty && fields[0].lowercased() == "tonight"
-        ? DateComponents(hour: 20, minute: 0) : Self.readTime(fields[1])
-      self.init(title: title, day: Self.day(for: fields[0]), time: time)
+      self.init(title: title, day: Self.day(for: fields[0]), time: Self.readTime(fields[1], on: fields[0]))
     }
 
     var timeQuestion: String {
@@ -390,15 +388,24 @@ final class ChatActionSession: ObservableObject {
         scheduleFrequency: "once", notifyUser: true)
     }
 
-    private static func day(for relative: String) -> Date {
+    private static func day(for word: String) -> Date {
       let calendar = Calendar.current
       let today = calendar.startOfDay(for: Date())
-      return relative.lowercased() == "tomorrow"
-        ? calendar.date(byAdding: .day, value: 1, to: today) ?? today : today
+      let normalized = word.lowercased()
+      let daysAhead: Int
+      if let weekdayIndex = weekdays.firstIndex(of: normalized) {
+        let todayIndex = calendar.component(.weekday, from: today) - 1
+        // A named weekday refers to the next occurrence after today.
+        daysAhead = (weekdayIndex - todayIndex + 6) % 7 + 1
+      } else {
+        daysAhead = normalized == "tomorrow" ? 1 : 0
+      }
+      return calendar.date(byAdding: .day, value: daysAhead, to: today) ?? today
     }
 
-    private static func readTime(_ value: String) -> DateComponents? {
+    private static func readTime(_ value: String, on day: String? = nil) -> DateComponents? {
       let text = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if text.isEmpty && day?.lowercased() == "tonight" { return DateComponents(hour: 20, minute: 0) }
       switch text {
       case "morning": return DateComponents(hour: 9, minute: 0)
       case "noon": return DateComponents(hour: 12, minute: 0)

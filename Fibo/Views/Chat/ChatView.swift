@@ -697,8 +697,9 @@ struct ChatView: View {
         let recallRevision = AssistantStore.recallRevision
         let followsDraftIntake = attachmentIDs.isEmpty && ConversationRouter.answersDraftIntake(
             userMessage, after: history.last(where: { $0.role == MessageRole.assistant.rawValue })?.content)
-        let usesPreviousReply = !isLocalReminder && (answersPreviousReply || followsDraftIntake)
-        let canUseConnectors = !isLocalReminder && !usesPreviousReply && attachmentIDs.isEmpty
+        let isReminderCommand = ConversationRouter.isReminderCommand(userMessage)
+        let usesPreviousReply = !isLocalReminder && !isReminderCommand && (answersPreviousReply || followsDraftIntake)
+        let canUseConnectors = !isLocalReminder && !isReminderCommand && !usesPreviousReply && attachmentIDs.isEmpty
         let driveRequest = canUseConnectors ? DriveReadRequest(userMessage) : nil
         let gmailRequest = canUseConnectors && driveRequest == nil ? GmailReadRequest(userMessage) : nil
         followUpGeneration = nil
@@ -728,7 +729,7 @@ struct ChatView: View {
                 } else if ConversationRouter.isDayPlanRequest(userMessage) {
                     accumulated = try AssistantStore.dayPlanReply(in: modelContext)
                 } else if allowChatActions, !usesPreviousReply, gmailRequest == nil, driveRequest == nil, attachmentIDs.isEmpty,
-                          isLocalReminder || !ConversationRouter.isExplicitSearchRequest(userMessage),
+                          isLocalReminder || isReminderCommand || !ConversationRouter.isExplicitSearchRequest(userMessage),
                           let reply = try await actions.respond(to: userMessage, in: modelContext, planner: { prompt, message in
                     try await LLMService.activeProvider.complete(
                         systemPrompt: prompt, userMessage: message, history: [])
@@ -762,7 +763,7 @@ struct ChatView: View {
                             since: nil,
                             minimumScore: 0.75)
                     }
-                    let shouldTryOnlineSearch = !usesPreviousReply && !simpleMath && !privateSourceTurn && !PrivacyPolicy.isStrict && attachmentIDs.isEmpty && !localFulfilled && (
+                    let shouldTryOnlineSearch = !usesPreviousReply && !isReminderCommand && !simpleMath && !privateSourceTurn && !PrivacyPolicy.isStrict && attachmentIDs.isEmpty && !localFulfilled && (
                         explicitSearch || (!writingTurn && (needsLive || route == .general || (route == .followUp && !personalFollowUp)))
                     )
                     if shouldTryOnlineSearch {

@@ -1681,6 +1681,48 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(explicit?.text.contains("confirm") == true)
     }
 
+    func testWeekdayReminderCommandsFromTestFlightStayLocalAndRequireConfirmation() async throws {
+        let db = try container()
+        let context = db.mainContext
+        RAGService.shared.configure(modelContext: context)
+        let session = ChatActionSession()
+        let noPlanner: ChatActionSession.Planner = { _, _ in
+            XCTFail("Weekday reminders should parse without the model")
+            throw ChatActionError.invalid
+        }
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let nextThursday = try XCTUnwrap(calendar.nextDate(
+            after: today, matching: DateComponents(hour: 0, weekday: 5), matchingPolicy: .nextTime))
+        let dayBefore = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: nextThursday))
+        let deadlineRequest = "Remind me - gift cash before Thursday"
+        XCTAssertTrue(session.handlesLocalReminder(deadlineRequest))
+        let deadline = try await session.respond(to: deadlineRequest, in: context, planner: noPlanner)
+        XCTAssertTrue(deadline?.text.contains("What time on \(dayBefore.formatted(.dateTime.weekday(.wide).month().day()))") == true)
+        XCTAssertTrue(deadline?.text.contains("gift cash") == true)
+        XCTAssertTrue(try AssistantStore.records(in: context).isEmpty)
+
+        let weekdayRequest = "I want you to remind me  on Wednesday about gift cash"
+        XCTAssertTrue(session.handlesLocalReminder(weekdayRequest))
+        let weekday = try await session.respond(to: weekdayRequest, in: context, planner: noPlanner)
+        let nextWednesday = try XCTUnwrap(calendar.nextDate(
+            after: today, matching: DateComponents(hour: 0, weekday: 4), matchingPolicy: .nextTime))
+        XCTAssertTrue(weekday?.text.contains("What time on \(nextWednesday.formatted(.dateTime.weekday(.wide).month().day()))") == true)
+        let preview = try await session.respond(to: "3 PM", in: context, planner: noPlanner)
+        XCTAssertTrue(preview?.text.contains("gift cash") == true)
+        XCTAssertTrue(preview?.text.contains("Nothing has changed yet") == true)
+        XCTAssertTrue(try AssistantStore.records(in: context).isEmpty)
+
+        let confirmation = try await session.respond(to: "yes", in: context, planner: noPlanner)
+        XCTAssertEqual(confirmation?.didPerformAction, true)
+        let saved = try XCTUnwrap(AssistantStore.records(in: context).first)
+        let due = try XCTUnwrap(saved.dueDate)
+        XCTAssertEqual(saved.title, "gift cash")
+        XCTAssertTrue(calendar.isDate(due, inSameDayAs: nextWednesday))
+        XCTAssertEqual(calendar.component(.hour, from: due), 15)
+        XCTAssertEqual(saved.schedule?.notifyUser, true)
+    }
+
     func testChatActionCreatesScheduledTaskAfterConfirmation() async throws {
         let db = try container(), session = ChatActionSession()
         RAGService.shared.configure(modelContext: db.mainContext)

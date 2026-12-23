@@ -42,6 +42,9 @@ check(GmailReadRequest("Check my inbox about rent")?.isInboxOverview == false, "
 check(ConversationRouter.isSimpleMathQuery("15 * 4"), "bare arithmetic expression recognized")
 check(!ConversationRouter.isSimpleMathQuery("What time is it?"), "clock question isn't arithmetic")
 check(!ConversationRouter.isSimpleMathQuery("Remind me tomorrow at 3 PM"), "reminder isn't arithmetic")
+check(ConversationRouter.isActionRequest("I want you to remind me on Wednesday about gift cash"),
+      "conversational reminder commands are actions")
+check(!ConversationRouter.isReminderCommand("How do I set a reminder?"), "reminder help is not a command")
 check(ConversationRouter.directReply(for: "What day of the week is it?")?.hasPrefix("Today is ") == true, "weekday comes from device")
 check(ConversationRouter.directReply(for: "What time is it right now?")?.hasSuffix("on your device.") == true, "clock comes from device")
 check(ConversationRouter.fallbackSearchQuery(from: "Search Wikipedia for Ada Lovelace") == "ada lovelace", "fallback strips wiki prefix")

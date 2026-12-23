@@ -375,12 +375,20 @@ enum ConversationRouter {
         return String(unquoted)
     }
 
+    static func isReminderCommand(_ message: String) -> Bool {
+        let text = normalizedTokens(message).joined(separator: " ")
+        return text.range(
+            of: #"^(?:(?:fibo|please|can you|could you|would you|i want you to) )*(?:remind me|(?:set|add|create|make|schedule) (?:a )?reminder)(?: |$)"#,
+            options: .regularExpression) != nil
+    }
+
     static func isActionRequest(_ message: String) -> Bool {
         let text = normalizedTokens(message).joined(separator: " ")
         let verbs = ["add", "save", "remember", "journal", "log", "create", "update", "edit", "delete", "remove", "forget", "mark", "list", "show", "remind", "schedule", "set"]
         let words = Set(normalizedTokens(message))
         let records: Set<String> = ["skill", "skills", "journal", "journals", "entry", "entries", "memory", "memories", "goal", "goals", "task", "tasks", "profile", "education", "experience", "certification", "certifications", "reminder", "reminders", "routine", "routines"]
-        return ["remember ", "journal ", "delete ", "remove ", "forget ", "mark ", "update ", "edit ", "remind ", "schedule "].contains(where: text.hasPrefix)
+        return isReminderCommand(message)
+            || ["remember ", "journal ", "delete ", "remove ", "forget ", "mark ", "update ", "edit ", "remind ", "schedule "].contains(where: text.hasPrefix)
             || (!words.isDisjoint(with: verbs) && (!words.isDisjoint(with: records) || words.contains("my")))
     }
 

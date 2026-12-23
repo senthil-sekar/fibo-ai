@@ -409,6 +409,32 @@ final class FiboUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Cancelled. Nothing changed."].waitForExistence(timeout: 5))
     }
 
+    func testChatHandlesWeekdayReminderPhrasingWithoutAModel() {
+        let app = launchLocalApp()
+        let field = app.textFields["Ask me anything..."]
+        let send = app.buttons["arrow.up.circle.fill"]
+
+        func submit(_ message: String) {
+            field.tap()
+            field.typeText(message)
+            XCTAssertTrue(send.isEnabled)
+            send.tap()
+        }
+
+        let timeQuestions = app.staticTexts.containing(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@", "What time on", "gift cash"))
+        submit("Remind me - gift cash before Thursday")
+        XCTAssertTrue(timeQuestions.element(boundBy: 0).waitForExistence(timeout: 5))
+        submit("I want you to remind me  on Wednesday about gift cash")
+        XCTAssertTrue(timeQuestions.element(boundBy: 1).waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Web sources"].exists)
+
+        submit("3 PM")
+        XCTAssertTrue(app.buttons["ChatFollowUp-Confirm"].waitForExistence(timeout: 5))
+        app.buttons["ChatFollowUp-Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["Cancelled. Nothing changed."].waitForExistence(timeout: 5))
+    }
+
     func testChatReminderClarifiesTimeWithoutAModel() {
         let app = launchLocalApp()
         let field = app.textFields["Ask me anything..."]
