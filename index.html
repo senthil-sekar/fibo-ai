@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fibo — Your on-device personal assistant for iPhone</title>
+<meta name="description" content="Turn a conversation into a reminder, find a saved detail, or ask about a document. Fibo runs its AI on your iPhone.">
+<link rel="canonical" href="https://senthil-sekar.github.io/fibo-ai/">
+<link rel="icon" href="./assets/icon.png">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header><a class="brand" href="./"><img src="./assets/icon.png" alt="" width="40" height="40">Fibo</a><nav aria-label="Main"><a href="./privacy-policy/">Privacy</a> <a href="./support/">Support</a> <a href="./terms/">Terms</a></nav></header>
+<main>
+
+<section class="hero">
+  <div class="intro">
+    <p class="eyebrow">Personal AI for iPhone</p>
+    <h1>A little help<br> remembering<br> <em>the little things.</em></h1>
+    <p>Talk to Fibo to save a thought, find a detail in a document, or set a reminder. The AI runs on your iPhone, even offline.</p>
+    <a class="button" href="#start">Get started <span>↓</span></a>
+    <a class="more" href="privacy-policy/">How privacy works</a>
+  </div>
+  <div class="demo">
+    <div class="orbit" aria-hidden="true"></div>
+    <div class="chat">
+      <div class="name"><img src="assets/drift.png" alt="" width="54" height="54">Fibo</div>
+      <div id="exchange" aria-live="polite" aria-atomic="true">
+        <p class="ask">Remind me tomorrow to water the plants.</p>
+        <p class="answer">What time tomorrow should I remind you?</p>
+        <p class="ask">At 9 AM.</p>
+        <p class="answer"><strong>Water the plants</strong><br>Tomorrow at 9 AM<br>Should I save this reminder?</p>
+      </div>
+      <div class="examples" role="group" aria-label="Sample conversations">
+        <button aria-pressed="true">Reminder</button><button aria-pressed="false">Memory</button><button aria-pressed="false">Document</button>
+      </div>
+    </div>
+    <small>Sample conversation</small>
+  </div>
+</section>
+<section id="start">
+  <div class="friends"><img src="assets/drift.png" alt="" width="66" height="66"><img src="assets/sprout.png" alt="" width="66" height="66"><img src="assets/ember.png" alt="" width="66" height="66"><img src="assets/nimbus.png" alt="" width="66" height="66"><img src="assets/ripple.png" alt="" width="66" height="66"><img src="assets/pebble.png" alt="" width="66" height="66"><img src="assets/pip.png" alt="" width="66" height="66"></div>
+  <h2>Start with a conversation</h2>
+  <p>Fibo is in beta. If you have a TestFlight invitation, install Fibo on your iPhone. Open Settings, choose Browse Models, and download a model over Wi-Fi. You can get started without an account.</p>
+  <p>Try “Help me plan my day.” Find upcoming tasks in <strong>Today</strong> and revisit saved notes in <strong>Library</strong>. Fibo shows you a preview before it saves a reminder.</p>
+  <a href="support/">Get help with setup →</a>
+</section>
+<section class="connections">
+  <h2>Choose what Fibo can see</h2>
+  <p>Strict Local is on by default. It blocks web and connected-account lookups. Turn it off to use online features. Google connections are optional and currently limited to approved testers.</p>
+  <div class="columns">
+    <div><h3>Gmail</h3><p>Ask “What needs a reply?” Fibo uses read-only access to search your mailbox and summarize messages on your phone. It cannot send or change email.</p></div>
+    <div><h3>Google Drive</h3><p>Ask “When is my flight?” Fibo can search across your Drive and read matching files. If a personal question has no local match, Fibo may check connected Drive automatically. It cannot edit your files.</p></div>
+  </div>
+  <p>Disconnect either service in Settings. Read the <a href="privacy-policy/">privacy policy</a> for details about saved answers, web search and deleting data.</p>
+</section>
+<script src="examples.js"></script>
+</main>
+<footer><span>Fibo by Senthil Sekar</span><nav aria-label="Footer"><a href="./privacy-policy/">Privacy</a> <a href="./support/">Support</a> <a href="./terms/">Terms</a><a href="https://github.com/senthil-sekar/fibo-ai">GitHub ↗</a></nav></footer>
+</body>
+</html>
