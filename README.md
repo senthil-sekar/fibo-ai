@@ -27,7 +27,7 @@ Pick a lightweight, code-drawn vector companion in **Settings → Appearance →
     <td align="center"><img src="docs/avatars/ripple.png" alt="Ripple" width="84" height="84"/><br/><strong>Ripple</strong><br/>Teal</td>
     <td align="center"><img src="docs/avatars/pebble.png" alt="Pebble" width="84" height="84"/><br/><strong>Pebble</strong><br/>Indigo</td>
     <td align="center"><img src="docs/avatars/pip.png" alt="Pip" width="84" height="84"/><br/><strong>Pip</strong><br/>Berry</td>
-    <td align="center"><em>Zero extra image RAM across all 7 companions.</em></td>
+    <td align="center"></td>
   </tr>
 </table>
 
