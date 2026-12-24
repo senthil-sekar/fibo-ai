@@ -74,6 +74,8 @@ struct PrivacyPolicyView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(FiboBackdrop())
         .navigationTitle("Privacy Policy")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -160,6 +162,8 @@ struct SupportView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(FiboBackdrop())
         .navigationTitle("Support")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -258,6 +262,8 @@ struct ThirdPartyLicensesView: View {
             noticeSection("Optional Online Search", items: Self.searchNotices)
             noticeSection("Open-Source Libraries", items: Self.packageNotices)
         }
+        .scrollContentBackground(.hidden)
+        .background(FiboBackdrop())
         .navigationTitle("Third-Party Licenses")
         .navigationBarTitleDisplayMode(.inline)
     }

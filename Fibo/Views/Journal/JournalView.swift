@@ -47,6 +47,8 @@ struct JournalView: View {
                     journalList
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(FiboBackdrop())
             .navigationTitle("Journal")
             .searchable(text: $searchText, prompt: "Search entries...")
             .safeAreaInset(edge: .bottom) {

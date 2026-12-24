@@ -53,6 +53,8 @@ struct ProfileView: View {
                     itemsList
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(FiboBackdrop())
             .navigationTitle("Profile")
             .safeAreaInset(edge: .bottom) {
                 if let deletionError { Text(deletionError).foregroundStyle(.red).padding() }

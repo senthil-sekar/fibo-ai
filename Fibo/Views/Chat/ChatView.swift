@@ -304,6 +304,8 @@ struct ChatView: View {
         isReadingSources = false
         isSearchingWeb = false
         isMacInputFocused = false
+        composer.isFocused = false
+        composer.isMacFocused = false
     }
 
     private func importSelectedPhotos(_ items: [PhotosPickerItem]) {
@@ -942,6 +944,8 @@ struct ChatView: View {
         if suggestion == nil { inputText = "" }
         isInputFocused = false
         isMacInputFocused = false
+        composer.isFocused = false
+        composer.isMacFocused = false
 
         // Conversation history (prior turns) before we append the new message.
         let conversationSummary = ConversationMemoryAgent.summary(for: currentConversation, before: messages[...])

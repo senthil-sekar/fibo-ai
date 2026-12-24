@@ -42,6 +42,7 @@ struct JournalEntryView: View {
                 }
                 .padding()
             }
+            .background(FiboBackdrop())
             .navigationTitle("Entry")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

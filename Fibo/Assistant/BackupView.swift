@@ -53,6 +53,8 @@ struct BackupView: View {
             }
             if let status { Section { Text(status).textSelection(.enabled) } }
         }
+        .scrollContentBackground(.hidden)
+        .background(FiboBackdrop())
         .navigationTitle("Backup and restore")
         .fileExporter(
             isPresented: $exporting, document: document, contentType: .data,

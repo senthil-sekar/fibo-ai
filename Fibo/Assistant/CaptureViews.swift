@@ -68,6 +68,8 @@ struct SourcePickerView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(FiboBackdrop())
             .navigationTitle("Sources (\(selection.count)/8)")
             .searchable(text: $search)
             .toolbar { Button("Done") { dismiss() } }
@@ -98,6 +100,7 @@ struct SourceDetailView: View {
                 Text(text).textSelection(.enabled)
             }.frame(maxWidth: .infinity, alignment: .leading).padding()
         }
+        .background(FiboBackdrop())
         .navigationTitle("Source")
         .task {
             excluded = AssistantStore.excludedIDs(in: context).contains(reference.documentId)
@@ -241,6 +244,8 @@ struct WorkflowComposerView: View {
                 if service.isRunning { ProgressView("Creating draft…") }
                 if let error { Text(error).foregroundStyle(.red) }
             }
+            .scrollContentBackground(.hidden)
+            .background(FiboBackdrop())
             .navigationTitle("Review workflow")
             .toolbar { Button("Done") { dismiss() }.disabled(service.isRunning) }
             .sheet(isPresented: $showSources) { SourcePickerView(selection: $references) }

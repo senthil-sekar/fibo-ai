@@ -42,6 +42,8 @@ struct DriveView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(FiboBackdrop())
         .navigationTitle("Google Drive")
         .navigationBarTitleDisplayMode(.inline)
         .alert("Error", isPresented: $showingError) {

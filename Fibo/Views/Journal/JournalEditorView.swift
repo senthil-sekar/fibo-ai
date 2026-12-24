@@ -183,6 +183,8 @@ struct JournalEditorView: View {
                     Toggle("Add to Favorites", isOn: $isFavorite)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(FiboBackdrop())
             .navigationTitle(isNewEntry ? "New Entry" : "Edit Entry")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

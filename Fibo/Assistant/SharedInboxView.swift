@@ -44,6 +44,8 @@ struct SharedInboxView: View {
             if importing { ProgressView("Importing on this device…") }
             if let error { Text(error).foregroundStyle(.red) }
         }
+        .scrollContentBackground(.hidden)
+        .background(FiboBackdrop())
         .navigationTitle("Shared inbox")
         .onAppear(perform: reload)
         .refreshable { reload() }

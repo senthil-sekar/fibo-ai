@@ -59,6 +59,118 @@ extension EnvironmentValues {
     }
 }
 
+// MARK: - Shared Visual System
+struct FiboBackdrop: View {
+    @Environment(\.fiboPalette) private var palette
+
+    var body: some View {
+        ZStack {
+            Color(uiColor: .systemGroupedBackground)
+            RadialGradient(
+                colors: [palette.accent.opacity(0.11), .clear],
+                center: .topLeading,
+                startRadius: 20,
+                endRadius: 420
+            )
+            RadialGradient(
+                colors: [palette.accent.opacity(0.08), .clear],
+                center: .bottomTrailing,
+                startRadius: 10,
+                endRadius: 380
+            )
+        }
+        .ignoresSafeArea()
+    }
+}
+
+struct FiboCard<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16)
+                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+            )
+            .shadow(color: .black.opacity(0.03), radius: 4, y: 1)
+    }
+}
+
+struct FiboIconTile: View {
+    @Environment(\.fiboPalette) private var palette
+    let icon: String
+    var tint: Color? = nil
+
+    var body: some View {
+        let color = tint ?? palette.accent
+        ZStack {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(color.opacity(0.12))
+                .frame(width: 36, height: 36)
+            Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(color)
+        }
+    }
+}
+
+struct FiboSectionGroup<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title.uppercased())
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+            VStack(spacing: 10) {
+                content()
+            }
+        }
+    }
+}
+
+struct FiboCardRow: View {
+    let icon: String
+    let title: String
+    let subtitle: String?
+    var tint: Color? = nil
+    var trailingCheck: Bool = false
+
+    var body: some View {
+        FiboCard {
+            HStack(spacing: 12) {
+                FiboIconTile(icon: icon, tint: tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                Spacer(minLength: 8)
+                if trailingCheck {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.green)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.modelContext) private var modelContext
@@ -81,6 +193,7 @@ struct ContentView: View {
 @MainActor
 final class ChatComposerState: ObservableObject {
     @Published var text = ""
+    @Published var isFocused = false
     @Published var isMacFocused = false
     @Published var isLoading = false
     @Published var isFollowUpGenerating = false
@@ -97,6 +210,8 @@ final class ChatComposerState: ObservableObject {
     var onToggleVoice: () -> Void = {}
     var onChooseFiles: () -> Void = {}
     var onPickPhotos: () -> Void = {}
+
+    var isEditing: Bool { isFocused || isMacFocused }
 
     static var usesNativeBottomAccessory: Bool {
         #if compiler(>=6.2)
@@ -150,13 +265,13 @@ private struct NativeTabBarAccessoryModifier: ViewModifier {
         #if compiler(>=6.2)
         if #available(iOS 26.1, *) {
             content
-                .tabBarMinimizeBehavior(.onScrollDown)
+                .tabBarMinimizeBehavior(composer.isEditing && isEnabled ? .never : .onScrollDown)
                 .tabViewBottomAccessory(isEnabled: isEnabled) {
                     NativeChatBottomAccessory(composer: composer, palette: palette)
                 }
         } else if #available(iOS 26.0, *) {
             content
-                .tabBarMinimizeBehavior(.onScrollDown)
+                .tabBarMinimizeBehavior(composer.isEditing && isEnabled ? .never : .onScrollDown)
         } else {
             content
         }
@@ -174,32 +289,30 @@ private struct NativeChatBottomAccessory: View {
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     @FocusState private var isFocused: Bool
 
-    private var isInline: Bool { placement == .inline }
+    private var isInline: Bool { placement == .inline && !composer.isEditing }
 
     var body: some View {
-        HStack(spacing: isInline ? 6 : 8) {
-            if !isInline {
-                Menu {
-                    Button("Choose files", systemImage: "folder") { composer.onChooseFiles() }
-                        .disabled(composer.attachmentCount >= 4)
-                    Button("Photo Library", systemImage: "photo") { composer.onPickPhotos() }
-                        .disabled(composer.attachmentCount >= 4)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                        .frame(width: 32, height: 32)
-                        .background(palette.accent.opacity(0.12), in: Circle())
-                }
-                .accessibilityLabel("Attach files")
-                .disabled(composer.isLoading || composer.isImportingAttachments)
+        HStack(spacing: isInline ? 5 : 8) {
+            Menu {
+                Button("Choose files", systemImage: "folder") { composer.onChooseFiles() }
+                    .disabled(composer.attachmentCount >= 4)
+                Button("Photo Library", systemImage: "photo") { composer.onPickPhotos() }
+                    .disabled(composer.attachmentCount >= 4)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: isInline ? 14 : 16, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+                    .frame(width: isInline ? 28 : 32, height: isInline ? 28 : 32)
+                    .background(palette.accent.opacity(0.12), in: Circle())
             }
+            .accessibilityLabel("Attach files")
+            .disabled(composer.isLoading || composer.isImportingAttachments)
 
             Button(action: composer.onToggleVoice) {
                 Image(systemName: composer.isRecording ? "mic.fill" : "mic")
-                    .font(.system(size: isInline ? 15 : 16, weight: .semibold))
+                    .font(.system(size: isInline ? 14 : 16, weight: .semibold))
                     .foregroundStyle(composer.isRecording ? .red : palette.accent)
-                    .frame(width: isInline ? 30 : 32, height: isInline ? 30 : 32)
+                    .frame(width: isInline ? 28 : 32, height: isInline ? 28 : 32)
                     .background(
                         composer.isRecording ? Color.red.opacity(0.14) : palette.accent.opacity(0.12),
                         in: Circle()
@@ -246,6 +359,13 @@ private struct NativeChatBottomAccessory: View {
         }
         .padding(.horizontal, isInline ? 6 : 8)
         .padding(.vertical, isInline ? 4 : 6)
+        .onChange(of: isFocused) { _, focused in
+            if composer.isFocused != focused {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    composer.isFocused = focused
+                }
+            }
+        }
     }
 }
 #endif

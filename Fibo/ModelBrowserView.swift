@@ -82,6 +82,7 @@ struct ModelBrowserView: View {
                 .padding(.bottom, 24)
             }
         }
+        .background(FiboBackdrop())
         .navigationTitle("On-Device Models")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(
@@ -392,6 +393,8 @@ struct InferenceSettingsView: View {
                 )
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(FiboBackdrop())
         .navigationTitle("Advanced Inference")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: config) { _, updated in

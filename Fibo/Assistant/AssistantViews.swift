@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct TodayView: View {
+    @Environment(\.fiboPalette) private var palette
     @Environment(\.modelContext) private var context
     @Query(sort: \AssistantRecord.updatedAt, order: .reverse) private var records: [AssistantRecord]
     @State private var refreshed = Date()
@@ -15,90 +16,141 @@ struct TodayView: View {
     }
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Label(
-                        PrivacyPolicy.isStrict
-                            ? "Strict Local · AI on this device" : "Connected · AI on this device",
-                        systemImage: PrivacyPolicy.isStrict ? "lock.shield" : "network")
-                    Text("Updated \(refreshed.formatted(date: .abbreviated, time: .shortened))").font(
-                        .caption
-                    ).foregroundStyle(.secondary)
-                    if !RAGService.shared.isReady {
-                        NavigationLink("Set up an on-device model") { ModelBrowserView() }
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 18) {
+                    statusCard
+
+                    FiboSectionGroup(title: "Due and overdue") {
+                        let due = tasks.filter { AssistantRules.isDue($0.dueDate, now: refreshed) }
+                        if due.isEmpty {
+                            emptyRow(icon: "checkmark.circle", text: "No confirmed deadlines due today.")
+                        } else {
+                            ForEach(due) { record in taskRow(record) }
+                        }
                     }
-                }
-                Section("Due and overdue") {
-                    let due = tasks.filter { AssistantRules.isDue($0.dueDate, now: refreshed) }
-                    if due.isEmpty { Text("No confirmed deadlines due today.").foregroundStyle(.secondary) }
-                    ForEach(due) { record in taskRow(record) }
-                }
-                if !scheduledRecords.isEmpty {
-                    Section("Scheduled") {
-                        ForEach(scheduledRecords) { record in
-                            NavigationLink {
-                                RecordDetailView(record: record)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack {
-                                        Text(record.title)
-                                        Spacer()
-                                        if record.schedule?.isDueToRun(now: refreshed) == true {
-                                            Text("Due")
-                                                .font(.caption2.weight(.semibold))
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(.blue.opacity(0.15), in: Capsule())
+
+                    if !scheduledRecords.isEmpty {
+                        FiboSectionGroup(title: "Scheduled") {
+                            ForEach(scheduledRecords) { record in
+                                NavigationLink {
+                                    RecordDetailView(record: record)
+                                } label: {
+                                    FiboCard {
+                                        HStack(spacing: 12) {
+                                            FiboIconTile(icon: "calendar.badge.clock")
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                HStack(spacing: 6) {
+                                                    Text(record.title)
+                                                        .font(.subheadline.weight(.semibold))
+                                                        .foregroundStyle(.primary)
+                                                    if record.schedule?.isDueToRun(now: refreshed) == true {
+                                                        Text("Due")
+                                                            .font(.caption2.weight(.semibold))
+                                                            .foregroundStyle(palette.accent)
+                                                            .padding(.horizontal, 6)
+                                                            .padding(.vertical, 2)
+                                                            .background(palette.accent.opacity(0.14), in: Capsule())
+                                                    }
+                                                }
+                                                if let summary = record.schedule?.summaryText {
+                                                    Text(summary).font(.caption).foregroundStyle(.secondary)
+                                                }
+                                            }
+                                            Spacer(minLength: 8)
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.tertiary)
                                         }
                                     }
-                                    if let summary = record.schedule?.summaryText {
-                                        Text(summary).font(.caption).foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            if scheduledRecords.contains(where: { $0.kind == "workflow" && $0.schedule?.isDueToRun(now: refreshed) == true }) {
+                                Button {
+                                    runningSchedules = true
+                                    Task {
+                                        _ = await LocalScheduleService.runDueSchedules(in: context, allowGeneration: true)
+                                        refreshed = Date()
+                                        runningSchedules = false
+                                    }
+                                } label: {
+                                    Label(runningSchedules ? "Running due routines…" : "Run due routines now", systemImage: "play.circle.fill")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(palette.accent)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .background(palette.accent.opacity(0.11), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(runningSchedules)
+                            }
+                        }
+                    }
+
+                    FiboSectionGroup(title: "Next steps") {
+                        let upcoming = Array(tasks.filter { !AssistantRules.isDue($0.dueDate, now: refreshed) }.prefix(10))
+                        if upcoming.isEmpty {
+                            emptyRow(icon: "sparkles", text: "Ask Fibo in Chat to add a task or reminder.")
+                        } else {
+                            ForEach(upcoming) { record in taskRow(record) }
+                        }
+                    }
+
+                    FiboSectionGroup(title: "Goals") {
+                        let activeGoals = records.filter { $0.kind == "goal" && !$0.isCompleted }
+                        if activeGoals.isEmpty {
+                            emptyRow(icon: "target", text: "Ask Fibo in Chat to set a goal.")
+                        } else {
+                            ForEach(activeGoals) { goal in
+                                NavigationLink {
+                                    RecordDetailView(record: goal)
+                                } label: {
+                                    let steps = records.filter { $0.kind == "task" && $0.parentID == goal.id }
+                                    let completed = steps.filter(\.isCompleted).count
+                                    FiboCard {
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            HStack(spacing: 12) {
+                                                FiboIconTile(icon: "target")
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(goal.title)
+                                                        .font(.subheadline.weight(.semibold))
+                                                        .foregroundStyle(.primary)
+                                                    Text("\(completed) of \(steps.count) steps complete")
+                                                        .font(.caption)
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                                Spacer(minLength: 8)
+                                                Image(systemName: "chevron.right")
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                            if !steps.isEmpty {
+                                                ProgressView(value: Double(completed), total: Double(steps.count))
+                                                    .tint(palette.accent)
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                        }
-                        if scheduledRecords.contains(where: { $0.kind == "workflow" && $0.schedule?.isDueToRun(now: refreshed) == true }) {
-                            Button(runningSchedules ? "Running due routines…" : "Run due routines now", systemImage: "play.circle") {
-                                runningSchedules = true
-                                Task {
-                                    _ = await LocalScheduleService.runDueSchedules(in: context, allowGeneration: true)
-                                    refreshed = Date()
-                                    runningSchedules = false
-                                }
-                            }.disabled(runningSchedules)
-                        }
-                    }
-                }
-                Section("Next steps") {
-                    let upcoming = Array(tasks.filter { !AssistantRules.isDue($0.dueDate, now: refreshed) }.prefix(10))
-                    if upcoming.isEmpty {
-                        Text("Ask Fibo in Chat to add a task or reminder.").foregroundStyle(.secondary)
-                    }
-                    ForEach(upcoming) {
-                        record in taskRow(record)
-                    }
-                }
-                Section("Goals") {
-                    let activeGoals = records.filter { $0.kind == "goal" && !$0.isCompleted }
-                    if activeGoals.isEmpty {
-                        Text("Ask Fibo in Chat to set a goal.").foregroundStyle(.secondary)
-                    }
-                    ForEach(activeGoals) { goal in
-                        NavigationLink {
-                            RecordDetailView(record: goal)
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text(goal.title).font(.headline)
-                                let steps = records.filter { $0.kind == "task" && $0.parentID == goal.id }
-                                Text("\(steps.filter(\.isCompleted).count) of \(steps.count) steps complete").font(
-                                    .caption
-                                ).foregroundStyle(.secondary)
+                                .buttonStyle(.plain)
                             }
                         }
                     }
+
+                    if let error {
+                        FiboCard {
+                            Label(error, systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    }
                 }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
+                .frame(maxWidth: 540)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+                .frame(maxWidth: .infinity)
             }
+            .background(FiboBackdrop())
             .navigationTitle("Today")
             .refreshable {
                 _ = await LocalScheduleService.runDueSchedules(in: context, allowGeneration: true)
@@ -111,38 +163,117 @@ struct TodayView: View {
                     refreshed = Date()
                 }
             }
-            .toolbar { Button("Settings", systemImage: "gear") { showingSettings = true } }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.body.weight(.medium))
+                    }
+                    .accessibilityLabel("Settings")
+                }
+            }
             .sheet(isPresented: $showingSettings) { SettingsView() }
         }
     }
+
+    private var statusCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            FiboCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 12) {
+                        FiboIconTile(
+                            icon: PrivacyPolicy.isStrict ? "lock.shield.fill" : "globe",
+                            tint: PrivacyPolicy.isStrict ? .green : palette.accent
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(
+                                PrivacyPolicy.isStrict
+                                    ? "Strict Local · AI on this device" : "Connected · AI on this device"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            Text("Updated \(refreshed.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    if !RAGService.shared.isReady {
+                        NavigationLink("Set up an on-device model") {
+                            ModelBrowserView()
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity)
+                        .background(palette.accent.opacity(0.11), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+            }
+        }
+    }
+
+    private func emptyRow(icon: String, text: String) -> some View {
+        FiboCard {
+            HStack(spacing: 12) {
+                FiboIconTile(icon: icon, tint: .secondary)
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
     private func taskRow(_ record: AssistantRecord) -> some View {
-        HStack {
-            Button {
-                record.isCompleted = true
-                record.updatedAt = Date()
-                Task {
-                    do { try await AssistantStore.save(record, in: context) } catch {
-                        self.error = error.localizedDescription
+        FiboCard {
+            HStack(spacing: 12) {
+                Button {
+                    record.isCompleted = true
+                    record.updatedAt = Date()
+                    Task {
+                        do { try await AssistantStore.save(record, in: context) } catch {
+                            self.error = error.localizedDescription
+                        }
+                    }
+                } label: {
+                    Image(systemName: "circle")
+                        .font(.title3)
+                        .foregroundStyle(palette.accent)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Complete \(record.title)")
+
+                NavigationLink {
+                    RecordDetailView(record: record)
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(record.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            if let due = record.dueDate {
+                                Text(due.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
                     }
                 }
-            } label: {
-                Image(systemName: "circle").font(.title2)
-            }.buttonStyle(.borderless).accessibilityLabel("Complete \(record.title)")
-            NavigationLink {
-                RecordDetailView(record: record)
-            } label: {
-                VStack(alignment: .leading) {
-                    Text(record.title)
-                    if let due = record.dueDate {
-                        Text(due.formatted()).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
+                .buttonStyle(.plain)
             }
         }
     }
 }
 
 struct AssistantLibraryView: View {
+    @Environment(\.fiboPalette) private var palette
     @Environment(\.modelContext) private var context
     @Query(sort: \AssistantRecord.updatedAt, order: .reverse) private var records: [AssistantRecord]
     @Query(sort: \DriveDocument.modifiedTime, order: .reverse) private var documents: [DriveDocument]
@@ -158,72 +289,154 @@ struct AssistantLibraryView: View {
     ]
     var body: some View {
         NavigationStack {
-            List {
-                Section("Collections") {
-                    NavigationLink {
-                        JournalView()
-                    } label: {
-                        Label("Journal", systemImage: "book.fill")
-                    }
-                    NavigationLink {
-                        ProfileView()
-                    } label: {
-                        Label("Profile", systemImage: "person.fill")
-                    }
-                    NavigationLink {
-                        SharedInboxView()
-                    } label: {
-                        Label("Shared captures", systemImage: "tray.and.arrow.down")
-                    }
-                }
-                Section {
-                    Picker("Show", selection: $filter) { ForEach(filters, id: \.self) { Text($0) } }
-                    if importing { ProgressView("Saving and reading on this device…") }
-                    if let error { Text(error).foregroundStyle(.red) }
-                    ForEach(records.filter(matches)) { record in
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 18) {
+                    FiboSectionGroup(title: "Collections") {
                         NavigationLink {
-                            RecordDetailView(record: record)
+                            JournalView()
                         } label: {
-                            Label {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(record.title).strikethrough(record.isCompleted)
-                                    Text(
-                                        record.recordKind.title + (record.isConfirmed ? "" : " · needs confirmation")
-                                    )
-                                    .font(.caption).foregroundStyle(.secondary)
+                            FiboCardRow(icon: "book.fill", title: "Journal", subtitle: "Entries, reflections & tags")
+                        }
+                        .buttonStyle(.plain)
+
+                        NavigationLink {
+                            ProfileView()
+                        } label: {
+                            FiboCardRow(icon: "person.fill", title: "Profile", subtitle: "Skills, experience & education")
+                        }
+                        .buttonStyle(.plain)
+
+                        NavigationLink {
+                            SharedInboxView()
+                        } label: {
+                            FiboCardRow(icon: "tray.and.arrow.down.fill", title: "Shared captures", subtitle: "Review files & links sent to Fibo")
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(filters, id: \.self) { option in
+                                    let active = filter == option
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.15)) { filter = option }
+                                    } label: {
+                                        Text(option)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(active ? .white : .primary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .background(
+                                                active ? AnyShapeStyle(palette.fill) : AnyShapeStyle(Color(uiColor: .secondarySystemGroupedBackground)),
+                                                in: Capsule()
+                                            )
+                                            .overlay(
+                                                Capsule().strokeBorder(Color.primary.opacity(active ? 0 : 0.08), lineWidth: 0.5)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                            } icon: {
-                                Image(systemName: record.recordKind.icon)
+                            }
+                            .padding(.horizontal, 2)
+                        }
+
+                        if importing {
+                            FiboCard {
+                                HStack(spacing: 10) {
+                                    ProgressView()
+                                    Text("Saving and reading on this device…")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
-                    }
-                    if filter == "All" || filter == "Documents" {
-                        ForEach(
-                            documents.filter {
+                        if let error {
+                            FiboCard {
+                                Label(error, systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+
+                        let matchedRecords = records.filter(matches)
+                        let matchedDocs = (filter == "All" || filter == "Documents")
+                            ? documents.filter {
                                 query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
                                     || ($0.extractedText ?? "").localizedCaseInsensitiveContains(query)
                             }
-                        ) { doc in
+                            : []
+
+                        ForEach(matchedRecords) { record in
+                            NavigationLink {
+                                RecordDetailView(record: record)
+                            } label: {
+                                FiboCard {
+                                    HStack(spacing: 12) {
+                                        FiboIconTile(icon: record.recordKind.icon)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(record.title)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                                .strikethrough(record.isCompleted)
+                                                .multilineTextAlignment(.leading)
+                                            HStack(spacing: 6) {
+                                                Text(record.recordKind.title)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                if !record.isConfirmed {
+                                                    Text("Needs confirmation")
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(.orange)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(Color.orange.opacity(0.14), in: Capsule())
+                                                }
+                                            }
+                                        }
+                                        Spacer(minLength: 8)
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        ForEach(matchedDocs) { doc in
                             NavigationLink {
                                 DocumentDetailView(document: doc)
                             } label: {
-                                Label {
-                                    VStack(alignment: .leading) {
-                                        Text(doc.name)
-                                        Text(doc.origin ?? "Google Drive").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                } icon: {
-                                    Image(systemName: doc.iconName)
+                                FiboCardRow(
+                                    icon: doc.iconName,
+                                    title: doc.name,
+                                    subtitle: doc.origin ?? "Google Drive"
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if matchedRecords.isEmpty && matchedDocs.isEmpty {
+                            FiboCard {
+                                HStack(spacing: 12) {
+                                    FiboIconTile(icon: "square.stack.3d.up", tint: .secondary)
+                                    Text("Capture a note, save a memory, or import a document to get started.")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                    Spacer(minLength: 0)
                                 }
                             }
                         }
                     }
-                    if records.filter(matches).isEmpty && documents.isEmpty {
-                        Text("Capture a note, save a memory, or import a document to get started.")
-                            .foregroundStyle(.secondary)
-                    }
                 }
+                .frame(maxWidth: 540)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+                .frame(maxWidth: .infinity)
             }
+            .background(FiboBackdrop())
             .navigationTitle("Library")
             .searchable(text: $query, prompt: "Search titles and saved text")
             .toolbar {
@@ -378,6 +591,8 @@ struct RecordEditorView: View {
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
+            .scrollContentBackground(.hidden)
+            .background(FiboBackdrop())
             .navigationTitle(record == nil ? "New \(kind.rawValue)" : "Edit \(kind.rawValue)")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -535,6 +750,8 @@ struct RecordDetailView: View {
             }
             if let error { Text(error).foregroundStyle(.red) }
         }
+        .scrollContentBackground(.hidden)
+        .background(FiboBackdrop())
         .navigationTitle(record.recordKind.title)
         .toolbar { Button("Edit") { editing = true } }
         .sheet(isPresented: $editing) { RecordEditorView(kind: record.recordKind, record: record) }
