@@ -104,13 +104,15 @@ struct NativeActionReviewView: View {
     @State private var calendarID = ""
     @State private var error: String?
     @State private var loading = false
-    init(task: AssistantRecord) {
+    init(task: AssistantRecord, defaultToEvent: Bool = false, defaultDurationMinutes: Int = 60) {
         self.task = task
+        _reminder = State(initialValue: !defaultToEvent)
         _title = State(initialValue: task.title)
         _notes = State(initialValue: task.content)
         _hasDate = State(initialValue: task.dueDate != nil)
-        _date = State(initialValue: task.dueDate ?? Date())
-        _end = State(initialValue: (task.dueDate ?? Date()).addingTimeInterval(3600))
+        let start = task.dueDate ?? Date()
+        _date = State(initialValue: start)
+        _end = State(initialValue: start.addingTimeInterval(TimeInterval(max(15, defaultDurationMinutes) * 60)))
     }
     var body: some View {
         NavigationStack {

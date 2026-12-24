@@ -102,6 +102,32 @@ struct GmailReadRequest {
             || isOverview(message)
     }
 
+    init?(matchingTerms terms: [String], limit: Int = 4) {
+        var cleaned: [String] = []
+        for raw in terms {
+            let term = Self.searchTerm(raw)
+                .split(whereSeparator: \.isWhitespace)
+                .joined(separator: " ")
+            guard term.count >= 2 else { continue }
+            let formatted = term.contains(" ") ? "\"\(term)\"" : term
+            if !cleaned.contains(where: { $0.caseInsensitiveCompare(formatted) == .orderedSame }) {
+                cleaned.append(formatted)
+            }
+            if cleaned.count >= 6 { break }
+        }
+        guard !cleaned.isEmpty else { return nil }
+        let grouped = cleaned.count == 1 ? cleaned[0] : "(\(cleaned.joined(separator: " OR ")))"
+        self.query = grouped
+        self.limit = min(max(limit, 1), 5)
+        self.isLatestLookup = false
+        self.isInboxOverview = false
+        self.filtersInboxNoise = false
+        self.primaryOnly = false
+        self.listPrimary = false
+        self.since = nil
+        self.until = nil
+    }
+
     init?(_ message: String, previous: String? = nil, now: Date = Date(), calendar: Calendar = .current) {
         let shortFilter = Self.contains(
             #"^(?:only |just )?(?:the )?primary(?: only| ones)?$"#,

@@ -27,6 +27,13 @@ struct ChatView: View {
         let contexts: [ChatContext]
     }
     @State private var sourcePresentation: SourcePresentation?
+    private struct NativeActionPresentation: Identifiable {
+        let id = UUID()
+        let task: AssistantRecord
+        let defaultToEvent: Bool
+        let durationMinutes: Int
+    }
+    @State private var nativeActionPresentation: NativeActionPresentation?
 
     @StateObject private var ragService = RAGService.shared
     @StateObject private var speechRecognition = SpeechRecognitionService.shared
@@ -149,6 +156,7 @@ struct ChatView: View {
                 messages = []
                 streamingText = ""
                 sourcePresentation = nil
+                nativeActionPresentation = nil
                 isLoading = false
                 isReadingSources = false
                 isSearchingWeb = false
@@ -157,6 +165,12 @@ struct ChatView: View {
             .sheet(item: $sourcePresentation) { presentation in
                 ContextView(contexts: presentation.contexts)
                     .presentationDetents([.medium, .large])
+            }
+            .sheet(item: $nativeActionPresentation) { presentation in
+                NativeActionReviewView(
+                    task: presentation.task,
+                    defaultToEvent: presentation.defaultToEvent,
+                    defaultDurationMinutes: presentation.durationMinutes)
             }
             .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: DocumentCapture.supportedTypes, allowsMultipleSelection: true) { result in
                 switch result {
@@ -508,16 +522,24 @@ struct ChatView: View {
             suggestions = starters.filter { ragService.isReady || ConversationRouter.directReply(for: $0.prompt) != nil }
         } else {
             let answer = message.content.components(separatedBy: "\n\n**Web sources**\n").first ?? message.content
-            suggestions = FollowUpAgent.groundedSuggestions(from: (message.suggestedFollowUps ?? []).joined(separator: "\n"),
-                                                             question: lastUserMessage ?? "", answer: answer,
-                                                             canRetry: canRetryConnectorReply(message))
+            suggestions = FollowUpAgent.displayActions(
+                saved: message.suggestedFollowUps,
+                question: previousUserPrompt(before: message) ?? "",
+                answer: answer,
+                canRetry: canRetryConnectorReply(message))
         }
+
+        let header: String = {
+            if starters != nil { return "Try asking" }
+            if actionReplies == nil && suggestions.contains(where: \.isAction) { return "Actions — tap to run" }
+            return "Suggested next steps"
+        }()
 
         return VStack(alignment: .leading, spacing: 8) {
             if skipsSuggestedFollowUps(message) {
                 EmptyView()
             } else if !suggestions.isEmpty {
-                Text(starters != nil ? "Try asking" : "Suggested next steps").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Text(header).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 ForEach(suggestions) { suggestion in
                     Button {
                         if suggestion.retriesPreviousRequest {
@@ -525,7 +547,8 @@ struct ChatView: View {
                         } else {
                             sendMessage(
                                 suggestion: suggestion,
-                                answersPreviousReply: actionReplies == nil && starters == nil && !suggestion.isAction)
+                                answersPreviousReply: actionReplies == nil && starters == nil && !suggestion.isAction,
+                                actionSourceMessage: suggestion.isAction ? message : nil)
                         }
                     } label: {
                         let icon = suggestion.retriesPreviousRequest ? "arrow.clockwise" : (suggestion.isAction ? "sparkles" : "arrow.turn.down.right")
@@ -546,6 +569,11 @@ struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func previousUserPrompt(before message: ChatMessage) -> String? {
+        guard let idx = messages.firstIndex(where: { $0.id == message.id }) else { return lastUserMessage }
+        return messages[..<idx].last(where: { !$0.isDetachedFromStore && $0.isUser })?.content ?? lastUserMessage
     }
 
     // MARK: - Input Bar
@@ -676,13 +704,23 @@ struct ChatView: View {
         }
     }
 
-    private func sendMessage(suggestion: ChatFollowUp? = nil, answersPreviousReply: Bool = false) {
+    private func sendMessage(
+        suggestion: ChatFollowUp? = nil,
+        answersPreviousReply: Bool = false,
+        actionSourceMessage: ChatMessage? = nil
+    ) {
         let text = suggestion?.prompt ?? inputText
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard !isLoading, followUpGeneration == nil, !isImportingAttachments, hasText || !attachments.isEmpty else { return }
         let userMessage = hasText ? text : "Summarize the attached files."
-        let isLocalReminder = actions.handlesLocalReminder(userMessage)
-        let isDirectEmailLookup = GmailReadRequest(userMessage, previous: lastUserMessage)?.canAnswerWithoutModel == true
+        let actionContext: ActionSourceContext? = actionSourceMessage.map { source in
+            ActionSourceContext(
+                reply: source.content,
+                contexts: AssistantStore.references(for: source),
+                originalUserPrompt: previousUserPrompt(before: source))
+        }
+        let isLocalReminder = actionContext == nil && actions.handlesLocalReminder(userMessage)
+        let isDirectEmailLookup = actionContext == nil && GmailReadRequest(userMessage, previous: lastUserMessage)?.canAnswerWithoutModel == true
         let isPendingActionReply = suggestion != nil && !answersPreviousReply && actions.suggestedReplies != nil
         guard ragService.isReady || isLocalReminder || isDirectEmailLookup || isPendingActionReply
                 || ConversationRouter.isWakeScheduleQuestion(userMessage)
@@ -736,7 +774,8 @@ struct ChatView: View {
             attachmentIDs: sentAttachments.map(\.fileId),
             isLocalReminder: isLocalReminder,
             answersPreviousReply: answersPreviousReply,
-            conversationSummary: conversationSummary)
+            conversationSummary: conversationSummary,
+            actionContext: actionContext)
     }
 
     private func streamAssistantReply(
@@ -749,6 +788,7 @@ struct ChatView: View {
         allowChatActions: Bool = true,
         answersPreviousReply: Bool = false,
         conversationSummary: String? = nil,
+        actionContext: ActionSourceContext? = nil,
         replacing targetMessage: ChatMessage? = nil,
         insertIndex: Int? = nil
     ) {
@@ -774,6 +814,7 @@ struct ChatView: View {
             }
             var collected: [ChatContext] = []
             var accumulated = ""
+            var pendingNativeAction: NativeActionPresentation?
             var nextPreviewUpdate = ContinuousClock.now
             do {
                 try Task.checkCancellation()
@@ -788,7 +829,8 @@ struct ChatView: View {
                     to: userMessage, history: history, attachmentIDs: attachmentIDs,
                     isLocalReminder: isLocalReminder, styleAdjustment: styleAdjustment,
                     allowChatActions: allowChatActions, answersPreviousReply: answersPreviousReply,
-                    conversationSummary: conversationSummary
+                    conversationSummary: conversationSummary,
+                    actionContext: actionContext
                 ) { event in
                     guard activeResponseRunID == runID else { return }
                     switch event {
@@ -797,6 +839,9 @@ struct ChatView: View {
                     case .sources(let contexts): collected = contexts
                     case .reply(let text): accumulated = text
                     case .actionPerformed: showCompanionFeedback(.success)
+                    case .openNativeAction(let task, let defaultToEvent, let durationMinutes):
+                        pendingNativeAction = NativeActionPresentation(
+                            task: task, defaultToEvent: defaultToEvent, durationMinutes: durationMinutes)
                     case .token(let delta):
                         accumulated += delta
                         let now = ContinuousClock.now
@@ -883,6 +928,9 @@ struct ChatView: View {
             isLoading = false
             currentConversation?.updatedAt = Date()
             try? modelContext.save()
+            if let pendingNativeAction {
+                nativeActionPresentation = pendingNativeAction
+            }
         }
     }
 
