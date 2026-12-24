@@ -237,6 +237,37 @@ check(ConversationRouter.wantsChart("Show a bar chart of my expenses"),
       "wantsChart detects bar chart request")
 check(!ConversationRouter.wantsChart("What is the capital of France?"),
       "wantsChart ignores ordinary questions")
+check(ChatChartSpec.parse(
+    language: "fibo-graph",
+    body: #"{"type":"bar","title":"Scores","points":[{"label":"A","value":10,},{"label":"B","value":20,},]}"#
+)?.points.count == 2,
+      "ChatChartSpec accepts fibo-graph alias and trailing commas")
+
+let tableBar = ChatChartSpec.inferred(
+    fromTable: ["Item", "Cost"],
+    rows: [["Power", "$142.50"], ["Water", "$58.00"], ["Internet", "$79.99"]]
+)
+check(tableBar?.type == .bar && tableBar?.unit == "$" && tableBar?.points.count == 3,
+      "ChatChartSpec infers currency bar chart from Markdown table")
+
+let tablePie = ChatChartSpec.inferred(
+    fromTable: ["Category", "Share"],
+    rows: [["Housing", "45%"], ["Food", "25%"], ["Savings", "30%"]]
+)
+check(tablePie?.type == .pie && tablePie?.unit == "%" && tablePie?.points.count == 3,
+      "ChatChartSpec infers pie chart from percentage table summing near 100")
+
+check(ChatChartSpec.inferred(
+    fromTable: ["Company", "Order ID"],
+    rows: [["Bambu", "811349571153"], ["Acme", "992288334455"]]
+) == nil,
+      "ChatChartSpec does not plot order IDs")
+
+check(ChatChartSpec.inferred(
+    fromTable: ["Item", "Release"],
+    rows: [["Alpha", "2024"], ["Beta", "2025"]]
+) == nil,
+      "ChatChartSpec does not plot plain year columns")
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
 if failures > 0 { exit(1) }

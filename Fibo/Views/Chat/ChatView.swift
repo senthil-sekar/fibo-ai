@@ -1303,15 +1303,25 @@ struct MessageBubble: View {
                 }
                 Group {
                     if message.isAssistant {
-                        ChatMarkdown(content: isGreetingReply ? ConversationRouter.greetingDisplayText(message.content) : message.content)
+                        let displayText = isGreetingReply ? ConversationRouter.greetingDisplayText(message.content) : message.content
+                        let sanitized = ChatMarkdownParser.sanitizeForDisplay(displayText)
+                        let structured = ChatMarkdownParser.isStructured(sanitized)
+                        ChatMarkdown(
+                            content: sanitized,
+                            sourcesCount: message.contextSnippets?.count ?? 0,
+                            onOpenSources: onShowContext
+                        )
+                        .padding(structured ? 0 : 12)
+                        .background(structured ? Color.clear : Color(.systemGray6))
+                        .clipShape(RoundedRectangle(cornerRadius: structured ? 0 : 16))
                     } else {
                         Text(message.content)
+                            .padding(12)
+                            .background(palette.fill)
+                            .foregroundStyle(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
                     }
                 }
-                    .padding(12)
-                    .background(message.isUser ? palette.fill : Color(.systemGray6))
-                    .foregroundStyle(message.isUser ? .white : .primary)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
 
                 if message.isAssistant {
                     HStack(spacing: 12) {
@@ -1406,7 +1416,16 @@ struct TypingIndicator: View {
 
 // Native Markdown views keep model output local: no HTML, scripts, or remote images.
 enum ChatMarkdownParser {
-    enum Style: Equatable { case paragraph, heading(Int), list(String), quote, code }
+    enum Style: Equatable {
+        case paragraph
+        case heading(Int)
+        case list(String)
+        case quote
+        case code
+        case divider
+        case keyValue(label: String, value: String)
+        case table(headers: [String], rows: [[String]])
+    }
     struct Block: Equatable {
         let text: String
         let style: Style
@@ -1419,13 +1438,124 @@ enum ChatMarkdownParser {
         }
     }
 
+    struct Section: Equatable {
+        let title: String?
+        let blocks: [Block]
+    }
+
     static func inline(_ text: String) -> AttributedString {
         (try? AttributedString(markdown: text, options: .init(
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
             failurePolicy: .returnPartiallyParsedIfPossible))) ?? AttributedString(text)
     }
 
+    /// Styles inline `[1]` citation markers as tappable source badges in display views.
+    static func displayInline(_ text: String, linkCitations: Bool) -> AttributedString {
+        let source = linkCitations
+            ? text.replacingOccurrences(of: #"(?<!\])\[(\d{1,2})\](?!\()"#, with: "[$1](fibo-source://$1)", options: .regularExpression)
+            : text
+        return inline(source)
+    }
+
+    /// Domain-agnostic cleanup that removes echoed internal RAG scaffolding from assistant replies
+    /// (preserving code blocks and stored message text untouched).
+    static func sanitizeForDisplay(_ content: String) -> String {
+        let lines = content.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var result: [String] = []
+        var fence: String?
+        let droppedMetaPattern = #"^\s*(?:[-*•]\s+)?(?:Type:\s*(?:BILL\s*/\s*PAYMENT|MEETING\s*/\s*EVENT|ACTION\s+NEEDED|UPDATE)|(?:Amounts|Dates(?:/Times)?)\s+mentioned:.*)\s*$"#
+        let echoedEmailPattern = #"^\s*(?:[-*•]\s+)?Email\s*[—:\-]\s*"([^"]+)"(?:\s+from\s+([^\[\n]+?))?(?:\s*\[([A-Z][a-z]{2}\s+\d{1,2},\s*\d{4})\])?\s*$"#
+        let headingBulletPattern = #"^\s*(?:[-*•])\s+([A-Z][A-Za-z0-9 &.,'-]{1,36}):\s*$"#
+        let emailRegex = try? NSRegularExpression(pattern: echoedEmailPattern, options: [.caseInsensitive])
+        let headingBulletRegex = try? NSRegularExpression(pattern: headingBulletPattern)
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let delimiter = fence {
+                result.append(line)
+                if trimmed.hasPrefix(delimiter),
+                   trimmed.dropFirst(delimiter.count).allSatisfy({ $0 == delimiter.first || $0.isWhitespace }) {
+                    fence = nil
+                }
+                continue
+            }
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                let marker = trimmed.first!
+                fence = String(trimmed.prefix(while: { $0 == marker }))
+                result.append(line)
+                continue
+            }
+            if line.range(of: droppedMetaPattern, options: [.regularExpression, .caseInsensitive]) != nil {
+                continue
+            }
+            let fullRange = NSRange(line.startIndex..., in: line)
+            if let match = emailRegex?.firstMatch(in: line, range: fullRange),
+               let subjectRange = Range(match.range(at: 1), in: line) {
+                let subject = String(line[subjectRange]).trimmingCharacters(in: .whitespaces)
+                let date = Range(match.range(at: 3), in: line).map { String(line[$0]) }
+                result.append(date.map { "**\(subject)** · \($0)" } ?? "**\(subject)**")
+                continue
+            }
+            if let match = headingBulletRegex?.firstMatch(in: line, range: fullRange),
+               let titleRange = Range(match.range(at: 1), in: line) {
+                let title = String(line[titleRange]).trimmingCharacters(in: .whitespaces)
+                if !title.lowercased().hasPrefix("actions") && !title.lowercased().hasPrefix("type") {
+                    result.append("### \(title)")
+                    continue
+                }
+            }
+            result.append(line)
+        }
+        return result.joined(separator: "\n")
+    }
+
+    static func isStructured(_ content: String) -> Bool {
+        let parsed = blocks(content)
+        var kvCount = 0
+        for block in parsed {
+            switch block.style {
+            case .heading, .table, .divider:
+                return true
+            case .code:
+                if ChatChartSpec.parse(language: block.language, body: block.text) != nil { return true }
+            case .keyValue:
+                kvCount += 1
+                if kvCount >= 2 { return true }
+            default:
+                break
+            }
+        }
+        return false
+    }
+
+    static func groupIntoSections(_ blocks: [Block]) -> [Section] {
+        var sections: [Section] = []
+        var currentTitle: String?
+        var buffer: [Block] = []
+        func flush() {
+            if currentTitle != nil || !buffer.isEmpty {
+                sections.append(Section(title: currentTitle, blocks: buffer))
+                currentTitle = nil
+                buffer = []
+            }
+        }
+        for block in blocks {
+            switch block.style {
+            case .heading:
+                flush()
+                currentTitle = block.text
+            case .divider:
+                flush()
+            default:
+                buffer.append(block)
+            }
+        }
+        flush()
+        return sections
+    }
+
     static func blocks(_ content: String) -> [Block] {
+        let lines = content.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var result: [Block] = []
         var paragraph: [String] = []
         var code: [String] = []
@@ -1437,8 +1567,11 @@ enum ChatMarkdownParser {
                 paragraph = []
             }
         }
-        for line in content.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+        var index = 0
+        while index < lines.count {
+            let line = lines[index]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
+            defer { index += 1 }
             if let delimiter = fence {
                 if trimmed.hasPrefix(delimiter), trimmed.dropFirst(delimiter.count).allSatisfy({ $0 == delimiter.first || $0.isWhitespace }) {
                     result.append(Block(text: code.joined(separator: "\n"), style: .code, language: fenceLanguage))
@@ -1455,6 +1588,24 @@ enum ChatMarkdownParser {
                 fenceLanguage = info.isEmpty ? nil : info.split(whereSeparator: \.isWhitespace).first.map(String.init)
             } else if trimmed.isEmpty {
                 flushParagraph()
+            } else if isDivider(trimmed) {
+                flushParagraph()
+                result.append(Block(text: "", style: .divider))
+            } else if index + 1 < lines.count,
+                      let headers = parseTableRow(trimmed), headers.count >= 2,
+                      isTableSeparator(lines[index + 1], expectedColumns: headers.count) {
+                flushParagraph()
+                index += 1 // skip separator
+                var rows: [[String]] = []
+                while index + 1 < lines.count {
+                    let candidate = lines[index + 1].trimmingCharacters(in: .whitespaces)
+                    guard let cells = parseTableRow(candidate), !cells.isEmpty else { break }
+                    var normalized = Array(cells.prefix(headers.count))
+                    while normalized.count < headers.count { normalized.append("") }
+                    rows.append(normalized)
+                    index += 1
+                }
+                result.append(Block(text: headers.joined(separator: " | "), style: .table(headers: headers, rows: rows)))
             } else {
                 let hashes = trimmed.prefix(while: { $0 == "#" }).count
                 if (1...6).contains(hashes), trimmed.dropFirst(hashes).first == " " {
@@ -1465,11 +1616,23 @@ enum ChatMarkdownParser {
                     result.append(Block(text: String(trimmed.dropFirst(2)), style: .quote))
                 } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") || trimmed.hasPrefix("• ") {
                     flushParagraph()
-                    result.append(Block(text: String(trimmed.dropFirst(2)), style: .list("•")))
+                    let item = String(trimmed.dropFirst(2))
+                    if let kv = parseKeyValue(item) {
+                        result.append(Block(text: item, style: .keyValue(label: kv.label, value: kv.value)))
+                    } else {
+                        result.append(Block(text: item, style: .list("•")))
+                    }
                 } else if let number = trimmed.range(of: #"^\d+[.)] "#, options: .regularExpression) {
                     flushParagraph()
                     result.append(Block(text: String(trimmed[number.upperBound...]),
                                         style: .list(String(trimmed[number]).trimmingCharacters(in: .whitespaces))))
+                } else if let kv = parseKeyValue(trimmed) {
+                    flushParagraph()
+                    result.append(Block(text: trimmed, style: .keyValue(label: kv.label, value: kv.value)))
+                } else if isStandaloneBoldHeading(trimmed) {
+                    flushParagraph()
+                    let title = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "*: \t"))
+                    result.append(Block(text: title, style: .heading(3)))
                 } else { paragraph.append(line) }
             }
         }
@@ -1478,89 +1641,387 @@ enum ChatMarkdownParser {
         if fence != nil { result.append(Block(text: code.joined(separator: "\n"), style: .code, language: fenceLanguage)) }
         return result
     }
+
+    private static func isDivider(_ line: String) -> Bool {
+        line.range(of: #"^(?:-\s*){3,}$|^(?:\*\s*){3,}$|^(?:_\s*){3,}$"#, options: .regularExpression) != nil
+    }
+
+    private static func isStandaloneBoldHeading(_ line: String) -> Bool {
+        guard line.hasPrefix("**"), (line.hasSuffix("**") || line.hasSuffix("**:")) else { return false }
+        let inner = line.trimmingCharacters(in: CharacterSet(charactersIn: "*:"))
+        return !inner.isEmpty && !inner.contains("**") && inner.count <= 48 && !inner.contains(". ")
+    }
+
+    private static func parseKeyValue(_ line: String) -> (label: String, value: String)? {
+        guard !line.contains("://") else { return nil }
+        let boldPattern = #"^\*\*([A-Za-z][A-Za-z0-9 /&()-]{0,28}):\*\*\s+(.+)$"#
+        let plainPattern = #"^([A-Z][A-Za-z0-9 /&()-]{1,26}):\s+(.+)$"#
+        for pattern in [boldPattern, plainPattern] {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+                  let labelRange = Range(match.range(at: 1), in: line),
+                  let valueRange = Range(match.range(at: 2), in: line) else { continue }
+            let label = String(line[labelRange]).trimmingCharacters(in: .whitespaces)
+            let value = String(line[valueRange]).trimmingCharacters(in: .whitespaces)
+            if !label.isEmpty && !value.isEmpty && label.split(separator: " ").count <= 4 {
+                return (label, value)
+            }
+        }
+        return nil
+    }
+
+    private static func parseTableRow(_ line: String) -> [String]? {
+        guard line.contains("|") else { return nil }
+        var trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("|") { trimmed.removeFirst() }
+        if trimmed.hasSuffix("|") { trimmed.removeLast() }
+        let cells = trimmed.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+        return cells.isEmpty ? nil : cells
+    }
+
+    private static func isTableSeparator(_ line: String, expectedColumns: Int) -> Bool {
+        guard let cells = parseTableRow(line), cells.count >= min(2, expectedColumns) else { return false }
+        return cells.allSatisfy { cell in
+            cell.range(of: #"^:?-{2,}:?$"#, options: .regularExpression) != nil
+        }
+    }
 }
 
 struct ChatMarkdown: View {
     @Environment(\.fiboPalette) private var palette
     let content: String
+    var sourcesCount: Int = 0
+    var onOpenSources: (() -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(ChatMarkdownParser.blocks(content).enumerated()), id: \.offset) { _, block in
-                switch block.style {
-                case .paragraph:
-                    Text(ChatMarkdownParser.inline(block.text))
-                case .heading(let level):
-                    Text(ChatMarkdownParser.inline(block.text))
-                        .font(level == 1 ? .title2 : (level == 2 ? .title3 : .headline))
-                        .fontWeight(.semibold)
-                        .accessibilityAddTraits(.isHeader)
-                case .list(let marker):
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(marker)
-                        Text(ChatMarkdownParser.inline(block.text))
-                    }
-                case .quote:
-                    HStack(alignment: .top, spacing: 8) {
-                        RoundedRectangle(cornerRadius: 2).fill(palette.accent.opacity(0.4)).frame(width: 3)
-                        Text(ChatMarkdownParser.inline(block.text)).foregroundStyle(.secondary)
-                    }.fixedSize(horizontal: false, vertical: true)
-                case .code:
-                    if let spec = ChatChartSpec.parse(language: block.language, body: block.text) {
-                        ChatChartBlockView(spec: spec)
-                    } else {
-                        ScrollView(.horizontal) {
-                            Text(verbatim: block.text)
-                                .font(.system(.body, design: .monospaced))
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(10)
+        let parsed = ChatMarkdownParser.blocks(content)
+        let structured = ChatMarkdownParser.isStructured(content)
+        Group {
+            if structured {
+                let sections = ChatMarkdownParser.groupIntoSections(parsed)
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                        if section.title != nil {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if let title = section.title {
+                                    HStack(spacing: 6) {
+                                        RoundedRectangle(cornerRadius: 2)
+                                            .fill(palette.accent)
+                                            .frame(width: 3, height: 14)
+                                        Text(ChatMarkdownParser.displayInline(title, linkCitations: sourcesCount > 0))
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .accessibilityAddTraits(.isHeader)
+                                    }
+                                }
+                                blockStack(section.blocks)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14)
+                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                            )
+                            .shadow(color: .black.opacity(0.03), radius: 3, x: 0, y: 1)
+                        } else {
+                            blockStack(section.blocks)
                         }
-                        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
+            } else {
+                blockStack(parsed)
             }
         }
         .textSelection(.enabled)
         .tint(palette.accent)
+        .environment(\.openURL, OpenURLAction { url in
+            if url.scheme == "fibo-source" {
+                onOpenSources?()
+                return .handled
+            }
+            return .systemAction
+        })
+    }
+
+    @ViewBuilder
+    private func blockStack(_ blocks: [ChatMarkdownParser.Block]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                blockView(block)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: ChatMarkdownParser.Block) -> some View {
+        switch block.style {
+        case .paragraph:
+            Text(ChatMarkdownParser.displayInline(block.text, linkCitations: sourcesCount > 0))
+                .font(.subheadline)
+        case .heading(let level):
+            Text(ChatMarkdownParser.displayInline(block.text, linkCitations: sourcesCount > 0))
+                .font(level == 1 ? .title3 : .subheadline)
+                .fontWeight(.semibold)
+                .accessibilityAddTraits(.isHeader)
+        case .keyValue(let label, let value):
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(label)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 68, alignment: .leading)
+                CollapsibleInlineText(text: value, linkCitations: sourcesCount > 0)
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, 2)
+        case .list(let marker):
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if marker == "•" {
+                    Circle()
+                        .fill(palette.accent.opacity(0.75))
+                        .frame(width: 5, height: 5)
+                        .offset(y: -1)
+                } else {
+                    Text(marker)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                }
+                CollapsibleInlineText(text: block.text, linkCitations: sourcesCount > 0)
+                    .font(.subheadline)
+            }
+        case .quote:
+            HStack(alignment: .top, spacing: 8) {
+                RoundedRectangle(cornerRadius: 2).fill(palette.accent.opacity(0.45)).frame(width: 3)
+                Text(ChatMarkdownParser.displayInline(block.text, linkCitations: sourcesCount > 0))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }.fixedSize(horizontal: false, vertical: true)
+        case .divider:
+            Divider().padding(.vertical, 2)
+        case .table(let headers, let rows):
+            ChatTableBlockView(headers: headers, rows: rows, linkCitations: sourcesCount > 0)
+        case .code:
+            if let spec = ChatChartSpec.parse(language: block.language, body: block.text) {
+                ChatChartBlockView(spec: spec)
+            } else {
+                ScrollView(.horizontal) {
+                    Text(verbatim: block.text)
+                        .font(.system(.caption, design: .monospaced))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(10)
+                }
+                .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+}
+
+struct CollapsibleInlineText: View {
+    @Environment(\.fiboPalette) private var palette
+    let text: String
+    var linkCitations: Bool = false
+    @State private var expanded = false
+
+    private var isLong: Bool { text.count > 140 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(ChatMarkdownParser.displayInline(text, linkCitations: linkCitations))
+                .lineLimit(isLong && !expanded ? 2 : nil)
+            if isLong {
+                Button(expanded ? "Show less" : "Show more") {
+                    withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.accent)
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+}
+
+struct ChatTableBlockView: View {
+    @Environment(\.fiboPalette) private var palette
+    let headers: [String]
+    let rows: [[String]]
+    var linkCitations: Bool = false
+
+    private var inferredChart: ChatChartSpec? {
+        ChatChartSpec.inferred(fromTable: headers, rows: rows)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 0) {
+                    GridRow {
+                        ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
+                            Text(ChatMarkdownParser.displayInline(header, linkCitations: linkCitations))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .padding(.vertical, 8)
+                                .padding(.horizontal, 10)
+                        }
+                    }
+                    .background(palette.accent.opacity(0.10))
+
+                    ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+                        GridRow {
+                            ForEach(Array(row.enumerated()), id: \.offset) { colIndex, cell in
+                                Text(ChatMarkdownParser.displayInline(cell, linkCitations: linkCitations))
+                                    .font(colIndex == 0 ? .caption.weight(.medium) : .caption)
+                                    .foregroundStyle(.primary)
+                                    .padding(.vertical, 7)
+                                    .padding(.horizontal, 10)
+                            }
+                        }
+                        .background(rowIndex.isMultiple(of: 2) ? Color.clear : Color.primary.opacity(0.03))
+                        if rowIndex < rows.count - 1 {
+                            Divider()
+                        }
+                    }
+                }
+                .background(Color(uiColor: .secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                )
+            }
+
+            if let chart = inferredChart {
+                ChatChartBlockView(spec: chart, caption: "Visualized from table")
+            }
+        }
     }
 }
 
 struct ChatChartBlockView: View {
     @Environment(\.fiboPalette) private var palette
     let spec: ChatChartSpec
+    var caption: String? = nil
+    @State private var selectedType: ChatChartSpec.ChartType
+
+    init(spec: ChatChartSpec, caption: String? = nil) {
+        self.spec = spec
+        self.caption = caption
+        _selectedType = State(initialValue: spec.type)
+    }
+
+    private var canShowPie: Bool {
+        spec.points.allSatisfy { $0.value >= 0 }
+    }
+
+    private var usesHorizontalBars: Bool {
+        spec.points.count > 4 || spec.points.contains { $0.label.count > 9 }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let title = spec.title {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let title = spec.title {
+                        Text(title)
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    if let subtitle = caption ?? spec.unit.map({ "Values in \($0)" }) {
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 4) {
+                    chartTypeButton(.bar, icon: "chart.bar.fill", label: "Bar chart")
+                    chartTypeButton(.line, icon: "chart.xyaxis.line", label: "Line chart")
+                    if canShowPie {
+                        chartTypeButton(.pie, icon: "chart.pie.fill", label: "Pie chart")
+                    }
+                }
             }
+
             chartBody
-                .frame(height: 190)
-            if let unit = spec.unit {
-                Text("Values in \(unit)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
+                .frame(height: usesHorizontalBars && selectedType == .bar ? CGFloat(max(160, spec.points.count * 32 + 24)) : 190)
         }
         .padding(12)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+        .shadow(color: .black.opacity(0.03), radius: 3, x: 0, y: 1)
+    }
+
+    private func chartTypeButton(_ type: ChatChartSpec.ChartType, icon: String, label: String) -> some View {
+        let active = selectedType == type
+        return Button {
+            withAnimation(.easeInOut(duration: 0.15)) { selectedType = type }
+        } label: {
+            Image(systemName: icon)
+                .font(.caption2)
+                .frame(width: 24, height: 24)
+                .foregroundStyle(active ? .white : .secondary)
+                .background(active ? palette.accent : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(label)
+    }
+
+    private func formatValue(_ value: Double) -> String {
+        let formatted = value == floor(value) ? String(format: "%.0f", value) : String(format: "%.2f", value)
+        guard let unit = spec.unit else { return formatted }
+        if ["$", "€", "£"].contains(unit) { return "\(unit)\(formatted)" }
+        if unit == "%" { return "\(formatted)%" }
+        return "\(formatted) \(unit)"
     }
 
     @ViewBuilder
     private var chartBody: some View {
-        switch spec.type {
+        switch selectedType {
         case .bar:
-            Chart(Array(spec.points.enumerated()), id: \.offset) { _, point in
-                BarMark(
-                    x: .value("Label", point.label),
-                    y: .value("Value", point.value)
-                )
-                .foregroundStyle(palette.accent)
-                .cornerRadius(4)
+            if usesHorizontalBars {
+                Chart(Array(spec.points.enumerated()), id: \.offset) { _, point in
+                    BarMark(
+                        x: .value("Value", point.value),
+                        y: .value("Label", point.label)
+                    )
+                    .foregroundStyle(palette.accent.gradient)
+                    .cornerRadius(4)
+                    .annotation(position: .trailing, spacing: 4) {
+                        Text(formatValue(point.value))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                Chart(Array(spec.points.enumerated()), id: \.offset) { _, point in
+                    BarMark(
+                        x: .value("Label", point.label),
+                        y: .value("Value", point.value)
+                    )
+                    .foregroundStyle(palette.accent.gradient)
+                    .cornerRadius(4)
+                    .annotation(position: .top, spacing: 2) {
+                        Text(formatValue(point.value))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
         case .line:
             Chart(Array(spec.points.enumerated()), id: \.offset) { _, point in
+                AreaMark(
+                    x: .value("Label", point.label),
+                    y: .value("Value", point.value)
+                )
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [palette.accent.opacity(0.25), palette.accent.opacity(0.02)],
+                        startPoint: .top,
+                        endPoint: .bottom)
+                )
+                .interpolationMethod(.catmullRom)
                 LineMark(
                     x: .value("Label", point.label),
                     y: .value("Value", point.value)
@@ -1577,9 +2038,10 @@ struct ChatChartBlockView: View {
             Chart(Array(spec.points.enumerated()), id: \.offset) { _, point in
                 SectorMark(
                     angle: .value("Value", max(0, point.value)),
-                    innerRadius: .ratio(0.5),
+                    innerRadius: .ratio(0.52),
                     angularInset: 1.5
                 )
+                .cornerRadius(3)
                 .foregroundStyle(by: .value("Label", point.label))
             }
             .chartLegend(position: .bottom, spacing: 8)

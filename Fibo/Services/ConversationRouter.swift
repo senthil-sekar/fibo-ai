@@ -881,12 +881,15 @@ struct ChatChartSpec: Codable, Equatable {
 
     static func parse(language: String?, body: String) -> ChatChartSpec? {
         let lang = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        guard lang == "fibo-chart" || lang == "chart" else { return nil }
+        guard ["fibo-chart", "chart", "fibo-graph", "graph"].contains(lang) else { return nil }
         return parse(json: body)
     }
 
     static func parse(json: String) -> ChatChartSpec? {
-        guard let data = json.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
+        var cleaned = json.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Tolerate trailing commas before } or ] emitted by small local models.
+        cleaned = cleaned.replacingOccurrences(of: #",\s*([}\]])"#, with: "$1", options: .regularExpression)
+        guard let data = cleaned.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(ChatChartSpec.self, from: data)
         else { return nil }
         let validPoints = decoded.points.filter {
@@ -904,6 +907,84 @@ struct ChatChartSpec: Codable, Equatable {
             unit: (cleanedUnit?.isEmpty == false) ? cleanedUnit : nil,
             points: Array(validPoints.prefix(24))
         )
+    }
+
+    /// Infers a grounded chart from a Markdown table when one column holds clean numeric metrics
+    /// (never order IDs, years, zip codes, tracking numbers, or phone numbers).
+    static func inferred(fromTable headers: [String], rows: [[String]]) -> ChatChartSpec? {
+        guard headers.count >= 2, (2...16).contains(rows.count) else { return nil }
+        let blockedHeaderTerms = [
+            "id", "order", "tracking", "phone", "zip", "postal", "code", "year",
+            "date", "sku", "model", "serial", "account", "invoice", "number", "no.", "#",
+        ]
+        let labelIndex = 0
+        for col in 1..<headers.count {
+            let header = headers[col].trimmingCharacters(in: .whitespacesAndNewlines)
+            let headerLower = header.lowercased()
+            if blockedHeaderTerms.contains(where: { headerLower.contains($0) }) { continue }
+            var points: [Point] = []
+            var inferredUnit: String?
+            var allValid = true
+            var sawCurrencyOrPercent = false
+            for row in rows where row.count > col && row.count > labelIndex {
+                let rawLabel = row[labelIndex]
+                    .replacingOccurrences(of: "**", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rawLabel.isEmpty,
+                      parseMetric(rawLabel) == nil,
+                      let parsed = parseMetric(row[col]) else {
+                    allValid = false
+                    break
+                }
+                if let unit = parsed.unit {
+                    sawCurrencyOrPercent = true
+                    if inferredUnit == nil { inferredUnit = unit }
+                    else if inferredUnit != unit { allValid = false; break }
+                }
+                points.append(Point(label: String(rawLabel.prefix(24)), value: parsed.value))
+            }
+            guard allValid, points.count == rows.count else { continue }
+            // Skip plain 4-digit year columns (1900...2100) or huge un-typed ID-like integers.
+            if !sawCurrencyOrPercent {
+                let looksLikeYears = points.allSatisfy {
+                    $0.value == floor($0.value) && (1900...2100).contains($0.value)
+                }
+                let looksLikeIDs = points.contains { abs($0.value) >= 100_000 && $0.value == floor($0.value) }
+                if looksLikeYears || looksLikeIDs { continue }
+            }
+            let sum = points.reduce(0) { $0 + $1.value }
+            let allNonNegative = points.allSatisfy { $0.value >= 0 }
+            let type: ChartType = (inferredUnit == "%" && allNonNegative && (95...105).contains(sum) && points.count <= 8)
+                ? .pie
+                : .bar
+            return ChatChartSpec(
+                type: type,
+                title: header.isEmpty ? nil : header,
+                unit: inferredUnit,
+                points: points
+            )
+        }
+        return nil
+    }
+
+    private static func parseMetric(_ raw: String) -> (value: Double, unit: String?)? {
+        var text = raw
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "`", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !text.contains("/"), !text.contains(":") else { return nil }
+        var unit: String?
+        if text.hasPrefix("$") { unit = "$"; text.removeFirst() }
+        else if text.hasPrefix("€") { unit = "€"; text.removeFirst() }
+        else if text.hasPrefix("£") { unit = "£"; text.removeFirst() }
+        if text.hasSuffix("%") {
+            if unit != nil { return nil }
+            unit = "%"
+            text.removeLast()
+        }
+        text = text.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces)
+        guard let value = Double(text), value.isFinite else { return nil }
+        return (value, unit)
     }
 }
 
