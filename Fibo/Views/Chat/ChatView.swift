@@ -15,6 +15,7 @@ struct ChatView: View {
     @Environment(\.fiboPalette) private var palette
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var composer: ChatComposerState
     @AppStorage("localModelPath") private var selectedModelPath = ""
     @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocalMode = PrivacyPolicy.strictLocalDefault
 
@@ -62,6 +63,7 @@ struct ChatView: View {
     @State private var companionFeedbackTask: Task<Void, Never>?
     @State private var feedbackTargetMessage: ChatMessage?
     @State private var feedbackPreviousHelpful: (id: UUID, wasHelpful: Bool?)?
+    @State private var measuredComposerHeight: CGFloat = 88
 
     private var companionState: FiboCompanionState {
         FiboCompanionState.resolve(
@@ -79,30 +81,62 @@ struct ChatView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                if messages.isEmpty {
-                    emptyStateView.overlay(alignment: .topTrailing) { settingsButton }
-                } else {
-                    ZStack(alignment: .trailing) {
-                        chatHeader.frame(maxWidth: .infinity)
-                        settingsButton
-                    }
-                    messageListView
-                }
+            chatWithPresentations
+        }
+    }
 
-                if !ragService.isReady {
-                    modelStatusBanner
-                }
-
-                inputBarView
-
-            }
-            .navigationTitle("Fibo")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .navigationBar)
+    private var chatWithPresentations: some View {
+        chatWithLifecycle
             .sheet(isPresented: $showingSettings) {
                 SettingsView()
             }
+            .sheet(item: $sourcePresentation) { presentation in
+                ContextView(contexts: presentation.contexts)
+                    .presentationDetents([.medium, .large])
+            }
+            .sheet(item: $nativeActionPresentation) { presentation in
+                NativeActionReviewView(
+                    task: presentation.task,
+                    defaultToEvent: presentation.defaultToEvent,
+                    defaultDurationMinutes: presentation.durationMinutes)
+            }
+            .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: DocumentCapture.supportedTypes, allowsMultipleSelection: true) { result in
+                switch result {
+                case .success(let urls): importAttachments(urls)
+                case .failure(let error): reportCompanionError(error.localizedDescription)
+                }
+            }
+            .photosPicker(isPresented: $showingPhotoPicker, selection: $selectedPhotos, maxSelectionCount: max(1, 4 - attachments.count), matching: .images)
+            .onChange(of: selectedPhotos) { _, items in
+                importSelectedPhotos(items)
+            }
+            .alert("Fibo", isPresented: Binding(
+                get: { actionNotice != nil }, set: { if !$0 { actionNotice = nil } }
+            )) { Button("OK") { actionNotice = nil } } message: { Text(actionNotice ?? "") }
+            .confirmationDialog(
+                "What should Fibo adjust?",
+                isPresented: Binding(
+                    get: { feedbackTargetMessage != nil },
+                    set: { if !$0 { dismissFeedbackDialogRestoringIfCancelled() } }
+                ),
+                titleVisibility: .visible
+            ) {
+                feedbackDialogButtons
+            } message: {
+                if let target = feedbackTargetMessage, isReminderRequest(for: target) {
+                    Text("Retrying reviews the reminder without scheduling it.")
+                } else {
+                    Text("Choosing a style option saves a local response preference in Memories and regenerates this reply.")
+                }
+            }
+    }
+
+    private var chatWithLifecycle: some View {
+        chatContent
+            .navigationTitle("Fibo")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
+            .toolbarBackground(.hidden, for: .tabBar)
             .onAppear { isChatVisible = true; ragService.refreshReadiness(); restoreConversation() }
             .task(id: replyAwaitingFollowUps?.id) {
                 if let reply = replyAwaitingFollowUps { await generateFollowUps(for: reply) }
@@ -114,7 +148,6 @@ struct ChatView: View {
                 if phase == .active { ragService.refreshReadiness() }
             }
             .task(id: canRetryModelFiles) {
-                // After activation or unlock, protected file access may not be ready for the first check.
                 for delay in [Duration.milliseconds(250), .milliseconds(750), .seconds(2), .seconds(4)] {
                     guard canRetryModelFiles else { return }
                     do { try await Task.sleep(for: delay) }
@@ -147,93 +180,229 @@ struct ChatView: View {
                 if voiceDraftPrefix != nil, let message { reportCompanionError(message) }
             }
             .onReceive(NotificationCenter.default.publisher(for: .fiboRecallInvalidated)) { _ in
-                responseTask?.cancel()
-                voiceDraftPrefix = nil
-                speechRecognition.stopRecording(finalize: false)
-                actions.reset()
-                attachments = []
-                currentConversation = nil
-                messages = []
-                streamingText = ""
-                sourcePresentation = nil
-                nativeActionPresentation = nil
-                isLoading = false
-                isReadingSources = false
-                isSearchingWeb = false
-                isMacInputFocused = false
+                handleRecallInvalidated()
             }
-            .sheet(item: $sourcePresentation) { presentation in
-                ContextView(contexts: presentation.contexts)
-                    .presentationDetents([.medium, .large])
+            .onAppear {
+                bindComposerActions()
+                syncComposerState()
             }
-            .sheet(item: $nativeActionPresentation) { presentation in
-                NativeActionReviewView(
-                    task: presentation.task,
-                    defaultToEvent: presentation.defaultToEvent,
-                    defaultDurationMinutes: presentation.durationMinutes)
+            .onChange(of: inputText) { _, newValue in
+                if composer.text != newValue { composer.text = newValue }
+                syncComposerState()
             }
-            .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: DocumentCapture.supportedTypes, allowsMultipleSelection: true) { result in
-                switch result {
-                case .success(let urls): importAttachments(urls)
-                case .failure(let error): reportCompanionError(error.localizedDescription)
+            .onChange(of: composer.text) { _, newValue in
+                if inputText != newValue { inputText = newValue }
+            }
+            .onChange(of: composerSyncSignature) { _, _ in
+                syncComposerState()
+            }
+            .onChange(of: speechRecognition.recognizedText) { _, newText in
+                if let prefix = voiceDraftPrefix, !newText.isEmpty {
+                    inputText = prefix + newText
                 }
             }
-            .photosPicker(isPresented: $showingPhotoPicker, selection: $selectedPhotos, maxSelectionCount: max(1, 4 - attachments.count), matching: .images)
-            .onChange(of: selectedPhotos) { _, items in
-                guard !items.isEmpty else { return }
-                Task {
-                    clearCompanionFeedback()
-                    isImportingAttachments = true
-                    defer { isImportingAttachments = false; selectedPhotos = [] }
-                    guard attachments.count + items.count <= 4 else { reportCompanionError("Attach up to four files per message."); return }
-                    for (index, item) in items.enumerated() {
-                        do {
-                            guard let data = try await item.loadTransferable(type: Data.self) else { throw AssistantError.unsupported }
-                            let type = item.supportedContentTypes.first(where: { $0.conforms(to: .image) }) ?? .png
-                            let doc = try await DocumentCapture.store(data: data, name: "Photo \(index + 1).\(type.preferredFilenameExtension ?? "png")", mimeType: type.preferredMIMEType ?? "image/png", in: modelContext)
-                            if !attachments.contains(where: { $0.fileId == doc.fileId }) { attachments.append(doc) }
-                        } catch { reportCompanionError(error.localizedDescription) }
+    }
+
+    private var composerSyncSignature: String {
+        [
+            isLoading ? "1" : "0",
+            followUpGeneration != nil ? "1" : "0",
+            actions.activity == .saving ? "1" : "0",
+            speechRecognition.isRecording ? "1" : "0",
+            isStartingVoiceInput ? "1" : "0",
+            isImportingAttachments ? "1" : "0",
+            "\(attachments.count)",
+            ragService.isReady ? "1" : "0",
+            canSendCurrentInput ? "1" : "0",
+        ].joined(separator: "|")
+    }
+
+    private var canSendCurrentInput: Bool {
+        !((inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
+            || isLoading || followUpGeneration != nil || isImportingAttachments
+            || !(ragService.isReady || actions.handlesLocalReminder(inputText)
+                || GmailReadRequest(inputText, previous: lastUserMessage)?.canAnswerWithoutModel == true
+                || ConversationRouter.isWakeScheduleQuestion(inputText)
+                || ConversationRouter.isDayPlanRequest(inputText)
+                || ConversationRouter.directReply(for: inputText) != nil))
+    }
+
+    private func bindComposerActions() {
+        composer.onSend = { sendMessage() }
+        composer.onStop = { stopGeneration() }
+        composer.onToggleVoice = { toggleVoiceInput() }
+        composer.onChooseFiles = { showingFileImporter = true }
+        composer.onPickPhotos = { showingPhotoPicker = true }
+    }
+
+    private func syncComposerState() {
+        if composer.text != inputText { composer.text = inputText }
+        composer.isLoading = isLoading
+        composer.isFollowUpGenerating = followUpGeneration != nil
+        composer.isActionSaving = actions.activity == .saving
+        composer.isRecording = speechRecognition.isRecording
+        composer.isStartingVoiceInput = isStartingVoiceInput
+        composer.isImportingAttachments = isImportingAttachments
+        composer.attachmentCount = attachments.count
+        composer.modelReady = ragService.isReady
+        composer.canSend = canSendCurrentInput
+    }
+
+    private var chatContent: some View {
+        ZStack {
+            if messages.isEmpty {
+                emptyStateView
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .topTrailing) { settingsButton }
+            } else {
+                messageListView
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .top) { topHeaderOverlay }
+            }
+
+            floatingBottomDock
+        }
+        .background(chatBackground)
+    }
+
+    @ViewBuilder
+    private var feedbackDialogButtons: some View {
+        if let target = feedbackTargetMessage {
+            let options: [ResponseFeedbackOption] = isReminderRequest(for: target)
+                ? [.tryAgain] : ResponseFeedbackOption.allCases
+            ForEach(options) { option in
+                Button(option.buttonTitle) {
+                    feedbackTargetMessage = nil
+                    feedbackPreviousHelpful = nil
+                    applyFeedbackAdjustment(option, to: target)
+                }
+            }
+            if target.isHelpful == false {
+                Button("Clear feedback", role: .destructive) {
+                    feedbackTargetMessage = nil
+                    feedbackPreviousHelpful = nil
+                    do { try AssistantStore.clearFeedback(for: target, in: modelContext) }
+                    catch { reportCompanionError("Couldn't clear feedback.") }
+                }
+            }
+            Button("Cancel", role: .cancel) { dismissFeedbackDialogRestoringIfCancelled() }
+        }
+    }
+
+    private func handleRecallInvalidated() {
+        responseTask?.cancel()
+        voiceDraftPrefix = nil
+        speechRecognition.stopRecording(finalize: false)
+        actions.reset()
+        attachments = []
+        currentConversation = nil
+        messages = []
+        streamingText = ""
+        sourcePresentation = nil
+        nativeActionPresentation = nil
+        isLoading = false
+        isReadingSources = false
+        isSearchingWeb = false
+        isMacInputFocused = false
+    }
+
+    private func importSelectedPhotos(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        Task {
+            clearCompanionFeedback()
+            isImportingAttachments = true
+            defer { isImportingAttachments = false; selectedPhotos = [] }
+            guard attachments.count + items.count <= 4 else { reportCompanionError("Attach up to four files per message."); return }
+            for (index, item) in items.enumerated() {
+                do {
+                    guard let data = try await item.loadTransferable(type: Data.self) else { throw AssistantError.unsupported }
+                    let type = item.supportedContentTypes.first(where: { $0.conforms(to: .image) }) ?? .png
+                    let doc = try await DocumentCapture.store(data: data, name: "Photo \(index + 1).\(type.preferredFilenameExtension ?? "png")", mimeType: type.preferredMIMEType ?? "image/png", in: modelContext)
+                    if !attachments.contains(where: { $0.fileId == doc.fileId }) { attachments.append(doc) }
+                } catch { reportCompanionError(error.localizedDescription) }
+            }
+        }
+    }
+
+    private var chatBackground: some View {
+        ZStack {
+            Color(uiColor: .systemGroupedBackground)
+            RadialGradient(
+                colors: [palette.accent.opacity(0.11), .clear],
+                center: .topLeading,
+                startRadius: 20,
+                endRadius: 420
+            )
+            RadialGradient(
+                colors: [palette.accent.opacity(0.08), .clear],
+                center: .bottomTrailing,
+                startRadius: 10,
+                endRadius: 380
+            )
+        }
+        .ignoresSafeArea()
+    }
+
+    private var topHeaderOverlay: some View {
+        ZStack(alignment: .trailing) {
+            chatHeader.frame(maxWidth: .infinity)
+            settingsButton
+        }
+        .background(.clear)
+    }
+
+    private var floatingBottomDock: some View {
+        VStack(spacing: 4) {
+            if !ragService.isReady {
+                modelStatusBanner
+            }
+            if ChatComposerState.usesNativeBottomAccessory {
+                inputBarBanners
+            } else {
+                inputBarView
+            }
+        }
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { measuredComposerHeight = geo.size.height }
+                    .onChange(of: geo.size.height) { _, newHeight in
+                        if newHeight > 0 { measuredComposerHeight = newHeight }
                     }
-                }
             }
-            .alert("Fibo", isPresented: Binding(
-                get: { actionNotice != nil }, set: { if !$0 { actionNotice = nil } }
-            )) { Button("OK") { actionNotice = nil } } message: { Text(actionNotice ?? "") }
-            .confirmationDialog(
-                "What should Fibo adjust?",
-                isPresented: Binding(
-                    get: { feedbackTargetMessage != nil },
-                    set: { if !$0 { dismissFeedbackDialogRestoringIfCancelled() } }
-                ),
-                titleVisibility: .visible
-            ) {
-                if let target = feedbackTargetMessage {
-                    let options: [ResponseFeedbackOption] = isReminderRequest(for: target)
-                        ? [.tryAgain] : ResponseFeedbackOption.allCases
-                    ForEach(options) { option in
-                        Button(option.buttonTitle) {
-                            feedbackTargetMessage = nil
-                            feedbackPreviousHelpful = nil
-                            applyFeedbackAdjustment(option, to: target)
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+    }
+
+    @ViewBuilder
+    private var inputBarBanners: some View {
+        if isImportingAttachments { ProgressView("Reading attachments on this device…").padding(8) }
+        if !attachments.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(attachments) { document in
+                        HStack(spacing: 6) {
+                            Label(document.name, systemImage: "doc.fill").lineLimit(1)
+                            Button { attachments.removeAll { $0.fileId == document.fileId } } label: { Image(systemName: "xmark.circle.fill") }
+                                .accessibilityLabel("Remove attachment \(document.name)")
                         }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(palette.accent.opacity(0.11), in: Capsule())
                     }
-                    if target.isHelpful == false {
-                        Button("Clear feedback", role: .destructive) {
-                            feedbackTargetMessage = nil
-                            feedbackPreviousHelpful = nil
-                            do { try AssistantStore.clearFeedback(for: target, in: modelContext) }
-                            catch { reportCompanionError("Couldn't clear feedback.") }
-                        }
-                    }
-                    Button("Cancel", role: .cancel) { dismissFeedbackDialogRestoringIfCancelled() }
                 }
-            } message: {
-                if let target = feedbackTargetMessage, isReminderRequest(for: target) {
-                    Text("Retrying reviews the reminder without scheduling it.")
-                } else {
-                    Text("Choosing a style option saves a local response preference in Memories and regenerates this reply.")
-                }
+                .padding(.horizontal, 16)
             }
+        }
+        if speechRecognition.isRecording {
+            Text("Listening · \(inputText.count) characters kept in your draft")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.accent)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(.ultraThinMaterial, in: Capsule())
         }
     }
 
@@ -244,9 +413,8 @@ struct ChatView: View {
             Image(systemName: "gearshape")
                 .font(.body.weight(.medium))
                 .foregroundStyle(.secondary)
-                .frame(width: 34, height: 34)
-                .background(Color(uiColor: .secondarySystemBackground), in: Circle())
-                .overlay(Circle().strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+                .frame(width: 36, height: 36)
+                .modifier(FluidGlassModifier(shape: Circle()))
         }
         .accessibilityLabel("Settings")
         .padding(.horizontal, 16)
@@ -255,18 +423,16 @@ struct ChatView: View {
 
     // The capsule has its own row; the surrounding space remains transparent.
     private var chatHeader: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             FiboCompanion(state: companionState, isActive: isChatVisible && scenePhase == .active)
             Text("Fibo")
-                .font(.headline)
+                .font(.subheadline.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("FiboChatTitle")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 5)
-        .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
-        .shadow(color: .black.opacity(0.06), radius: 7, y: 2)
+        .padding(.vertical, 6)
+        .modifier(FluidGlassModifier(shape: Capsule()))
         .padding(.vertical, 10)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("FiboChatHeader")
@@ -274,40 +440,40 @@ struct ChatView: View {
 
     // MARK: - Empty State
     private var emptyStateView: some View {
-        ScrollView {
-            VStack(spacing: 30) {
-                Spacer(minLength: 24)
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 26) {
+                Spacer(minLength: 28)
 
                 FiboCompanion(
                     state: companionState,
                     isActive: isChatVisible && scenePhase == .active,
-                    diameter: 76)
+                    diameter: 88)
 
                 VStack(spacing: 8) {
                     Text("Your Personal AI")
-                        .font(.title2)
-                        .fontWeight(.bold)
+                        .font(.title2.weight(.bold))
 
                     Text(
-                        "Tell me what you'd like to do: add a skill, write a journal entry, remember something or plan a task. Review and confirm changes right here in chat."
+                        "Ask anything, summarize emails or files, save memories, or plan your day. Review and confirm changes right here in chat."
                     )
-                    .font(.body)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 40)
+                    .padding(.horizontal, 36)
                 }
 
                 // Suggested Questions
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Try asking:")
-                        .font(.headline)
-                        .padding(.horizontal)
+                    Text("TRY ASKING")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
 
                     LazyVGrid(
                         columns: [
                             GridItem(.flexible()),
                             GridItem(.flexible()),
-                        ], spacing: 12
+                        ], spacing: 10
                     ) {
                         ForEach(SuggestedQuestion.defaults.prefix(6)) { question in
                             SuggestedQuestionCard(question: question) {
@@ -316,11 +482,13 @@ struct ChatView: View {
                             }
                         }
                     }
-                    .padding(.horizontal)
                 }
+                .frame(maxWidth: 520)
+                .padding(.horizontal, 20)
 
-                Spacer(minLength: 100)
+                Spacer(minLength: 80)
             }
+            .frame(maxWidth: .infinity)
         }
         .contentMargins(.top, 16, for: .scrollContent)
         .accessibilityIdentifier("ChatContent")
@@ -372,8 +540,14 @@ struct ChatView: View {
                         // Markdown and shows reply actions once generation ends.
                         HStack(alignment: .top) {
                             Text(verbatim: streamingText)
+                                .font(.subheadline)
                                 .padding(12)
-                                .background(Color(.systemGray6), in: RoundedRectangle(cornerRadius: 16))
+                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 16)
+                                        .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                                )
+                                .shadow(color: .black.opacity(0.03), radius: 3, y: 1)
                             Spacer(minLength: 60)
                         }
                         .id("streaming")
@@ -382,7 +556,8 @@ struct ChatView: View {
                 .padding()
             }
             .accessibilityIdentifier("ChatContent")
-            .clipped()
+            .contentMargins(.top, 70, for: .scrollContent)
+            .contentMargins(.bottom, ChatComposerState.usesNativeBottomAccessory ? max(16, measuredComposerHeight + 12) : measuredComposerHeight + 12, for: .scrollContent)
             .defaultScrollAnchor(.bottom)
             .onAppear { scrollToLatestReply(using: proxy) }
             .onChange(of: messages.count) { _, _ in
@@ -555,17 +730,31 @@ struct ChatView: View {
                     } label: {
                         let icon = suggestion.retriesPreviousRequest ? "arrow.clockwise" : (suggestion.isAction ? "sparkles" : "arrow.turn.down.right")
                         Label(suggestion.label, systemImage: icon)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.accent)
                             .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(palette.accent.opacity(0.11), in: Capsule())
+                            .overlay(Capsule().strokeBorder(palette.accent.opacity(0.16), lineWidth: 0.5))
                     }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("ChatFollowUp-\(suggestion.label)")
                 }
                 .disabled(isImportingAttachments || speechRecognition.isRecording)
             } else if !ragService.isReady {
-                Button("Set up on-device AI", systemImage: "gearshape") { showingSettings = true }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
+                Button {
+                    showingSettings = true
+                } label: {
+                    Label("Set up on-device AI", systemImage: "gearshape")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(palette.accent.opacity(0.11), in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.accent.opacity(0.16), lineWidth: 0.5))
+                }
+                .buttonStyle(.plain)
             } else if followUpGeneration?.reply == message.id {
                 ProgressView("Preparing follow-ups…").font(.caption)
             }
@@ -580,31 +769,35 @@ struct ChatView: View {
 
     // MARK: - Input Bar
     private var inputBarView: some View {
-        VStack(spacing: 0) {
-            Divider()
-
+        VStack(spacing: 6) {
             if isImportingAttachments { ProgressView("Reading attachments on this device…").padding(8) }
             if !attachments.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
                         ForEach(attachments) { document in
                             HStack(spacing: 6) {
                                 Label(document.name, systemImage: "doc.fill").lineLimit(1)
                                 Button { attachments.removeAll { $0.fileId == document.fileId } } label: { Image(systemName: "xmark.circle.fill") }
                                     .accessibilityLabel("Remove attachment \(document.name)")
-                            }.font(.caption).padding(8).background(palette.accent.opacity(0.1), in: Capsule())
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(palette.accent.opacity(0.11), in: Capsule())
                         }
-                    }.padding(.horizontal)
+                    }
+                    .padding(.horizontal, 16)
                 }
                 Text("Files stay attached until removed and are saved in Library. Images use text recognition; long files use excerpts.")
-                    .font(.caption2).foregroundStyle(.secondary).padding(.horizontal)
+                    .font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 16)
             }
             if speechRecognition.isRecording {
                 Text("Listening · \(inputText.count) characters kept in your draft")
-                    .font(.caption).foregroundStyle(.secondary).padding(6)
+                    .font(.caption.weight(.medium)).foregroundStyle(palette.accent).padding(.vertical, 2)
             }
 
-            HStack(alignment: .bottom, spacing: 12) {
+            HStack(alignment: .bottom, spacing: 8) {
                 Menu {
                     Button("Choose files", systemImage: "folder") { showingFileImporter = true }
                         .disabled(attachments.count >= 4)
@@ -612,23 +805,26 @@ struct ChatView: View {
                         .disabled(attachments.count >= 4)
                 } label: {
                     Image(systemName: "plus")
-                        .font(.title2)
-                        .frame(width: 36, height: 44)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                        .frame(width: 36, height: 36)
+                        .background(palette.accent.opacity(0.10), in: Circle())
                 }
                 .accessibilityLabel("Attach files")
                 .disabled(isLoading || isImportingAttachments)
+
                 // Microphone button for voice input
                 Button {
                     toggleVoiceInput()
                 } label: {
                     Image(systemName: speechRecognition.isRecording ? "mic.fill" : "mic")
-                        .font(.system(size: 24))
+                        .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(speechRecognition.isRecording ? .red : palette.accent)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 36, height: 36)
                         .background(
-                            speechRecognition.isRecording ? Color.red.opacity(0.1) : palette.accent.opacity(0.1)
+                            speechRecognition.isRecording ? Color.red.opacity(0.12) : palette.accent.opacity(0.10),
+                            in: Circle()
                         )
-                        .clipShape(Circle())
                 }
                 .accessibilityLabel(speechRecognition.isRecording ? "Stop dictation" : "Start dictation")
                 .accessibilityValue(speechRecognition.isRecording ? "Recording" : "Not recording")
@@ -644,41 +840,49 @@ struct ChatView: View {
                             .focused($isInputFocused)
                     }
                 }
-                    .padding(12)
-                    .background(Color(.systemGray6))
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
-                    .onChange(of: speechRecognition.recognizedText) { _, newText in
-                        if let prefix = voiceDraftPrefix, !newText.isEmpty {
-                            inputText = prefix + newText
-                        }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(uiColor: .tertiarySystemBackground).opacity(0.45), in: RoundedRectangle(cornerRadius: 18))
+                .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.white.opacity(0.35), lineWidth: 0.6))
+                .onChange(of: speechRecognition.recognizedText) { _, newText in
+                    if let prefix = voiceDraftPrefix, !newText.isEmpty {
+                        inputText = prefix + newText
                     }
+                }
 
                 if (isLoading && activeResponseRunID != nil && actions.activity != .saving) || followUpGeneration != nil {
                     Button(action: stopGeneration) {
                         Image(systemName: "stop.circle.fill")
-                            .font(.system(size: 36))
+                            .font(.system(size: 34))
                             .foregroundStyle(palette.accent)
-                            .frame(width: 44, height: 44)
+                            .frame(width: 36, height: 36)
                     }
                     .accessibilityLabel("Stop generating")
                 } else {
-                    Button {
-                        sendMessage()
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 36))
-                            .foregroundStyle(inputText.isEmpty && attachments.isEmpty ? .gray : palette.accent)
-                    }
-                    .disabled((inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
+                    let canSend = !((inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
                         || isLoading || followUpGeneration != nil || isImportingAttachments || !(ragService.isReady || actions.handlesLocalReminder(inputText)
                             || GmailReadRequest(inputText, previous: lastUserMessage)?.canAnswerWithoutModel == true || ConversationRouter.isWakeScheduleQuestion(inputText)
                             || ConversationRouter.isDayPlanRequest(inputText)
                             || ConversationRouter.directReply(for: inputText) != nil))
+                    Button {
+                        sendMessage()
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(canSend ? palette.fill : Color.secondary.opacity(0.35), in: Circle())
+                    }
+                    .accessibilityLabel("Send message")
+                    .disabled(!canSend)
                 }
             }
-            .padding()
+            .padding(8)
+            .modifier(FluidGlassModifier(shape: RoundedRectangle(cornerRadius: 26)))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+            .padding(.top, 4)
         }
-        .background(.ultraThinMaterial)
         .alert("Microphone Access Required", isPresented: $showingVoicePermissionAlert) {
             Button("Settings") {
                 if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -939,19 +1143,31 @@ struct ChatView: View {
     // MARK: - Model Loading Banner
     private var modelStatusBanner: some View {
         HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+            ZStack {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color.orange.opacity(0.14))
+                    .frame(width: 34, height: 34)
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.orange)
+            }
             VStack(alignment: .leading, spacing: 2) {
-                Text(readinessTitle).font(.subheadline).fontWeight(.semibold)
+                Text(readinessTitle).font(.subheadline.weight(.semibold))
                 Text(notReadyMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 if ragService.localModelAssessment != .notSelected && ragService.localModelAssessment != .available {
-                    Button("Retry model check") { ragService.refreshReadiness() }.font(.caption)
+                    Button("Retry model check") { ragService.refreshReadiness() }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.accent)
                 }
             }
             Spacer()
         }
         .padding(12)
-        .background(.ultraThinMaterial)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.orange.opacity(0.25), lineWidth: 0.75))
+        .shadow(color: .black.opacity(0.03), radius: 3, y: 1)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
     }
 
     private var notReadyMessage: String {
@@ -1181,7 +1397,7 @@ struct ChatView: View {
 
 // The compatible Mac app otherwise adds a blank system keyboard-assistant window.
 // Keep this workaround local to the Mac chat composer; iPhone uses SwiftUI's field.
-private struct MacChatInput: View {
+struct MacChatInput: View {
     @Binding var text: String
     var isFocused: Binding<Bool>
 
@@ -1318,14 +1534,23 @@ struct MessageBubble: View {
                             onOpenSources: onShowContext
                         )
                         .padding(structured ? 0 : 12)
-                        .background(structured ? Color.clear : Color(.systemGray6))
+                        .background(structured ? Color.clear : Color(uiColor: .secondarySystemGroupedBackground))
                         .clipShape(RoundedRectangle(cornerRadius: structured ? 0 : 16))
+                        .overlay {
+                            if !structured {
+                                RoundedRectangle(cornerRadius: 16)
+                                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                            }
+                        }
+                        .shadow(color: structured ? .clear : .black.opacity(0.03), radius: 3, y: 1)
                     } else {
                         Text(message.content)
-                            .padding(12)
-                            .background(palette.fill)
+                            .font(.subheadline)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(palette.fill.gradient)
                             .foregroundStyle(.white)
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                            .clipShape(RoundedRectangle(cornerRadius: 18))
                     }
                 }
 
@@ -1359,10 +1584,13 @@ struct MessageBubble: View {
                                 onShowContext()
                             } label: {
                                 Label("View Sources", systemImage: "doc.text.magnifyingglass")
-                                    .font(.caption)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accent)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(palette.accent.opacity(0.12), in: Capsule())
                             }
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.capsule)
+                            .buttonStyle(.plain)
                         }
 
                         HStack(spacing: 4) {
@@ -1422,6 +1650,39 @@ struct MessageBubble: View {
     }
 }
 
+struct FluidGlassModifier<S: InsettableShape>: ViewModifier {
+    let shape: S
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(.regular.interactive(), in: shape)
+        } else {
+            fallback(content)
+        }
+        #else
+        fallback(content)
+        #endif
+    }
+
+    private func fallback(_ content: Content) -> some View {
+        content
+            .background(.ultraThinMaterial, in: shape)
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.45), Color.primary.opacity(0.08)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.75
+                )
+            )
+            .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
+    }
+}
+
 struct TypingIndicator: View {
     var isActive = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1435,7 +1696,9 @@ struct TypingIndicator: View {
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 14)
-            .background(Color(.systemGray6), in: Capsule())
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.03), radius: 3, y: 1)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Fibo is typing")
@@ -2131,22 +2394,29 @@ struct SuggestedQuestionCard: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                Image(systemName: question.icon)
-                    .font(.title3)
-                    .foregroundStyle(palette.accent)
+            VStack(alignment: .leading, spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(palette.accent.opacity(0.12))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: question.icon)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                }
 
                 Text(question.question)
-                    .font(.subheadline)
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.leading)
                     .lineLimit(2)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
-            .background(Color(.systemGray6))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
+            .padding(14)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.03), radius: 3, y: 1)
         }
+        .buttonStyle(.plain)
     }
 }
 
@@ -2245,5 +2515,6 @@ struct ContextView: View {
 
 #Preview {
     ChatView()
+        .environmentObject(ChatComposerState())
         .modelContainer(for: [ChatMessage.self, Conversation.self], inMemory: true)
 }

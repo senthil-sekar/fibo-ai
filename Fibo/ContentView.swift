@@ -78,10 +78,52 @@ struct ContentView: View {
 }
 
 // MARK: - Main Tab View
+@MainActor
+final class ChatComposerState: ObservableObject {
+    @Published var text = ""
+    @Published var isMacFocused = false
+    @Published var isLoading = false
+    @Published var isFollowUpGenerating = false
+    @Published var isActionSaving = false
+    @Published var isRecording = false
+    @Published var isStartingVoiceInput = false
+    @Published var isImportingAttachments = false
+    @Published var attachmentCount = 0
+    @Published var modelReady = false
+    @Published var canSend = false
+
+    var onSend: () -> Void = {}
+    var onStop: () -> Void = {}
+    var onToggleVoice: () -> Void = {}
+    var onChooseFiles: () -> Void = {}
+    var onPickPhotos: () -> Void = {}
+
+    static var usesNativeBottomAccessory: Bool {
+        #if compiler(>=6.2)
+        if #available(iOS 26.1, *) {
+            return true
+        }
+        #endif
+        return false
+    }
+}
+
 struct MainTabView: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.fiboPalette) private var palette
+    @StateObject private var composer = ChatComposerState()
 
     var body: some View {
+        tabView
+            .environmentObject(composer)
+            .modifier(NativeTabBarAccessoryModifier(
+                isEnabled: appState.selectedTab == .chat,
+                composer: composer,
+                palette: palette
+            ))
+    }
+
+    private var tabView: some View {
         TabView(selection: $appState.selectedTab) {
             ChatView()
                 .tabItem {
@@ -98,6 +140,115 @@ struct MainTabView: View {
         }
     }
 }
+
+private struct NativeTabBarAccessoryModifier: ViewModifier {
+    let isEnabled: Bool
+    @ObservedObject var composer: ChatComposerState
+    let palette: FiboPalette
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.1, *) {
+            content
+                .tabBarMinimizeBehavior(.onScrollDown)
+                .tabViewBottomAccessory(isEnabled: isEnabled) {
+                    NativeChatBottomAccessory(composer: composer, palette: palette)
+                }
+        } else if #available(iOS 26.0, *) {
+            content
+                .tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+#if compiler(>=6.2)
+@available(iOS 26.1, *)
+private struct NativeChatBottomAccessory: View {
+    @ObservedObject var composer: ChatComposerState
+    let palette: FiboPalette
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @FocusState private var isFocused: Bool
+
+    private var isInline: Bool { placement == .inline }
+
+    var body: some View {
+        HStack(spacing: isInline ? 6 : 8) {
+            if !isInline {
+                Menu {
+                    Button("Choose files", systemImage: "folder") { composer.onChooseFiles() }
+                        .disabled(composer.attachmentCount >= 4)
+                    Button("Photo Library", systemImage: "photo") { composer.onPickPhotos() }
+                        .disabled(composer.attachmentCount >= 4)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                        .frame(width: 32, height: 32)
+                        .background(palette.accent.opacity(0.12), in: Circle())
+                }
+                .accessibilityLabel("Attach files")
+                .disabled(composer.isLoading || composer.isImportingAttachments)
+            }
+
+            Button(action: composer.onToggleVoice) {
+                Image(systemName: composer.isRecording ? "mic.fill" : "mic")
+                    .font(.system(size: isInline ? 15 : 16, weight: .semibold))
+                    .foregroundStyle(composer.isRecording ? .red : palette.accent)
+                    .frame(width: isInline ? 30 : 32, height: isInline ? 30 : 32)
+                    .background(
+                        composer.isRecording ? Color.red.opacity(0.14) : palette.accent.opacity(0.12),
+                        in: Circle()
+                    )
+            }
+            .accessibilityLabel(composer.isRecording ? "Stop dictation" : "Start dictation")
+            .accessibilityValue(composer.isRecording ? "Recording" : "Not recording")
+            .disabled(composer.isLoading || !composer.modelReady || composer.isStartingVoiceInput)
+
+            Group {
+                if ProcessInfo.processInfo.isiOSAppOnMac {
+                    MacChatInput(text: $composer.text, isFocused: $composer.isMacFocused)
+                } else {
+                    TextField("Ask me anything...", text: $composer.text, axis: isInline ? .horizontal : .vertical)
+                        .textFieldStyle(.plain)
+                        .lineLimit(isInline ? 1...1 : 1...3)
+                        .focused($isFocused)
+                }
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+
+            if (composer.isLoading && !composer.isActionSaving) || composer.isFollowUpGenerating {
+                Button(action: composer.onStop) {
+                    Image(systemName: "stop.circle.fill")
+                        .font(.system(size: 30))
+                        .foregroundStyle(palette.accent)
+                        .frame(width: 32, height: 32)
+                }
+                .accessibilityLabel("Stop generating")
+            } else {
+                Button(action: composer.onSend) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(composer.canSend ? palette.fill : Color.secondary.opacity(0.35), in: Circle())
+                }
+                .accessibilityLabel("Send message")
+                .disabled(!composer.canSend)
+            }
+        }
+        .padding(.horizontal, isInline ? 6 : 8)
+        .padding(.vertical, isInline ? 4 : 6)
+    }
+}
+#endif
 
 // MARK: - Onboarding & Setup Guide
 enum SetupGuidePage: Int, CaseIterable, Identifiable {

@@ -380,8 +380,122 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Privacy") {
+            settingsScrollContent
+                .background(settingsBackground)
+                .overlay(alignment: .top) { settingsHeaderOverlay }
+                .navigationTitle("Settings")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.hidden, for: .navigationBar)
+                .sheet(isPresented: $showEmailConnection) {
+                    EmailAccountConnectionView(modelContext: modelContext)
+                }
+                .sheet(isPresented: $showSetupGuide) {
+                    OnboardingView(isReplay: true)
+                }
+                .alert("Enable connected services?", isPresented: $confirmConnected) {
+                    Button("Enable") { strictLocal = false }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(
+                        "Connected services enable optional Google sync and online web search. Your AI model always runs on this device."
+                    )
+                }
+                .onChange(of: rag.isLocalModelLoaded) { _, loaded in
+                    if !loaded { unloadRequested = false }
+                }
+        }
+    }
+
+    private var settingsBackground: some View {
+        ZStack {
+            Color(uiColor: .systemGroupedBackground)
+            RadialGradient(
+                colors: [palette.accent.opacity(0.11), .clear],
+                center: .topLeading,
+                startRadius: 20,
+                endRadius: 420
+            )
+            RadialGradient(
+                colors: [palette.accent.opacity(0.08), .clear],
+                center: .bottomTrailing,
+                startRadius: 10,
+                endRadius: 380
+            )
+        }
+        .ignoresSafeArea()
+    }
+
+    private var settingsHeaderOverlay: some View {
+        ZStack(alignment: .trailing) {
+            HStack(spacing: 8) {
+                FiboCompanion(
+                    state: .idle,
+                    isActive: true,
+                    diameter: 28,
+                    interactive: false,
+                    allowsStylePicker: false,
+                    accessibilityIdentifier: nil
+                )
+                Text("Settings & Privacy")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .modifier(FluidGlassModifier(shape: Capsule()))
+            .frame(maxWidth: .infinity)
+
+            Button {
+                dismiss()
+            } label: {
+                Text("Done")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .modifier(FluidGlassModifier(shape: Capsule()))
+            }
+            .padding(.trailing, 16)
+        }
+        .padding(.vertical, 10)
+    }
+
+    private var settingsScrollContent: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                privacySection
+                notificationsSection
+                if !strictLocal || !emailAccounts.isEmpty {
+                    emailSection
+                }
+                connectedSourcesSection
+                appearanceSection
+                localModelSection
+                dataSection
+                aboutSection
+            }
+            .frame(maxWidth: 540)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 32)
+            .frame(maxWidth: .infinity)
+        }
+        .contentMargins(.top, 60, for: .scrollContent)
+    }
+
+    private var privacySection: some View {
+        SettingsSectionGroup(title: "Privacy") {
+            SettingsCardContainer {
+                HStack(spacing: 12) {
+                    SettingsIconTile(icon: "lock.shield.fill", palette: palette)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Strict Local mode")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Blocks web search, Google sync, and synced calendars when turned on.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
                     Toggle(
                         "Strict Local mode",
                         isOn: Binding(
@@ -394,46 +508,91 @@ struct SettingsView: View {
                                     confirmConnected = true
                                 }
                             }))
-                    Toggle(
-                        "Require Face ID or device passcode",
-                        isOn: Binding(
-                            get: { appLockEnabled },
-                            set: { enable in
-                                appLockError = nil
-                                if enable {
-                                    guard !isUpdatingAppLock else { return }
-                                    isUpdatingAppLock = true
-                                    Task {
-                                        defer { isUpdatingAppLock = false }
-                                        if await AppLock.shared.unlock() {
-                                            appLockEnabled = true
-                                        } else {
-                                            appLockEnabled = false
-                                            appLockError = AppLock.shared.error
+                        .labelsHidden()
+                        .tint(palette.accent)
+                }
+            }
+
+            SettingsCardContainer {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 12) {
+                        SettingsIconTile(icon: "faceid", palette: palette)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Face ID / Passcode Lock")
+                                .font(.subheadline.weight(.semibold))
+                            Text("Protect Fibo when reopening the app.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Toggle(
+                            "Require Face ID or device passcode",
+                            isOn: Binding(
+                                get: { appLockEnabled },
+                                set: { enable in
+                                    appLockError = nil
+                                    if enable {
+                                        guard !isUpdatingAppLock else { return }
+                                        isUpdatingAppLock = true
+                                        Task {
+                                            defer { isUpdatingAppLock = false }
+                                            if await AppLock.shared.unlock() {
+                                                appLockEnabled = true
+                                            } else {
+                                                appLockEnabled = false
+                                                appLockError = AppLock.shared.error
+                                            }
                                         }
+                                    } else {
+                                        appLockEnabled = false
                                     }
-                                } else {
-                                    appLockEnabled = false
-                                }
-                            }))
-                        .disabled(isUpdatingAppLock)
+                                }))
+                            .labelsHidden()
+                            .tint(palette.accent)
+                            .disabled(isUpdatingAppLock)
+                    }
                     if let appLockError {
                         Text(appLockError)
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
-                    NavigationLink("Online search") {
-                        OnlineSearchForm()
-                            .navigationTitle("Online search")
-                    }
-                    Text(
-                        "Strict Local blocks online search, Google refresh, and writes to synced calendars. AI models always run on this device. Model downloads need internet and a separate tap."
-                    ).font(.caption)
                 }
+            }
 
-                Section("Notifications") {
+            NavigationLink {
+                OnlineSearchForm()
+                    .navigationTitle("Online search")
+            } label: {
+                SettingsCardRow(
+                    icon: "globe",
+                    title: "Online search",
+                    subtitle: "Wikipedia & DuckDuckGo keyless search, or Tavily",
+                    palette: palette,
+                    trailingCheck: !strictLocal
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Online search")
+        }
+    }
+
+    private var notificationsSection: some View {
+        SettingsSectionGroup(title: "Notifications") {
+            SettingsCardContainer {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        SettingsIconTile(icon: "bell.badge.fill", palette: palette)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Reminders & Routines")
+                                .font(.subheadline.weight(.semibold))
+                            Text("Ask Fibo in Chat to schedule local notifications.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
                     #if DEBUG
-                    Button("Send test notification") {
+                    Button {
                         Task {
                             do {
                                 try await LocalScheduleService.sendTestNotification()
@@ -442,239 +601,430 @@ struct SettingsView: View {
                                 notificationStatus = error.localizedDescription
                             }
                         }
+                    } label: {
+                        Label("Send test notification", systemImage: "bell.and.waves.left.and.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(palette.accent.opacity(0.11), in: Capsule())
                     }
-                    if let notificationStatus { Text(notificationStatus).font(.caption) }
+                    .buttonStyle(.plain)
+                    if let notificationStatus {
+                        Text(notificationStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     #endif
-                    Text("Ask Fibo in Chat to schedule reminders or recurring local routines.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
+            }
+        }
+    }
 
-                if !strictLocal || !emailAccounts.isEmpty {
-                    Section("Email Accounts") {
-                        if emailAccounts.isEmpty {
-                            Button {
-                                showEmailConnection = true
-                            } label: {
-                                Label("Connect Email Account", systemImage: "envelope.badge.fill")
-                            }
-                        } else {
-                            ForEach(emailAccounts) { account in
-                                NavigationLink {
-                                    EmailAccountSettingsView(account: account)
-                                } label: {
-                                    EmailAccountRow(account: account)
-                                }
-                            }
-                            Button {
-                                showEmailConnection = true
-                            } label: {
-                                Label("Add Another Account", systemImage: "plus")
-                            }
-                        }
-                    }
+    private var emailSection: some View {
+        SettingsSectionGroup(title: "Email Accounts") {
+            if emailAccounts.isEmpty {
+                Button {
+                    showEmailConnection = true
+                } label: {
+                    SettingsCardRow(
+                        icon: "envelope.badge.fill",
+                        title: "Connect Email Account",
+                        subtitle: "Read-only on-demand Gmail lookups via Keychain",
+                        palette: palette
+                    )
                 }
-
-                Section("Connected sources") {
-                    let status = ConnectionStatusLabel(isConnected: drive.isAuthenticated)
+                .buttonStyle(.plain)
+            } else {
+                ForEach(emailAccounts) { account in
                     NavigationLink {
-                        DriveView()
+                        EmailAccountSettingsView(account: account)
                     } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "externaldrive")
-                                .font(.title2)
-                                .foregroundStyle(.tint)
-                                .frame(width: 32)
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Google Drive")
-                                    .font(.subheadline)
-                                status.font(.caption2)
-                            }
+                        SettingsCardContainer {
+                            EmailAccountRow(account: account)
                         }
                     }
-                    .accessibilityLabel("Google Drive")
-                    .accessibilityValue(status.title)
+                    .buttonStyle(.plain)
                 }
+                Button {
+                    showEmailConnection = true
+                } label: {
+                    SettingsCardRow(
+                        icon: "plus.circle.fill",
+                        title: "Add Another Account",
+                        subtitle: "Connect another Gmail inbox",
+                        palette: palette
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
 
-                Section("Appearance") {
-                    Menu {
-                        Picker("Color palette", selection: $palette) {
-                            ForEach(FiboPalette.allCases) { option in
-                                Text(option.title).tag(option)
-                            }
+    private var connectedSourcesSection: some View {
+        SettingsSectionGroup(title: "Connected Sources") {
+            let status = ConnectionStatusLabel(isConnected: drive.isAuthenticated)
+            NavigationLink {
+                DriveView()
+            } label: {
+                SettingsCardContainer {
+                    HStack(spacing: 12) {
+                        SettingsIconTile(icon: "externaldrive.fill", palette: palette)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Google Drive")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            status.font(.caption)
                         }
-                    } label: {
-                        LabeledContent {
-                            HStack(spacing: 6) {
-                                Circle().fill(palette.accent).frame(width: 10, height: 10)
-                                Text(palette.title)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.caption)
-                            }
+                        Spacer(minLength: 8)
+                        if drive.isAuthenticated {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(.green)
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Google Drive")
+            .accessibilityValue(status.title)
+        }
+    }
+
+    private var appearanceSection: some View {
+        SettingsSectionGroup(title: "Appearance") {
+            Menu {
+                Picker("Color palette", selection: $palette) {
+                    ForEach(FiboPalette.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+            } label: {
+                SettingsCardContainer {
+                    HStack(spacing: 12) {
+                        SettingsIconTile(icon: "paintpalette.fill", palette: palette)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Color palette")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text(palette.title)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Circle()
+                            .fill(palette.accent)
+                            .frame(width: 12, height: 12)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
-                        } label: {
-                            Label("Color palette", systemImage: "paintpalette")
-                        }
-                        .contentShape(Rectangle())
                     }
-                    .accessibilityLabel("Color palette")
-                    .accessibilityValue(palette.title)
-                    .accessibilityIdentifier("SettingsColorPalette")
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Color palette")
+            .accessibilityValue(palette.title)
+            .accessibilityIdentifier("SettingsColorPalette")
 
-                    NavigationLink {
-                        AvatarStyleSettingsView()
-                    } label: {
+            NavigationLink {
+                AvatarStyleSettingsView()
+            } label: {
+                SettingsCardContainer {
+                    HStack(spacing: 12) {
                         AvatarSettingsRow()
-                    }
-                    .accessibilityIdentifier("SettingsFiboAvatarRow")
-                }
-
-                localModelSection
-
-                Section("Data") {
-                    NavigationLink("Encrypted backup and restore") { BackupView() }
-
-                    Button("Rebuild search index") {
-                        Task {
-                            let report = await RAGService.shared.rebuildIndex(
-                                entries: journalEntries,
-                                items: allProfileItems,
-                                emails: allEmails,
-                                documents: allDocuments
-                            )
-                            indexStatus = report.summary
-                        }
-                    }
-                    .disabled(rag.isProcessing)
-
-                    if rag.isProcessing {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text(rag.processingStatus).font(.caption).foregroundStyle(.secondary)
-                        }
-                    } else if let indexStatus {
-                        Text(indexStatus).font(.caption).foregroundStyle(.secondary)
-                    }
-                    if let persistError = vectorStore.lastPersistError {
-                        Label(persistError, systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption).foregroundStyle(.red)
-                    }
-                }
-
-                Section("About") {
-                    HStack {
-                        Text("Version")
-                        Spacer()
-                        Text("1.0.0")
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Text("All memories, chat history, and imported files stay stored on this device.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text("Fibo by Senthil Sekar")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
-                    Button {
-                        showSetupGuide = true
-                    } label: {
-                        Label("Setup & Usage Guide", systemImage: "book.pages")
-                    }
-                    .accessibilityIdentifier("SettingsSetupGuideButton")
-
-                    NavigationLink {
-                        PrivacyPolicyView()
-                    } label: {
-                        Label("Privacy Policy", systemImage: "lock.shield")
-                    }
-                    NavigationLink {
-                        SupportView()
-                    } label: {
-                        Label("Support", systemImage: "questionmark.circle")
-                    }
-                    NavigationLink {
-                        ThirdPartyLicensesView()
-                    } label: {
-                        Label("Third-Party Licenses", systemImage: "doc.text")
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
                     }
                 }
             }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") {
-                        dismiss()
-                    }
-                }
-            }
-            .sheet(isPresented: $showEmailConnection) {
-                EmailAccountConnectionView(modelContext: modelContext)
-            }
-            .sheet(isPresented: $showSetupGuide) {
-                OnboardingView(isReplay: true)
-            }
-            .alert("Enable connected services?", isPresented: $confirmConnected) {
-                Button("Enable") { strictLocal = false }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(
-                    "Connected services enable optional Google sync and online web search. Your AI model always runs on this device."
-                )
-            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("SettingsFiboAvatarRow")
         }
     }
 
     // MARK: - Model status
 
     private var localModelSection: some View {
-        Section {
-            NavigationLink("Browse Models") {
+        SettingsSectionGroup(title: "On-Device Model") {
+            NavigationLink {
                 ModelBrowserView()
+            } label: {
+                SettingsCardRow(
+                    icon: "cpu.fill",
+                    title: "Browse Models",
+                    subtitle: modelStatusSubtitle,
+                    palette: palette,
+                    trailingCheck: rag.isReady
+                )
             }
-            modelStatusRow
-            Button(unloadRequested ? "Unloading Model…" : "Unload Model") {
-                unloadRequested = true
-                Task { await LocalGenerationGate.shared.releaseWhenIdle() }
+            .buttonStyle(.plain)
+
+            SettingsCardContainer {
+                HStack(spacing: 12) {
+                    SettingsIconTile(icon: "memorychip", palette: palette)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(unloadRequested ? "Unloading Model…" : "Unload Model")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Frees RAM after any active reply; stays downloaded.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Unload") {
+                        unloadRequested = true
+                        Task { await LocalGenerationGate.shared.releaseWhenIdle() }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(rag.isLocalModelLoaded && !unloadRequested ? palette.accent : .secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        (rag.isLocalModelLoaded && !unloadRequested ? palette.accent : Color.secondary).opacity(0.12),
+                        in: Capsule()
+                    )
+                    .disabled(!rag.isLocalModelLoaded || unloadRequested)
+                }
             }
-            .disabled(!rag.isLocalModelLoaded || unloadRequested)
-            NavigationLink("Advanced Inference") {
+
+            NavigationLink {
                 InferenceSettingsView()
+            } label: {
+                SettingsCardRow(
+                    icon: "slider.horizontal.3",
+                    title: "Advanced Inference",
+                    subtitle: "Context budget, temperature & generation tuning",
+                    palette: palette
+                )
             }
-        } header: {
-            Text("On-Device Model")
-        } footer: {
-            Text("Unloading frees memory after any active reply finishes. The model stays downloaded and reloads when Fibo needs it.")
-        }
-        .onChange(of: rag.isLocalModelLoaded) { _, loaded in
-            if !loaded { unloadRequested = false }
+            .buttonStyle(.plain)
         }
     }
 
-    @ViewBuilder
-    private var modelStatusRow: some View {
+    private var modelStatusSubtitle: String {
         if !LocalModelRuntime.supportsInference && rag.localModelAssessment == .available {
-            Label("Model files available · generation unavailable", systemImage: "info.circle")
-                .foregroundStyle(.secondary)
-                .font(.caption)
+            return "Model files available · generation unavailable"
         } else if rag.isLocalModelLoaded {
-            Label("Loaded in memory", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-                .font(.caption)
+            return "Loaded in memory and ready"
         } else if rag.isReady && readiness.checkedPath == Configuration.LocalModel.path {
-            Label("Ready · not loaded", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-                .font(.caption)
+            return "Ready on device · not loaded yet"
+        } else if rag.isReady {
+            return "Files available — run check in Browse Models"
         } else {
-            Label(
-                rag.isReady
-                    ? "Model files available — run generation check in Browse Models"
-                    : "No complete model selected — Browse Models above", systemImage: "circle"
+            return "No complete model selected yet"
+        }
+    }
+
+    private var dataSection: some View {
+        SettingsSectionGroup(title: "Data & Recovery") {
+            NavigationLink {
+                BackupView()
+            } label: {
+                SettingsCardRow(
+                    icon: "lock.doc.fill",
+                    title: "Encrypted backup & restore",
+                    subtitle: "Portable recovery key, zero credentials stored",
+                    palette: palette
+                )
+            }
+            .buttonStyle(.plain)
+
+            SettingsCardContainer {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        SettingsIconTile(icon: "arrow.triangle.2.circlepath", palette: palette)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Search Index")
+                                .font(.subheadline.weight(.semibold))
+                            Text(rag.isProcessing ? rag.processingStatus : (indexStatus ?? "Rebuild local memory & document embeddings"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        if rag.isProcessing {
+                            ProgressView()
+                        } else {
+                            Button("Rebuild") {
+                                Task {
+                                    let report = await RAGService.shared.rebuildIndex(
+                                        entries: journalEntries,
+                                        items: allProfileItems,
+                                        emails: allEmails,
+                                        documents: allDocuments
+                                    )
+                                    indexStatus = report.summary
+                                }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(palette.accent.opacity(0.12), in: Capsule())
+                        }
+                    }
+                    if let persistError = vectorStore.lastPersistError {
+                        Label(persistError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+        }
+    }
+
+    private var aboutSection: some View {
+        SettingsSectionGroup(title: "About & Help") {
+            Button {
+                showSetupGuide = true
+            } label: {
+                SettingsCardRow(
+                    icon: "book.pages.fill",
+                    title: "Setup & Usage Guide",
+                    subtitle: "Replay the 5-step onboarding walkthrough",
+                    palette: palette
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("SettingsSetupGuideButton")
+
+            NavigationLink {
+                SupportView()
+            } label: {
+                SettingsCardRow(
+                    icon: "stethoscope",
+                    title: "Support & Diagnostics",
+                    subtitle: "Help, crash reports & memory headroom on device",
+                    palette: palette,
+                    trailingCheck: true
+                )
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
+                PrivacyPolicyView()
+            } label: {
+                SettingsCardRow(
+                    icon: "hand.raised.fill",
+                    title: "Privacy Policy",
+                    subtitle: "How Fibo handles your local data & permissions",
+                    palette: palette
+                )
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
+                ThirdPartyLicensesView()
+            } label: {
+                SettingsCardRow(
+                    icon: "doc.text.fill",
+                    title: "Third-Party Licenses",
+                    subtitle: "Open-source libraries and model attributions",
+                    palette: palette
+                )
+            }
+            .buttonStyle(.plain)
+
+            SettingsCardContainer {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Fibo")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text("Version 1.0.0")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("All memories, chat history, and imported files stay stored on this device. Fibo by Senthil Sekar.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+private struct SettingsSectionGroup<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title.uppercased())
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+            VStack(spacing: 10) {
+                content()
+            }
+        }
+    }
+}
+
+private struct SettingsCardContainer<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16)
+                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
             )
-            .foregroundStyle(.secondary)
-            .font(.caption)
+            .shadow(color: .black.opacity(0.03), radius: 4, y: 1)
+    }
+}
+
+private struct SettingsIconTile: View {
+    let icon: String
+    let palette: FiboPalette
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(palette.accent.opacity(0.12))
+                .frame(width: 36, height: 36)
+            Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.accent)
+        }
+    }
+}
+
+private struct SettingsCardRow: View {
+    let icon: String
+    let title: String
+    let subtitle: String
+    let palette: FiboPalette
+    var trailingCheck: Bool = false
+
+    var body: some View {
+        SettingsCardContainer {
+            HStack(spacing: 12) {
+                SettingsIconTile(icon: icon, palette: palette)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 8)
+                if trailingCheck {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.green)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
         }
     }
 }
