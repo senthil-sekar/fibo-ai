@@ -715,6 +715,14 @@ struct EmailDigest {
         case action
         case update
 
+        var briefingSection: String {
+            switch self {
+            case .action: "Action needed"
+            case .billing, .meeting: "Bills and dates"
+            case .update: "Important updates"
+            }
+        }
+
         var label: String {
             switch self {
             case .billing: return "BILL / PAYMENT"

@@ -1781,6 +1781,19 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(link.runs.contains { $0.link?.absoluteString.hasSuffix("Revelation_%28short_story%29") == true })
     }
 
+    func testLiveMarkdownPreviewPreservesBriefingHierarchyAndCodeAcrossBatches() {
+        var live = StreamingChatMarkdown()
+        let first = live.append("## Bills and dates\n\n### Acme — Invoice\n- **Amount:")
+        XCTAssertEqual(first.map(\.style).prefix(2), [.heading(2), .heading(3)])
+        let next = live.append("** $42 [1]\n\n```swift\nlet a = 1\n\n")
+        let sections = ChatMarkdownParser.groupIntoSections(next)
+        XCTAssertEqual(sections.map(\.level), [2, 3])
+        XCTAssertEqual(sections[1].blocks.first?.style, .keyValue(label: "Amount", value: "$42 [1]"))
+        let last = live.append("let b = 2\n```\n\n")
+        XCTAssertEqual(last.last?.text, "let a = 1\n\nlet b = 2")
+        XCTAssertEqual(last.last?.style, .code)
+    }
+
     func testChatMarkdownBlocksAndUnfinishedStreamingCode() {
         let blocks = ChatMarkdownParser.blocks("## Basics\n\n- **Learn**\n2. Practice\n> A note\n\n```swift\n  let x = \"**literal**\"")
         XCTAssertEqual(blocks, [
@@ -2924,8 +2937,9 @@ final class AssistantTests: XCTestCase {
     }
 
     func testRenderDemoShowcaseFrames() throws {
-        let outDir = URL(fileURLWithPath: "/Users/senthilsekar/.gemini/antigravity/brain/12409f41-fb46-46d6-8b46-8a5b8270f88b/scratch/demo-frames")
+        let outDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: outDir) }
 
         func save<V: View>(_ name: String, _ content: V) throws {
             let wrapped = content

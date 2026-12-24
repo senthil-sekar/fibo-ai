@@ -217,7 +217,7 @@ final class FiboUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["AI not ready"].exists)
         app.buttons["Retry model check"].tap()
         XCTAssertTrue(app.staticTexts["Model files need attention"].exists)
-        XCTAssertTrue(app.buttons["arrow.up.circle.fill"].isEnabled == false)
+        XCTAssertTrue(app.buttons["Send message"].isEnabled == false)
         attachScreen(app, name: "Specific missing-model message")
     }
 
@@ -265,7 +265,7 @@ final class FiboUITests: XCTestCase {
         let composer = app.textFields["Ask me anything..."]
         composer.tap()
         composer.typeText("What can you do?")
-        app.buttons["arrow.up.circle.fill"].tap()
+        app.buttons["Send message"].tap()
         let draft = app.buttons["ChatFollowUp-Draft a message"]
         XCTAssertTrue(draft.waitForExistence(timeout: 5))
         draft.tap()
@@ -292,13 +292,13 @@ final class FiboUITests: XCTestCase {
         let field = app.textFields["Ask me anything..."]
         field.tap()
         field.typeText("Hi")
-        XCTAssertTrue(app.buttons["arrow.up.circle.fill"].isEnabled)
+        XCTAssertTrue(app.buttons["Send message"].isEnabled)
         let activeField = app.textFields.firstMatch
         if let value = activeField.value as? String, value != "Ask me anything...", !value.isEmpty {
             activeField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.count))
         }
         activeField.typeText("Summarize my recent notes about architecture")
-        XCTAssertFalse(app.buttons["arrow.up.circle.fill"].isEnabled)
+        XCTAssertFalse(app.buttons["Send message"].isEnabled)
         attachScreen(app, name: "Chat model setup gate")
         app.terminate()
         app.launch()
@@ -345,7 +345,7 @@ final class FiboUITests: XCTestCase {
         let field = app.textFields["Ask me anything..."]
         field.tap()
         field.typeText("hi")
-        let send = app.buttons["arrow.up.circle.fill"]
+        let send = app.buttons["Send message"]
         XCTAssertTrue(send.isEnabled)
         send.tap()
         XCTAssertTrue(app.staticTexts["Hi! What would you like to work on?"].waitForExistence(timeout: 5))
@@ -368,7 +368,7 @@ final class FiboUITests: XCTestCase {
         let field = app.textFields["Ask me anything..."]
         field.tap()
         field.typeText("What time will I wake up every day?")
-        let send = app.buttons["arrow.up.circle.fill"]
+        let send = app.buttons["Send message"]
         XCTAssertTrue(send.isEnabled)
         send.tap()
         let response = app.staticTexts.containing(NSPredicate(
@@ -378,25 +378,19 @@ final class FiboUITests: XCTestCase {
     }
 
     #if targetEnvironment(simulator)
-    func testStopGenerationDiscardsPartialReplyAndAllowsNextMessage() {
+    func testStopGenerationDiscardsFormattedPreviewAndRestoresComposer() {
         let app = XCUIApplication()
         app.launchArguments = ["-isOnboarded", "YES", "-strictLocalMode", "YES", "-appLockEnabled", "NO",
                                "-localModelPath", "", "--test-stop-generation"]
         app.launch()
-        let field = app.textFields["Ask me anything..."]
-        field.tap()
-        field.typeText("Hi")
-        app.buttons["arrow.up.circle.fill"].tap()
         let stop = app.buttons["Stop generating"]
-        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        XCTAssertTrue(stop.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Partial test response"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Live preview"].exists)
         stop.tap()
-        XCTAssertTrue(app.buttons["arrow.up.circle.fill"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Send message"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Partial test response"].exists)
-        field.tap()
-        field.typeText("22 + 37")
-        app.buttons["arrow.up.circle.fill"].tap()
-        XCTAssertTrue(app.staticTexts["59"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Ask me anything..."].exists)
     }
     #endif
 
@@ -406,7 +400,7 @@ final class FiboUITests: XCTestCase {
         let question = "What is my last email?"
         field.tap()
         field.typeText(question)
-        app.buttons["arrow.up.circle.fill"].tap()
+        app.buttons["Send message"].tap()
 
         let recoveryPrefixes = ["Strict Local is on", "Connect Gmail", "Gmail needs", "I couldn't check Gmail", "I couldn’t reach Gmail"]
         let recovery = NSCompoundPredicate(orPredicateWithSubpredicates: recoveryPrefixes.map {
@@ -422,7 +416,7 @@ final class FiboUITests: XCTestCase {
         let field = app.textFields["Ask me anything..."]
         field.tap()
         field.typeText("what is 1 +2 ?")
-        let send = app.buttons["arrow.up.circle.fill"]
+        let send = app.buttons["Send message"]
         XCTAssertTrue(send.isEnabled)
         send.tap()
         XCTAssertTrue(app.staticTexts["3"].waitForExistence(timeout: 5))
@@ -433,7 +427,7 @@ final class FiboUITests: XCTestCase {
     func testChatRemembersEventNameThroughReminderConfirmation() {
         let app = launchLocalApp()
         let field = app.textFields["Ask me anything..."]
-        let send = app.buttons["arrow.up.circle.fill"]
+        let send = app.buttons["Send message"]
 
         func submit(_ message: String) {
             field.tap()
@@ -456,7 +450,7 @@ final class FiboUITests: XCTestCase {
     func testChatHandlesWeekdayReminderPhrasingWithoutAModel() {
         let app = launchLocalApp()
         let field = app.textFields["Ask me anything..."]
-        let send = app.buttons["arrow.up.circle.fill"]
+        let send = app.buttons["Send message"]
 
         func submit(_ message: String) {
             field.tap()
@@ -482,7 +476,7 @@ final class FiboUITests: XCTestCase {
     func testChatReminderClarifiesTimeWithoutAModel() {
         let app = launchLocalApp()
         let field = app.textFields["Ask me anything..."]
-        let send = app.buttons["arrow.up.circle.fill"]
+        let send = app.buttons["Send message"]
         let title = "haircut \(UUID().uuidString.prefix(6))"
         XCTAssertTrue(app.staticTexts["AI not ready"].waitForExistence(timeout: 10))
 

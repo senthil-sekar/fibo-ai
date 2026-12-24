@@ -36,7 +36,7 @@ Pick a lightweight, code-drawn vector companion in **Settings → Appearance →
 Fibo is organized around three simple tabs—**AI Chat**, **Today**, and **Library**:
 
 - **Local-first AI chat:** Continuous conversation with rolling on-device memory, thumbs-up/down style feedback, source citations (`[1]`), voice dictation, read-aloud, and one-tap **Copy text**.
-- **Rich, structured answers:** Clean section cards, aligned key-value rows, scrollable Markdown tables, and interactive **Bar / Line / Pie** charts rendered natively with Swift Charts (including automatic charts from numeric tables).
+- **Rich, structured answers:** Markdown formats as replies stream. Gmail briefings use category headings and per-email summaries. Completed replies support aligned key-value rows, scrollable tables, and interactive **Bar / Line / Pie** charts rendered with Swift Charts.
 - **Clickable, model-driven actions:** Tap suggested actions directly beneath replies to save tasks/reminders, open pre-filled Apple Calendar review, draft messages, or fetch order/shipment details from Gmail/Drive/web.
 - **Reminders, tasks, and Today:** Natural phrasing like *“Remind me tomorrow at 9 AM to …”* previews and confirms before saving; recurring routines and deadlines live in **Today**.
 - **Memories, journal, and Library:** Capture memories, goals, journals, skills, and drafts—and attach up to 4 PDFs, Word docs (`.docx`/`.doc`), RTF, text, Markdown, CSV, or images (on-device OCR).

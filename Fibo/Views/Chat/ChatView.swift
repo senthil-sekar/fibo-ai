@@ -45,7 +45,10 @@ struct ChatView: View {
     @State private var isStartingVoiceInput = false
     @State private var voiceDraftPrefix: String?
     @State private var isChatVisible = false
-    @State private var streamingText = ""
+    @State private var streamingBlocks: [ChatMarkdownParser.Block] = []
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var startedStreamingTest = false
+    #endif
     @State private var responseTask: Task<Void, Never>?
     @State private var activeResponseRunID: UUID?
     @State private var followUpGeneration: (reply: UUID, run: UUID)?
@@ -70,8 +73,8 @@ struct ChatView: View {
             listening: speechRecognition.isRecording,
             searching: isSearchingWeb,
             reading: isImportingAttachments || isReadingSources,
-            thinking: isStartingVoiceInput || (isLoading && streamingText.isEmpty),
-            replying: isLoading && !streamingText.isEmpty,
+            thinking: isStartingVoiceInput || (isLoading && streamingBlocks.isEmpty),
+            replying: isLoading && !streamingBlocks.isEmpty,
             speaking: textToSpeech.isSpeaking,
             saving: actions.activity == .saving,
             waiting: actions.activity == .waiting,
@@ -185,6 +188,15 @@ struct ChatView: View {
             .onAppear {
                 bindComposerActions()
                 syncComposerState()
+                #if DEBUG && targetEnvironment(simulator)
+                if !startedStreamingTest && ProcessInfo.processInfo.arguments.contains("--test-stop-generation") {
+                    startedStreamingTest = true
+                    Task { @MainActor in
+                        inputText = "Hi"
+                        sendMessage()
+                    }
+                }
+                #endif
             }
             .onChange(of: inputText) { _, newValue in
                 if composer.text != newValue { composer.text = newValue }
@@ -297,7 +309,7 @@ struct ChatView: View {
         attachments = []
         currentConversation = nil
         messages = []
-        streamingText = ""
+        streamingBlocks = []
         sourcePresentation = nil
         nativeActionPresentation = nil
         isLoading = false
@@ -528,7 +540,7 @@ struct ChatView: View {
                             .id("followUpOptions")
                     }
 
-                    if isLoading && streamingText.isEmpty {
+                    if isLoading && streamingBlocks.isEmpty {
                         HStack {
                             TypingIndicator(isActive: isChatVisible && scenePhase == .active)
                             Spacer(minLength: 0)
@@ -537,22 +549,16 @@ struct ChatView: View {
                         .id("loading")
                     }
 
-                    if !streamingText.isEmpty {
-                        // Keep the preview lightweight. The saved bubble formats
-                        // Markdown and shows reply actions once generation ends.
+                    if !streamingBlocks.isEmpty {
                         HStack(alignment: .top) {
-                            Text(verbatim: streamingText)
-                                .font(.subheadline)
-                                .padding(12)
-                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 16)
-                                        .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
-                                )
-                                .shadow(color: .black.opacity(0.03), radius: 3, y: 1)
+                            ChatMarkdown(content: "", parsedBlocks: streamingBlocks, isStreaming: true)
+                                .modifier(AssistantReplySurface())
                             Spacer(minLength: 60)
                         }
                         .id("streaming")
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { _ in
+                            proxy.scrollTo("streaming", anchor: .bottom)
+                        }
                     }
                 }
                 .padding()
@@ -573,10 +579,6 @@ struct ChatView: View {
                 } else {
                     withAnimation { scrollToLatestReply(using: proxy) }
                 }
-            }
-            .onChange(of: streamingText) { _, text in
-                guard !text.isEmpty else { return }
-                proxy.scrollTo("streaming", anchor: .bottom)
             }
         }
     }
@@ -908,7 +910,7 @@ struct ChatView: View {
             followUpGeneration = nil
         } else {
             responseTask?.cancel()
-            streamingText = ""
+            streamingBlocks = []
         }
     }
 
@@ -1004,7 +1006,7 @@ struct ChatView: View {
     ) {
         // Stream the assistant response.
         isLoading = true
-        streamingText = ""
+        streamingBlocks = []
 
         let recallRevision = AssistantStore.recallRevision
         followUpGeneration = nil
@@ -1014,7 +1016,7 @@ struct ChatView: View {
         responseTask = Task {
             defer {
                 if activeResponseRunID == runID {
-                    streamingText = ""
+                    streamingBlocks = []
                     isReadingSources = false
                     isSearchingWeb = false
                     isLoading = false
@@ -1024,13 +1026,15 @@ struct ChatView: View {
             }
             var collected: [ChatContext] = []
             var accumulated = ""
+            var pendingPreview = ""
+            var markdownPreview = StreamingChatMarkdown()
             var pendingNativeAction: NativeActionPresentation?
             var nextPreviewUpdate = ContinuousClock.now
             do {
                 try Task.checkCancellation()
                 #if DEBUG && targetEnvironment(simulator)
                 if ProcessInfo.processInfo.arguments.contains("--test-stop-generation"), userMessage == "Hi" {
-                    streamingText = "Partial test response"
+                    streamingBlocks = ChatMarkdownParser.blocks("### Live preview\n\n**Partial test response**")
                     try await Task.sleep(for: .seconds(15))
                 }
                 #endif
@@ -1054,10 +1058,12 @@ struct ChatView: View {
                             task: task, defaultToEvent: defaultToEvent, durationMinutes: durationMinutes)
                     case .token(let delta):
                         accumulated += delta
+                        pendingPreview += delta
                         let now = ContinuousClock.now
                         if now >= nextPreviewUpdate {
-                            streamingText = accumulated
-                            nextPreviewUpdate = now.advanced(by: .milliseconds(80))
+                            streamingBlocks = markdownPreview.append(pendingPreview)
+                            pendingPreview = ""
+                            nextPreviewUpdate = now.advanced(by: .milliseconds(100))
                         }
                     }
                 }
@@ -1132,7 +1138,7 @@ struct ChatView: View {
                 messages.append(assistantMessage)
             }
 
-            streamingText = ""
+            streamingBlocks = []
             isReadingSources = false
             isSearchingWeb = false
             isLoading = false
@@ -1479,6 +1485,20 @@ private struct MacChatTextView: UIViewRepresentable {
 }
 
 // MARK: - Message Bubble
+private struct AssistantReplySurface: ViewModifier {
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16)
+        content
+            .padding(12)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
+            .overlay {
+                shape.strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.03), radius: 3, y: 1)
+    }
+}
+
 struct MessageBubble: View {
     @Environment(\.fiboPalette) private var palette
     let message: ChatMessage
@@ -1531,22 +1551,12 @@ struct MessageBubble: View {
                     if message.isAssistant {
                         let displayText = isGreetingReply ? ConversationRouter.greetingDisplayText(message.content) : message.content
                         let sanitized = ChatMarkdownParser.sanitizeForDisplay(displayText)
-                        let structured = ChatMarkdownParser.isStructured(sanitized)
                         ChatMarkdown(
                             content: sanitized,
                             sourcesCount: message.contextSnippets?.count ?? 0,
                             onOpenSources: onShowContext
                         )
-                        .padding(structured ? 0 : 12)
-                        .background(structured ? Color.clear : Color(uiColor: .secondarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: structured ? 0 : 16))
-                        .overlay {
-                            if !structured {
-                                RoundedRectangle(cornerRadius: 16)
-                                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
-                            }
-                        }
-                        .shadow(color: structured ? .clear : .black.opacity(0.03), radius: 3, y: 1)
+                        .modifier(AssistantReplySurface())
                     } else {
                         Text(message.content)
                             .font(.subheadline)
@@ -1735,6 +1745,7 @@ enum ChatMarkdownParser {
 
     struct Section: Equatable {
         let title: String?
+        let level: Int
         let blocks: [Block]
     }
 
@@ -1758,7 +1769,7 @@ enum ChatMarkdownParser {
         let lines = content.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var result: [String] = []
         var fence: String?
-        let droppedMetaPattern = #"^\s*(?:[-*•]\s+)?(?:Type:\s*(?:BILL\s*/\s*PAYMENT|MEETING\s*/\s*EVENT|ACTION\s+NEEDED|UPDATE)|(?:Amounts|Dates(?:/Times)?)\s+mentioned:.*)\s*$"#
+        let droppedMetaPattern = #"^\s*(?:[-*•]\s+)?(?:Type:\s*(?:BILL\s*/\s*PAYMENT|MEETING\s*/\s*EVENT|ACTION\s+NEEDED|UPDATE)|Briefing category:.*|(?:Amounts|Dates(?:/Times)?)\s+mentioned:.*)\s*$"#
         let echoedEmailPattern = #"^\s*(?:[-*•]\s+)?Email\s*[—:\-]\s*"([^"]+)"(?:\s+from\s+([^\[\n]+?))?(?:\s*\[([A-Z][a-z]{2}\s+\d{1,2},\s*\d{4})\])?\s*$"#
         let headingBulletPattern = #"^\s*(?:[-*•])\s+([A-Z][A-Za-z0-9 &.,'-]{1,36}):\s*$"#
         let emailRegex = try? NSRegularExpression(pattern: echoedEmailPattern, options: [.caseInsensitive])
@@ -1805,14 +1816,17 @@ enum ChatMarkdownParser {
     }
 
     static func isStructured(_ content: String) -> Bool {
-        let parsed = blocks(content)
+        isStructured(blocks(content))
+    }
+
+    static func isStructured(_ parsed: [Block], allowCharts: Bool = true) -> Bool {
         var kvCount = 0
         for block in parsed {
             switch block.style {
             case .heading, .table, .divider:
                 return true
             case .code:
-                if ChatChartSpec.parse(language: block.language, body: block.text) != nil { return true }
+                if allowCharts && ChatChartSpec.parse(language: block.language, body: block.text) != nil { return true }
             case .keyValue:
                 kvCount += 1
                 if kvCount >= 2 { return true }
@@ -1826,19 +1840,22 @@ enum ChatMarkdownParser {
     static func groupIntoSections(_ blocks: [Block]) -> [Section] {
         var sections: [Section] = []
         var currentTitle: String?
+        var currentLevel = 0
         var buffer: [Block] = []
         func flush() {
             if currentTitle != nil || !buffer.isEmpty {
-                sections.append(Section(title: currentTitle, blocks: buffer))
+                sections.append(Section(title: currentTitle, level: currentLevel, blocks: buffer))
                 currentTitle = nil
+                currentLevel = 0
                 buffer = []
             }
         }
         for block in blocks {
             switch block.style {
-            case .heading:
+            case .heading(let level):
                 flush()
                 currentTitle = block.text
+                currentLevel = level
             case .divider:
                 flush()
             default:
@@ -1927,7 +1944,9 @@ enum ChatMarkdownParser {
                 } else if isStandaloneBoldHeading(trimmed) {
                     flushParagraph()
                     let title = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "*: \t"))
-                    result.append(Block(text: title, style: .heading(3)))
+                    let isCategory = ["action needed", "bills and dates", "important updates", "actions to take"]
+                        .contains(title.lowercased())
+                    result.append(Block(text: title, style: .heading(isCategory ? 2 : 3)))
                 } else { paragraph.append(line) }
             }
         }
@@ -2028,28 +2047,79 @@ enum ChatMarkdownParser {
     }
 }
 
+/// Parses committed paragraphs once and reparses only the unfinished tail.
+/// A blank line inside a fenced block is not a commit boundary.
+struct StreamingChatMarkdown {
+    private var committed: [ChatMarkdownParser.Block] = []
+    private var tail = ""
+
+    mutating func append(_ delta: String) -> [ChatMarkdownParser.Block] {
+        tail += delta
+        var lastBoundary = tail.startIndex
+        var start = tail.startIndex
+        var fence: String?
+        while let newline = tail[start...].firstIndex(of: "\n") {
+            let line = tail[start..<newline].trimmingCharacters(in: .whitespacesAndNewlines)
+            start = tail.index(after: newline)
+            if let delimiter = fence {
+                if line.hasPrefix(delimiter), line.dropFirst(delimiter.count).allSatisfy({ $0 == delimiter.first }) {
+                    fence = nil
+                }
+            } else if line.hasPrefix("```") || line.hasPrefix("~~~") {
+                fence = String(line.prefix(while: { $0 == line.first }))
+            } else if line.isEmpty {
+                lastBoundary = start
+            }
+        }
+        if lastBoundary != tail.startIndex {
+            committed += ChatMarkdownParser.blocks(ChatMarkdownParser.sanitizeForDisplay(String(tail[..<lastBoundary])))
+            tail.removeSubrange(..<lastBoundary)
+        }
+        var current = ChatMarkdownParser.sanitizeForDisplay(tail)
+        if fence == nil, let lastLine = current.split(separator: "\n", omittingEmptySubsequences: false).last {
+            let trimmed = lastLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.range(of: #"^(?:#{1,6}|[-+*]|\d+[.)])$"#, options: .regularExpression) != nil {
+                current.removeLast(lastLine.count)
+            } else if lastLine.components(separatedBy: "**").count.isMultiple(of: 2) {
+                current += "**"
+            }
+        }
+        return committed + ChatMarkdownParser.blocks(current)
+    }
+}
+
 struct ChatMarkdown: View {
     @Environment(\.fiboPalette) private var palette
     let content: String
     var sourcesCount: Int = 0
     var onOpenSources: (() -> Void)? = nil
+    var parsedBlocks: [ChatMarkdownParser.Block]? = nil
+    var isStreaming = false
 
     var body: some View {
-        let parsed = ChatMarkdownParser.blocks(content)
-        let structured = ChatMarkdownParser.isStructured(content)
+        let parsed = parsedBlocks ?? ChatMarkdownParser.blocks(content)
+        let structured = ChatMarkdownParser.isStructured(parsed, allowCharts: !isStreaming)
         Group {
             if structured {
                 let sections = ChatMarkdownParser.groupIntoSections(parsed)
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
-                        if section.title != nil {
+                        if let title = section.title, (1...2).contains(section.level) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                MemoizedInlineMarkdown(text: title, linkCitations: sourcesCount > 0).equatable()
+                                    .font(.headline)
+                                    .accessibilityAddTraits(.isHeader)
+                                if !section.blocks.isEmpty { blockStack(section.blocks) }
+                            }
+                            .padding(.top, 4)
+                        } else if section.title != nil {
                             VStack(alignment: .leading, spacing: 8) {
                                 if let title = section.title {
                                     HStack(spacing: 6) {
                                         RoundedRectangle(cornerRadius: 2)
                                             .fill(palette.accent)
                                             .frame(width: 3, height: 14)
-                                        Text(ChatMarkdownParser.displayInline(title, linkCitations: sourcesCount > 0))
+                                        MemoizedInlineMarkdown(text: title, linkCitations: sourcesCount > 0).equatable()
                                             .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(.primary)
                                             .accessibilityAddTraits(.isHeader)
@@ -2098,10 +2168,10 @@ struct ChatMarkdown: View {
     private func blockView(_ block: ChatMarkdownParser.Block) -> some View {
         switch block.style {
         case .paragraph:
-            Text(ChatMarkdownParser.displayInline(block.text, linkCitations: sourcesCount > 0))
+            MemoizedInlineMarkdown(text: block.text, linkCitations: sourcesCount > 0).equatable()
                 .font(.subheadline)
         case .heading(let level):
-            Text(ChatMarkdownParser.displayInline(block.text, linkCitations: sourcesCount > 0))
+            MemoizedInlineMarkdown(text: block.text, linkCitations: sourcesCount > 0).equatable()
                 .font(level == 1 ? .title3 : .subheadline)
                 .fontWeight(.semibold)
                 .accessibilityAddTraits(.isHeader)
@@ -2134,17 +2204,19 @@ struct ChatMarkdown: View {
         case .quote:
             HStack(alignment: .top, spacing: 8) {
                 RoundedRectangle(cornerRadius: 2).fill(palette.accent.opacity(0.45)).frame(width: 3)
-                Text(ChatMarkdownParser.displayInline(block.text, linkCitations: sourcesCount > 0))
+                MemoizedInlineMarkdown(text: block.text, linkCitations: sourcesCount > 0).equatable()
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true)
         case .divider:
             Divider().padding(.vertical, 2)
         case .table(let headers, let rows):
-            ChatTableBlockView(headers: headers, rows: rows, linkCitations: sourcesCount > 0)
+            ChatTableBlockView(headers: headers, rows: rows, linkCitations: sourcesCount > 0, showsInferredChart: !isStreaming)
         case .code:
-            if let spec = ChatChartSpec.parse(language: block.language, body: block.text) {
+            if !isStreaming, let spec = ChatChartSpec.parse(language: block.language, body: block.text) {
                 ChatChartBlockView(spec: spec)
+            } else if isStreaming && block.language == "fibo-chart" {
+                Text("Preparing chart…").font(.caption).foregroundStyle(.secondary)
             } else {
                 ScrollView(.horizontal) {
                     Text(verbatim: block.text)
@@ -2158,6 +2230,15 @@ struct ChatMarkdown: View {
     }
 }
 
+private struct MemoizedInlineMarkdown: View, Equatable {
+    let text: String
+    let linkCitations: Bool
+
+    var body: some View {
+        Text(ChatMarkdownParser.displayInline(text, linkCitations: linkCitations))
+    }
+}
+
 struct CollapsibleInlineText: View {
     @Environment(\.fiboPalette) private var palette
     let text: String
@@ -2168,7 +2249,7 @@ struct CollapsibleInlineText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(ChatMarkdownParser.displayInline(text, linkCitations: linkCitations))
+            MemoizedInlineMarkdown(text: text, linkCitations: linkCitations).equatable()
                 .lineLimit(isLong && !expanded ? 2 : nil)
             if isLong {
                 Button(expanded ? "Show less" : "Show more") {
@@ -2187,9 +2268,10 @@ struct ChatTableBlockView: View {
     let headers: [String]
     let rows: [[String]]
     var linkCitations: Bool = false
+    var showsInferredChart = true
 
     private var inferredChart: ChatChartSpec? {
-        ChatChartSpec.inferred(fromTable: headers, rows: rows)
+        showsInferredChart ? ChatChartSpec.inferred(fromTable: headers, rows: rows) : nil
     }
 
     var body: some View {
