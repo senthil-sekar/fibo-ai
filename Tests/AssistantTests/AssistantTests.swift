@@ -1,4 +1,5 @@
 import SwiftData
+import SwiftUI
 import UIKit
 import XCTest
 
@@ -2920,6 +2921,401 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(pages.filter { !$0.isRequired }.count, 4)
         XCTAssertEqual(SetupGuidePage.modelSetup.requirementLabel, "Required for AI chat")
         XCTAssertEqual(SetupGuidePage.privacyAndSources.requirementLabel, "Optional")
+    }
+
+    func testRenderDemoShowcaseFrames() throws {
+        let outDir = URL(fileURLWithPath: "/Users/senthilsekar/.gemini/antigravity/brain/12409f41-fb46-46d6-8b46-8a5b8270f88b/scratch/demo-frames")
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        func save<V: View>(_ name: String, _ content: V) throws {
+            let wrapped = content
+                .frame(width: 360, height: 640, alignment: .top)
+                .background(Color(uiColor: .systemGroupedBackground))
+                .environment(\.fiboPalette, .violet)
+                .environment(\.colorScheme, .light)
+            let renderer = ImageRenderer(content: wrapped)
+            renderer.scale = 2.0
+            let image = try XCTUnwrap(renderer.uiImage, "Failed to render \(name)")
+            let data = try XCTUnwrap(image.pngData())
+            try data.write(to: outDir.appendingPathComponent("\(name).png"))
+        }
+
+        let palette = FiboPalette.violet
+        let pillHeader: (String) -> AnyView = { title in
+            AnyView(
+                HStack(spacing: 8) {
+                    FiboCompanion(state: .idle, isActive: false, diameter: 28, interactive: false, allowsStylePicker: false, accessibilityIdentifier: nil, styleOverride: .drift)
+                    Text(title).font(.subheadline.weight(.semibold))
+                }
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+                .padding(.top, 18)
+            )
+        }
+
+        let tabBar: (Int) -> AnyView = { active in
+            AnyView(
+                HStack(spacing: 26) {
+                    ForEach(Array([(0, "bubble.left.and.bubble.right.fill"), (1, "sun.max.fill"), (2, "square.stack.3d.up.fill")].enumerated()), id: \.offset) { _, pair in
+                        Image(systemName: pair.1)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(pair.0 == active ? palette.accent : Color.secondary)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .background(pair.0 == active ? palette.accent.opacity(0.14) : Color.clear, in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+                .padding(.bottom, 14)
+            )
+        }
+
+        // 1. 7 Vector Companions
+        let companionTile: (FiboAvatarStyle) -> AnyView = { style in
+            AnyView(
+                VStack(spacing: 6) {
+                    FiboCompanion(state: .idle, isActive: false, diameter: 58, interactive: false, allowsStylePicker: false, accessibilityIdentifier: nil, styleOverride: style)
+                    Text(style.title).font(.caption.weight(.semibold))
+                    Text(style.matchingPalette.title).font(.caption2).foregroundStyle(style.matchingPalette.accent)
+                }
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(style == .drift ? palette.accent : Color.primary.opacity(0.07), lineWidth: style == .drift ? 1.5 : 0.5))
+            )
+        }
+        try save("01-companions", VStack(spacing: 14) {
+            pillHeader("Fibo")
+            Text("Choose your companion")
+                .font(.title3.weight(.bold))
+            Text("Code-drawn vector avatars · zero image RAM")
+                .font(.caption).foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                ForEach(Array(FiboAvatarStyle.allCases.prefix(6))) { style in
+                    companionTile(style)
+                }
+            }
+            .padding(.horizontal, 18)
+            HStack(spacing: 10) {
+                FiboCompanion(state: .idle, isActive: false, diameter: 44, interactive: false, allowsStylePicker: false, accessibilityIdentifier: nil, styleOverride: .pip)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Pip · Berry").font(.caption.weight(.semibold))
+                    Text("Plus 10 independent color palettes").font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(12)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            .padding(.horizontal, 18)
+            Spacer()
+            tabBar(0)
+        })
+
+        // 2. Setup & Usage Guide
+        try save("02-setup-guide", VStack(spacing: 14) {
+            HStack(spacing: 8) {
+                Text("2 of 5").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 10).padding(.vertical, 5).background(Color.primary.opacity(0.06), in: Capsule())
+                Text("Required for AI chat").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    .padding(.horizontal, 10).padding(.vertical, 5).background(Color.orange.opacity(0.14), in: Capsule())
+                Spacer()
+            }
+            .padding(.horizontal, 18).padding(.top, 20)
+            ZStack {
+                Circle().fill(palette.accent.opacity(0.14)).frame(width: 62, height: 62)
+                Image(systemName: "cpu").font(.system(size: 28, weight: .semibold)).foregroundStyle(palette.accent)
+            }
+            Text("Set Up Your AI").font(.title2.weight(.bold))
+            Text("Download one model over Wi-Fi so Fibo replies offline right on your device.")
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 26)
+            VStack(spacing: 10) {
+                ForEach([
+                    ("hare", "Small & fast (~0.7 GB)", "Llama 3.2 1B or Gemma 3 1B"),
+                    ("sparkles.rectangle.stack", "Recommended (~1.8 GB)", "Llama 3.2 3B for summaries & actions"),
+                    ("lock.shield", "Optional steps are skippable", "Privacy, Sources, Library & Tips"),
+                ], id: \.1) { icon, title, detail in
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10).fill(palette.accent.opacity(0.12)).frame(width: 34, height: 34)
+                            Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(palette.accent)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title).font(.caption.weight(.semibold))
+                            Text(detail).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(12)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                }
+            }
+            .padding(.horizontal, 18)
+            Text("Browse & Download Model")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(palette.accent)
+                .frame(maxWidth: .infinity).padding(.vertical, 11)
+                .background(palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 18)
+            Spacer()
+            HStack(spacing: 10) {
+                Text("Back").font(.subheadline.weight(.semibold)).frame(width: 78).padding(.vertical, 12)
+                    .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+                Text("Next").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+                    .background(palette.fill.gradient, in: RoundedRectangle(cornerRadius: 12))
+            }
+            .padding(.horizontal, 18).padding(.bottom, 22)
+        })
+
+        // 3. Rich Summary Cards + Clickable Actions + Copy
+        let summaryMD = """
+        ### Bambu Lab
+        **Status:** Out for delivery [1]
+        **Order:** us81134957 · Dec 24, 2026
+        **Items:** PETG Basic Black & White spools
+
+        ### Acme Power
+        **Amount:** $142.50 due Friday [2]
+        **Action:** Autopay is off — review bill
+        """
+        try save("03-summary-cards", VStack(alignment: .leading, spacing: 10) {
+            HStack { Spacer(); pillHeader("Fibo"); Spacer() }
+            HStack {
+                Spacer()
+                Text("Summarize my emails").font(.subheadline).foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(palette.fill, in: RoundedRectangle(cornerRadius: 16))
+            }.padding(.horizontal, 16)
+            ChatMarkdown(content: summaryMD, sourcesCount: 2, onOpenSources: {})
+                .padding(.horizontal, 16)
+            HStack(spacing: 12) {
+                Image(systemName: "speaker.wave.2").font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "doc.on.doc").font(.caption).foregroundStyle(.secondary)
+                Label("View Sources", systemImage: "doc.text.magnifyingglass")
+                    .font(.caption2.weight(.semibold)).foregroundStyle(palette.accent)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(palette.accent.opacity(0.12), in: Capsule())
+                Image(systemName: "hand.thumbsup").font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "hand.thumbsdown").font(.caption).foregroundStyle(.secondary)
+            }.padding(.horizontal, 18)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach([
+                    "Check updated shipment information",
+                    "Set a reminder for Friday to pay $142.50",
+                    "Add delivery note to Tasks",
+                ], id: \.self) { label in
+                    Label(label, systemImage: "sparkles")
+                        .font(.caption.weight(.medium)).foregroundStyle(palette.accent)
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(palette.accent.opacity(0.10), in: Capsule())
+                }
+            }.padding(.horizontal, 16)
+            Spacer()
+            HStack { Spacer(); tabBar(0); Spacer() }
+        })
+
+        // 4, 5, 6. Table + Interactive Charts (Bar, Pie, Line)
+        let billSpec = ChatChartSpec(
+            type: .bar, title: "Monthly Bills", unit: "$",
+            points: [
+                .init(label: "Power", value: 142.5),
+                .init(label: "Net", value: 79.99),
+                .init(label: "Water", value: 58),
+                .init(label: "Phone", value: 45),
+            ])
+        for (file, chartType, badge) in [
+            ("04-chart-bar", ChatChartSpec.ChartType.bar, "Bar"),
+            ("05-chart-pie", ChatChartSpec.ChartType.pie, "Pie"),
+            ("06-chart-line", ChatChartSpec.ChartType.line, "Line"),
+        ] {
+            let typed = ChatChartSpec(type: chartType, title: billSpec.title, unit: billSpec.unit, points: billSpec.points)
+            try save(file, VStack(alignment: .leading, spacing: 10) {
+                HStack { Spacer(); pillHeader("Fibo"); Spacer() }
+                HStack {
+                    Spacer()
+                    Text("Compare my monthly bills").font(.caption.weight(.medium)).foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(palette.fill, in: RoundedRectangle(cornerRadius: 16))
+                }.padding(.horizontal, 16)
+                // Compact table above explicit chart preview so all 3 chart styles stay identically framed
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("Bill").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Due").frame(width: 68, alignment: .leading)
+                        Text("Cost").frame(width: 66, alignment: .trailing)
+                    }
+                    .font(.caption.weight(.semibold)).padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(palette.accent.opacity(0.11))
+                    ForEach(Array([("Power", "Dec 27", "$142.50"), ("Internet", "Jan 2", "$79.99"), ("Water", "Jan 5", "$58.00"), ("Phone", "Jan 8", "$45.00")].enumerated()), id: \.offset) { idx, row in
+                        HStack {
+                            Text(row.0).fontWeight(.medium).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(row.1).foregroundStyle(.secondary).frame(width: 68, alignment: .leading)
+                            Text(row.2).frame(width: 66, alignment: .trailing)
+                        }
+                        .font(.caption).padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(idx.isMultiple(of: 2) ? Color.clear : Color.primary.opacity(0.025))
+                    }
+                }
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                .padding(.horizontal, 16)
+
+                ChatChartBlockView(spec: typed, caption: "Interactive \(badge) view · values in $")
+                    .padding(.horizontal, 16)
+                Spacer()
+                HStack { Spacer(); tabBar(0); Spacer() }
+            })
+        }
+
+        // 7. Reminders & Today
+        try save("07-reminder-today", VStack(alignment: .leading, spacing: 12) {
+            HStack { Spacer(); pillHeader("Today"); Spacer() }
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Strict Local · AI on this device", systemImage: "lock.shield")
+                    .font(.caption.weight(.semibold)).foregroundStyle(palette.accent)
+                Text("Remind me tomorrow at 9 AM to pay electric bill")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Text("Confirm").font(.caption2.weight(.semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 5).background(palette.fill, in: Capsule())
+                    Text("Cancel").font(.caption2.weight(.medium))
+                        .padding(.horizontal, 12).padding(.vertical, 5).background(Color.primary.opacity(0.07), in: Capsule())
+                }
+            }
+            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            .padding(.horizontal, 16)
+
+            Text("DUE & SCHEDULED").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 20)
+            ForEach([
+                ("bolt.fill", "Pay electric bill · $142.50", "Tomorrow, 9:00 AM · Notify"),
+                ("gift.fill", "Order birthday gift", "Wednesday, 3:00 PM · Notify"),
+                ("sun.max.fill", "Morning check-in routine", "Weekdays, 8:00 AM · Local"),
+            ], id: \.1) { icon, title, sub in
+                HStack(spacing: 12) {
+                    Image(systemName: icon).foregroundStyle(palette.accent).frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.caption.weight(.semibold))
+                        Text(sub).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "circle").foregroundStyle(.secondary)
+                }
+                .padding(12)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 16)
+            }
+            Text("GOALS").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 20)
+            HStack(spacing: 10) {
+                Image(systemName: "target").foregroundStyle(palette.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Launch personal AI companion").font(.caption.weight(.semibold))
+                    Text("3 of 4 milestones complete").font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(12)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 16)
+            Spacer()
+            HStack { Spacer(); tabBar(1); Spacer() }
+        })
+
+        // 8. Library & Files
+        try save("08-library-files", VStack(alignment: .leading, spacing: 12) {
+            HStack { Spacer(); pillHeader("Library"); Spacer() }
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                Text("Search memories, notes, files…").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(10)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 16)
+
+            ForEach([
+                ("brain", "Memory", "Prefer morning meetings", "Confirmed · Indexed locally"),
+                ("book.closed", "Journal", "Product launch notes", "Tags: work, reflection"),
+                ("doc.richtext", "Document", "Lease_2026.pdf", "PDFKit + OCR · 12 pages"),
+                ("photo", "Attachment", "Whiteboard_scan.png", "Vision OCR text extracted"),
+                ("arrow.triangle.2.circlepath", "Workflow", "Weekly inbox brief", "Reusable local prompt"),
+            ], id: \.2) { icon, kind, title, sub in
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 9).fill(palette.accent.opacity(0.12)).frame(width: 34, height: 34)
+                        Image(systemName: icon).font(.caption.weight(.semibold)).foregroundStyle(palette.accent)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(title).font(.caption.weight(.semibold))
+                            Text(kind).font(.caption2).foregroundStyle(palette.accent)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(palette.accent.opacity(0.10), in: Capsule())
+                        }
+                        Text(sub).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(11)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 16)
+            }
+            Text("Up to 4 attachments per chat · PDF, Word, CSV, RTF, Markdown & images")
+                .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity).padding(.horizontal, 20)
+            Spacer()
+            HStack { Spacer(); tabBar(2); Spacer() }
+        })
+
+        // 9. Privacy, Search, Voice & Diagnostics
+        try save("09-privacy-voice-search", VStack(spacing: 12) {
+            pillHeader("Settings & Privacy")
+            ForEach([
+                ("lock.shield.fill", "Strict Local mode", "Blocks web search & Google sync by default"),
+                ("faceid", "Face ID & encrypted backups", "Portable recovery key, zero credentials stored"),
+                ("envelope.badge", "Gmail & Drive (optional)", "Read-only on-demand lookups via Keychain"),
+                ("globe", "Free web reference & Tavily", "Wikipedia & DuckDuckGo keyless search"),
+                ("waveform", "On-device Voice & Read Aloud", "Dictate drafts locally with zero cloud audio"),
+                ("stethoscope", "Local MetricKit diagnostics", "Crash & memory headroom on device only"),
+            ], id: \.1) { icon, title, sub in
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10).fill(palette.accent.opacity(0.12)).frame(width: 34, height: 34)
+                        Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(palette.accent)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.caption.weight(.semibold))
+                        Text(sub).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
+                }
+                .padding(12)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 16)
+            }
+            Spacer()
+            tabBar(0)
+        })
+
+        // 10. Outro
+        try save("10-outro", VStack(spacing: 18) {
+            Spacer()
+            FiboCompanion(state: .idle, isActive: false, diameter: 112, interactive: false, allowsStylePicker: false, accessibilityIdentifier: nil, styleOverride: .drift)
+            Text("Fibo").font(.largeTitle.weight(.bold))
+            Text("A friendly personal assistant.\nA memory that stays with you.")
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            HStack(spacing: 8) {
+                ForEach(["On-device AI", "Private", "Actionable"], id: \.self) { tag in
+                    Text(tag).font(.caption2.weight(.semibold)).foregroundStyle(palette.accent)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(palette.accent.opacity(0.12), in: Capsule())
+                }
+            }
+            Text("Fibo by Senthil Sekar").font(.caption2).foregroundStyle(.tertiary).padding(.top, 8)
+            Spacer()
+        })
     }
 
 }

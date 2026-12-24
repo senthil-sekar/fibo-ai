@@ -47,8 +47,10 @@ Fibo is organized around three simple tabs—**AI Chat**, **Today**, and **Libra
 ## See Fibo in action
 
 <p align="center">
-  <a href="docs/screenshots/fibo-in-action.gif"><img src="docs/screenshots/fibo-in-action.gif" alt="Fibo demo: schedule a reminder in Chat, review it in Today, save a memory in Library, and browse local AI models" width="380"/></a>
+  <a href="docs/screenshots/fibo-in-action.gif"><img src="docs/screenshots/fibo-in-action.gif" alt="Fibo feature tour: 7 vector companions, 5-screen setup guide, smart summary cards with clickable actions and copy, tables and interactive Bar/Pie/Line charts, reminders and Today, Library and OCR file capture, and privacy, search, voice, and diagnostics" width="820"/></a>
 </p>
+
+<p align="center"><sub>8-part tour: Companions · Setup Guide · Smart Cards &amp; Actions · Tables &amp; Charts (Bar/Pie/Line) · Today &amp; Reminders · Library &amp; OCR · Privacy, Search, Voice &amp; Diagnostics.</sub></p>
 
 ## Get started
 
