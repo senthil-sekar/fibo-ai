@@ -2886,6 +2886,23 @@ final class AssistantTests: XCTestCase {
         let cited = ChatMarkdownParser.displayInline("Due Friday [1] — see [Docs](https://example.com).", linkCitations: true)
         XCTAssertTrue(cited.runs.contains { $0.link?.absoluteString == "fibo-source://1" })
         XCTAssertTrue(cited.runs.contains { $0.link?.absoluteString == "https://example.com" })
+
+        let copied = ChatMarkdownParser.plainText(from: """
+        ### Bambu Lab
+        • Type: BILL / PAYMENT
+        **Status:** Out for delivery [1]
+        | Item | Cost |
+        | --- | ---: |
+        | Filament | $24.99 |
+        ```fibo-chart
+        {"type":"bar","title":"Spend","unit":"$","points":[{"label":"Power","value":142}]}
+        ```
+        """)
+        XCTAssertTrue(copied.contains("Bambu Lab"), copied)
+        XCTAssertFalse(copied.contains("Type: BILL / PAYMENT"), copied)
+        XCTAssertTrue(copied.contains("Status: Out for delivery [1]"), copied)
+        XCTAssertTrue(copied.contains("Item\tCost\nFilament\t$24.99"), copied)
+        XCTAssertTrue(copied.contains("Spend\n• Power: $142"), copied)
     }
 
 }

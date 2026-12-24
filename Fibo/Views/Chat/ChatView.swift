@@ -529,9 +529,9 @@ struct ChatView: View {
                 canRetry: canRetryConnectorReply(message))
         }
 
-        let header: String = {
+        let header: String? = {
             if starters != nil { return "Try asking" }
-            if actionReplies == nil && suggestions.contains(where: \.isAction) { return "Actions — tap to run" }
+            if actionReplies == nil && suggestions.contains(where: \.isAction) { return nil }
             return "Suggested next steps"
         }()
 
@@ -539,7 +539,9 @@ struct ChatView: View {
             if skipsSuggestedFollowUps(message) {
                 EmptyView()
             } else if !suggestions.isEmpty {
-                Text(header).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                if let header {
+                    Text(header).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                }
                 ForEach(suggestions) { suggestion in
                     Button {
                         if suggestion.retriesPreviousRequest {
@@ -1267,6 +1269,8 @@ struct MessageBubble: View {
     let onFeedback: (Bool) -> Void
 
     @State private var saveKind: RecordKind?
+    @State private var didCopy = false
+    @State private var copyResetTask: Task<Void, Never>?
     @StateObject private var textToSpeech = TextToSpeechService.shared
 
     var body: some View {
@@ -1277,10 +1281,12 @@ struct MessageBubble: View {
         } else {
             bubbleContent
                 .contextMenu {
+                    Button("Copy text", systemImage: "doc.on.doc") { copyResponse() }
                     Button("Save as output", systemImage: "doc.badge.plus") { saveKind = .output }
                     Button("Review as memory", systemImage: "brain") { saveKind = .memory }
                     Button("Create a task", systemImage: "checklist") { saveKind = .task }
                 }
+                .onDisappear { copyResetTask?.cancel() }
                 .sheet(item: $saveKind) { kind in
                     RecordEditorView(
                         kind: kind, title: String(message.content.prefix(60)), content: message.content,
@@ -1338,6 +1344,16 @@ struct MessageBubble: View {
                         }
                         .foregroundStyle(textToSpeech.isSpeaking ? palette.accent : .secondary)
 
+                        Button(action: copyResponse) {
+                            Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
+                                .font(.caption)
+                                .padding(6)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(didCopy ? "Copied response" : "Copy response")
+                        .foregroundStyle(didCopy ? .green : .secondary)
+
                         if message.contextSnippets?.isEmpty == false {
                             Button {
                                 onShowContext()
@@ -1390,6 +1406,18 @@ struct MessageBubble: View {
             if !message.isUser {
                 Spacer(minLength: 60)
             }
+        }
+    }
+
+    private func copyResponse() {
+        let displayText = isGreetingReply ? ConversationRouter.greetingDisplayText(message.content) : message.content
+        UIPasteboard.general.string = ChatMarkdownParser.plainText(from: displayText)
+        didCopy = true
+        copyResetTask?.cancel()
+        copyResetTask = Task {
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            guard !Task.isCancelled else { return }
+            didCopy = false
         }
     }
 }
@@ -1640,6 +1668,52 @@ enum ChatMarkdownParser {
         // A streaming reply may not have delivered its closing fence yet.
         if fence != nil { result.append(Block(text: code.joined(separator: "\n"), style: .code, language: fenceLanguage)) }
         return result
+    }
+
+    /// Converts sanitized Markdown (including tables and fibo-chart blocks) into clean copyable plain text.
+    static func plainText(from content: String) -> String {
+        let parsed = blocks(sanitizeForDisplay(content))
+        var parts: [String] = []
+        for block in parsed {
+            switch block.style {
+            case .paragraph, .heading:
+                parts.append(stripInlineMarkdown(block.text))
+            case .keyValue(let label, let value):
+                parts.append("\(label): \(stripInlineMarkdown(value))")
+            case .list(let marker):
+                parts.append("\(marker) \(stripInlineMarkdown(block.text))")
+            case .quote:
+                parts.append("> \(stripInlineMarkdown(block.text))")
+            case .divider:
+                parts.append("---")
+            case .table(let headers, let rows):
+                let headerLine = headers.map(stripInlineMarkdown).joined(separator: "\t")
+                let bodyLines = rows.map { $0.map(stripInlineMarkdown).joined(separator: "\t") }
+                parts.append(([headerLine] + bodyLines).joined(separator: "\n"))
+            case .code:
+                if let spec = ChatChartSpec.parse(language: block.language, body: block.text) {
+                    var lines: [String] = []
+                    if let title = spec.title { lines.append(title) }
+                    for point in spec.points {
+                        let num = point.value == floor(point.value) ? String(format: "%.0f", point.value) : String(format: "%.2f", point.value)
+                        let formatted: String
+                        if let unit = spec.unit, ["$", "€", "£"].contains(unit) { formatted = "\(unit)\(num)" }
+                        else if let unit = spec.unit, unit == "%" { formatted = "\(num)%" }
+                        else if let unit = spec.unit { formatted = "\(num) \(unit)" }
+                        else { formatted = num }
+                        lines.append("• \(point.label): \(formatted)")
+                    }
+                    parts.append(lines.joined(separator: "\n"))
+                } else {
+                    parts.append(block.text)
+                }
+            }
+        }
+        return parts.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripInlineMarkdown(_ text: String) -> String {
+        String(inline(text).characters)
     }
 
     private static func isDivider(_ line: String) -> Bool {
