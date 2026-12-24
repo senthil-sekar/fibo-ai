@@ -160,6 +160,9 @@ final class ChatActionSession: ObservableObject {
           text: "There's no action waiting for confirmation. What would you like me to do?")
       }
       pending = nil  // Consume before execution; a repeated yes cannot repeat a write.
+      if action.schedule != nil, let due = action.due, due <= Date() {
+        return Reply(text: ReminderTiming.expiredReply)
+      }
       try Task.checkCancellation()
       activity = .saving
       defer { activity = .idle }
@@ -171,6 +174,9 @@ final class ChatActionSession: ObservableObject {
     let intake = acceptsReminderDetail(message) ? reminderIntake : nil
     reset()
     guard ConversationRouter.route(message) != .smallTalk else { return nil }
+    if ReminderTiming.isSchedulingRequest(message), ReminderTiming.hasPastExplicitDate(in: message) {
+      return Reply(text: ReminderTiming.expiredReply)
+    }
     if Self.isReminderIntakeRequest(message) {
       reminderIntake = .title
       activity = .waiting
@@ -193,6 +199,9 @@ final class ChatActionSession: ObservableObject {
     }
     var direct = Self.directRequest(message)
     if let relativeReminder = RelativeReminder(message) ?? reminder?.addingTime(from: message) ?? reminderFromIntake {
+      if relativeReminder.hasPassed {
+        return Reply(text: ReminderTiming.expiredReply)
+      }
       guard let request = relativeReminder.request() else {
         reminderWithoutTime = relativeReminder
         activity = .waiting
@@ -240,7 +249,11 @@ final class ChatActionSession: ObservableObject {
     if due != nil && kind != .task && kind != .goal { throw ChatActionError.invalid }
     let scheduleFreq = try Self.scheduleFrequency(request.scheduleFrequency)
     if scheduleFreq != nil && kind != .task { throw ChatActionError.invalid }
-    if (scheduleFreq != nil || request.notifyUser == true) && kind == .task && due == nil {
+    let isReminder = kind == .task && (scheduleFreq != nil || request.notifyUser == true || ReminderTiming.isSchedulingRequest(message))
+    if isReminder, let due, due <= Date() {
+      return Reply(text: ReminderTiming.expiredReply)
+    }
+    if isReminder && due == nil {
       throw ChatActionError.missing(
         "What date and time should I schedule that reminder for? Please include your time zone.")
     }
@@ -377,12 +390,22 @@ final class ChatActionSession: ObservableObject {
       return Self(title: title, day: day, time: Self.readTime(fields[0]))
     }
 
-    func request() -> ChatActionRequest? {
+    private var scheduledDate: Date? {
       let calendar = Calendar.current
       guard let hour = time?.hour, let minute = time?.minute,
         let due = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day, matchingPolicy: .strict),
-        calendar.isDate(due, inSameDayAs: day), due > Date()
+        calendar.isDate(due, inSameDayAs: day)
       else { return nil }
+      return due
+    }
+
+    var hasPassed: Bool {
+      let now = Date()
+      return scheduledDate.map { $0 <= now } ?? (day < Calendar.current.startOfDay(for: now))
+    }
+
+    func request() -> ChatActionRequest? {
+      guard let due = scheduledDate, due > Date() else { return nil }
       return .init(
         operation: .create, kind: .task, title: title, dueDate: due.ISO8601Format(),
         scheduleFrequency: "once", notifyUser: true)

@@ -411,6 +411,58 @@ final class FiboUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Suggested next steps"].exists)
     }
 
+    func testChatComposerStaysAboveKeyboardAndTabsReturnAfterSending() {
+        let app = launchLocalApp()
+        let field = app.textFields["Ask me anything..."]
+        let today = app.tabBars.buttons["Today"]
+        XCTAssertTrue(today.waitForExistence(timeout: 5))
+        field.tap()
+        XCTAssertFalse(today.isHittable, "Focusing the composer should hide the tabs before typing")
+        let showTabs = app.buttons["Show tabs"]
+        XCTAssertTrue(showTabs.isHittable)
+        XCTAssertEqual(showTabs.frame.midY, app.buttons["Attach files"].frame.midY, accuracy: 4)
+        field.typeText("22 + 37")
+        let send = app.buttons["Send message"]
+        XCTAssertTrue(send.isHittable)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(send.frame.maxY, keyboard.frame.minY + 2)
+        XCTAssertFalse(today.isHittable)
+        send.tap()
+        let reply = app.staticTexts["59"].firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        XCTAssertTrue(today.waitForExistence(timeout: 5))
+        XCTAssertTrue(today.isHittable)
+
+        field.tap()
+        XCTAssertFalse(today.isHittable, "The tabs should hide again when refocusing")
+        app.staticTexts["FiboChatTitle"].tap()
+        XCTAssertTrue(today.waitForExistence(timeout: 5))
+        XCTAssertTrue(today.isHittable, "Tapping the transcript should restore the tabs without sending")
+    }
+
+    func testChatScrollFoldsTabsIntoComposerAndRestoresNavigation() {
+        let app = launchLocalApp()
+        let transcript = app.scrollViews["ChatContent"].firstMatch
+        let today = app.tabBars.buttons["Today"]
+        let showTabs = app.buttons["Show tabs"]
+        XCTAssertTrue(transcript.waitForExistence(timeout: 5))
+        transcript.swipeDown()
+        transcript.swipeUp()
+        XCTAssertTrue(showTabs.waitForExistence(timeout: 5))
+        XCTAssertFalse(today.exists)
+        XCTAssertEqual(showTabs.frame.midY, app.buttons["Attach files"].frame.midY, accuracy: 4)
+        transcript.swipeDown()
+        XCTAssertTrue(today.waitForExistence(timeout: 5))
+        XCTAssertFalse(showTabs.exists)
+        transcript.swipeUp()
+        XCTAssertTrue(showTabs.waitForExistence(timeout: 5))
+        showTabs.tap()
+        XCTAssertTrue(today.waitForExistence(timeout: 5))
+        today.tap()
+        XCTAssertTrue(today.isSelected)
+    }
+
     func testChatAnswersBasicArithmeticWithoutAModelOrSources() {
         let app = launchLocalApp()
         let field = app.textFields["Ask me anything..."]

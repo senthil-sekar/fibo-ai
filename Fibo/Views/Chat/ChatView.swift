@@ -15,7 +15,6 @@ struct ChatView: View {
     @Environment(\.fiboPalette) private var palette
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
-    @EnvironmentObject private var composer: ChatComposerState
     @AppStorage("localModelPath") private var selectedModelPath = ""
     @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocalMode = PrivacyPolicy.strictLocalDefault
 
@@ -41,6 +40,11 @@ struct ChatView: View {
     @StateObject private var textToSpeech = TextToSpeechService.shared
     @FocusState private var isInputFocused: Bool
     @State private var isMacInputFocused = false
+    @State private var tabsCollapsedByScroll = false
+
+    private var showsInlineNavigation: Bool {
+        isInputFocused || isMacInputFocused || tabsCollapsedByScroll
+    }
     @State private var showingVoicePermissionAlert = false
     @State private var isStartingVoiceInput = false
     @State private var voiceDraftPrefix: String?
@@ -66,7 +70,6 @@ struct ChatView: View {
     @State private var companionFeedbackTask: Task<Void, Never>?
     @State private var feedbackTargetMessage: ChatMessage?
     @State private var feedbackPreviousHelpful: (id: UUID, wasHelpful: Bool?)?
-    @State private var measuredComposerHeight: CGFloat = 88
 
     private var companionState: FiboCompanionState {
         FiboCompanionState.resolve(
@@ -139,6 +142,7 @@ struct ChatView: View {
             .navigationTitle("Fibo")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
+            .toolbar(showsInlineNavigation ? .hidden : .visible, for: .tabBar)
             .toolbarBackground(.hidden, for: .tabBar)
             .onAppear { isChatVisible = true; ragService.refreshReadiness(); restoreConversation() }
             .task(id: replyAwaitingFollowUps?.id) {
@@ -186,8 +190,6 @@ struct ChatView: View {
                 handleRecallInvalidated()
             }
             .onAppear {
-                bindComposerActions()
-                syncComposerState()
                 #if DEBUG && targetEnvironment(simulator)
                 if !startedStreamingTest && ProcessInfo.processInfo.arguments.contains("--test-stop-generation") {
                     startedStreamingTest = true
@@ -198,35 +200,11 @@ struct ChatView: View {
                 }
                 #endif
             }
-            .onChange(of: inputText) { _, newValue in
-                if composer.text != newValue { composer.text = newValue }
-                syncComposerState()
-            }
-            .onChange(of: composer.text) { _, newValue in
-                if inputText != newValue { inputText = newValue }
-            }
-            .onChange(of: composerSyncSignature) { _, _ in
-                syncComposerState()
-            }
             .onChange(of: speechRecognition.recognizedText) { _, newText in
                 if let prefix = voiceDraftPrefix, !newText.isEmpty {
                     inputText = prefix + newText
                 }
             }
-    }
-
-    private var composerSyncSignature: String {
-        [
-            isLoading ? "1" : "0",
-            followUpGeneration != nil ? "1" : "0",
-            actions.activity == .saving ? "1" : "0",
-            speechRecognition.isRecording ? "1" : "0",
-            isStartingVoiceInput ? "1" : "0",
-            isImportingAttachments ? "1" : "0",
-            "\(attachments.count)",
-            ragService.isReady ? "1" : "0",
-            canSendCurrentInput ? "1" : "0",
-        ].joined(separator: "|")
     }
 
     private var canSendCurrentInput: Bool {
@@ -237,27 +215,6 @@ struct ChatView: View {
                 || ConversationRouter.isWakeScheduleQuestion(inputText)
                 || ConversationRouter.isDayPlanRequest(inputText)
                 || ConversationRouter.directReply(for: inputText) != nil))
-    }
-
-    private func bindComposerActions() {
-        composer.onSend = { sendMessage() }
-        composer.onStop = { stopGeneration() }
-        composer.onToggleVoice = { toggleVoiceInput() }
-        composer.onChooseFiles = { showingFileImporter = true }
-        composer.onPickPhotos = { showingPhotoPicker = true }
-    }
-
-    private func syncComposerState() {
-        if composer.text != inputText { composer.text = inputText }
-        composer.isLoading = isLoading
-        composer.isFollowUpGenerating = followUpGeneration != nil
-        composer.isActionSaving = actions.activity == .saving
-        composer.isRecording = speechRecognition.isRecording
-        composer.isStartingVoiceInput = isStartingVoiceInput
-        composer.isImportingAttachments = isImportingAttachments
-        composer.attachmentCount = attachments.count
-        composer.modelReady = ragService.isReady
-        composer.canSend = canSendCurrentInput
     }
 
     private var chatContent: some View {
@@ -271,10 +228,10 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .top) { topHeaderOverlay }
             }
-
-            floatingBottomDock
         }
         .background(chatBackground)
+        .simultaneousGesture(TapGesture().onEnded { showNavigation() })
+        .safeAreaInset(edge: .bottom, spacing: 0) { floatingBottomDock }
     }
 
     @ViewBuilder
@@ -301,6 +258,12 @@ struct ChatView: View {
         }
     }
 
+    private func showNavigation() {
+        tabsCollapsedByScroll = false
+        isInputFocused = false
+        isMacInputFocused = false
+    }
+
     private func handleRecallInvalidated() {
         responseTask?.cancel()
         voiceDraftPrefix = nil
@@ -315,9 +278,7 @@ struct ChatView: View {
         isLoading = false
         isReadingSources = false
         isSearchingWeb = false
-        isMacInputFocused = false
-        composer.isFocused = false
-        composer.isMacFocused = false
+        showNavigation()
     }
 
     private func importSelectedPhotos(_ items: [PhotosPickerItem]) {
@@ -370,54 +331,9 @@ struct ChatView: View {
             if !ragService.isReady {
                 modelStatusBanner
             }
-            if ChatComposerState.usesNativeBottomAccessory {
-                inputBarBanners
-            } else {
-                inputBarView
-            }
+            inputBarView
         }
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .onAppear { measuredComposerHeight = geo.size.height }
-                    .onChange(of: geo.size.height) { _, newHeight in
-                        if newHeight > 0 { measuredComposerHeight = newHeight }
-                    }
-            }
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-    }
-
-    @ViewBuilder
-    private var inputBarBanners: some View {
-        if isImportingAttachments { ProgressView("Reading attachments on this device…").padding(8) }
-        if !attachments.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(attachments) { document in
-                        HStack(spacing: 6) {
-                            Label(document.name, systemImage: "doc.fill").lineLimit(1)
-                            Button { attachments.removeAll { $0.fileId == document.fileId } } label: { Image(systemName: "xmark.circle.fill") }
-                                .accessibilityLabel("Remove attachment \(document.name)")
-                        }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.accent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(palette.accent.opacity(0.11), in: Capsule())
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-        }
-        if speechRecognition.isRecording {
-            Text("Listening · \(inputText.count) characters kept in your draft")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(palette.accent)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .background(.ultraThinMaterial, in: Capsule())
-        }
+        .frame(maxWidth: .infinity)
     }
 
     private var settingsButton: some View {
@@ -505,6 +421,7 @@ struct ChatView: View {
             .frame(maxWidth: .infinity)
         }
         .contentMargins(.top, 16, for: .scrollContent)
+        .modifier(ChatNavigationScroll(onScroll: updateNavigation))
         .accessibilityIdentifier("ChatContent")
         .clipped()
     }
@@ -564,8 +481,10 @@ struct ChatView: View {
                 .padding()
             }
             .accessibilityIdentifier("ChatContent")
+            .scrollDismissesKeyboard(.interactively)
+            .modifier(ChatNavigationScroll(onScroll: updateNavigation))
             .contentMargins(.top, 70, for: .scrollContent)
-            .contentMargins(.bottom, ChatComposerState.usesNativeBottomAccessory ? max(16, measuredComposerHeight + 12) : measuredComposerHeight + 12, for: .scrollContent)
+            .contentMargins(.bottom, 12, for: .scrollContent)
             .defaultScrollAnchor(.bottom)
             .onAppear { scrollToLatestReply(using: proxy) }
             .onChange(of: messages.count) { _, _ in
@@ -580,6 +499,14 @@ struct ChatView: View {
                     withAnimation { scrollToLatestReply(using: proxy) }
                 }
             }
+        }
+    }
+
+    private func updateNavigation(towardLatest: Bool) {
+        if towardLatest {
+            tabsCollapsedByScroll = true
+        } else {
+            showNavigation()
         }
     }
 
@@ -802,6 +729,19 @@ struct ChatView: View {
             }
 
             HStack(alignment: .bottom, spacing: 8) {
+                if showsInlineNavigation {
+                    Button(action: showNavigation) {
+                        Image(systemName: AppState.Tab.chat.icon)
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(palette.accent)
+                            .frame(width: 36, height: 36)
+                            .background(palette.accent.opacity(0.12), in: Circle())
+                            .contentShape(Rectangle().inset(by: -4))
+                    }
+                    .accessibilityLabel("Show tabs")
+                    .accessibilityHint("Show Chat, Today, and Library")
+                }
+
                 Menu {
                     Button("Choose files", systemImage: "folder") { showingFileImporter = true }
                         .disabled(attachments.count >= 4)
@@ -848,11 +788,6 @@ struct ChatView: View {
                 .padding(.vertical, 8)
                 .background(Color(uiColor: .tertiarySystemBackground).opacity(0.45), in: RoundedRectangle(cornerRadius: 18))
                 .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.white.opacity(0.35), lineWidth: 0.6))
-                .onChange(of: speechRecognition.recognizedText) { _, newText in
-                    if let prefix = voiceDraftPrefix, !newText.isEmpty {
-                        inputText = prefix + newText
-                    }
-                }
 
                 if (isLoading && activeResponseRunID != nil && actions.activity != .saving) || followUpGeneration != nil {
                     Button(action: stopGeneration) {
@@ -863,11 +798,7 @@ struct ChatView: View {
                     }
                     .accessibilityLabel("Stop generating")
                 } else {
-                    let canSend = !((inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
-                        || isLoading || followUpGeneration != nil || isImportingAttachments || !(ragService.isReady || actions.handlesLocalReminder(inputText)
-                            || GmailReadRequest(inputText, previous: lastUserMessage)?.canAnswerWithoutModel == true || ConversationRouter.isWakeScheduleQuestion(inputText)
-                            || ConversationRouter.isDayPlanRequest(inputText)
-                            || ConversationRouter.directReply(for: inputText) != nil))
+                    let canSend = canSendCurrentInput
                     Button {
                         sendMessage()
                     } label: {
@@ -944,10 +875,7 @@ struct ChatView: View {
 
         let sentAttachments = suggestion != nil || isLocalReminder || isDirectEmailLookup ? [] : attachments
         if suggestion == nil { inputText = "" }
-        isInputFocused = false
-        isMacInputFocused = false
-        composer.isFocused = false
-        composer.isMacFocused = false
+        showNavigation()
 
         // Conversation history (prior turns) before we append the new message.
         let conversationSummary = ConversationMemoryAgent.summary(for: currentConversation, before: messages[...])
@@ -1405,6 +1333,66 @@ struct ChatView: View {
     }
 }
 
+// Mouse wheels can move the transcript without entering SwiftUI's interacting phase.
+@available(iOS 18.0, *)
+private struct MacNavigationScroll: UIGestureRecognizerRepresentable {
+    let onScroll: (Bool) -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.delegate = context.coordinator
+        pan.allowedScrollTypesMask = .all
+        pan.allowedTouchTypes = []
+        pan.cancelsTouchesInView = false
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        let delta = pan.translation(in: pan.view)
+        guard abs(delta.y) > 16, abs(delta.y) > abs(delta.x) else { return }
+        onScroll(delta.y < 0)
+        pan.setTranslation(.zero, in: pan.view)
+    }
+}
+
+private struct ChatNavigationScroll: ViewModifier {
+    let onScroll: (Bool) -> Void
+    @State private var startOffset: CGFloat?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *), ProcessInfo.processInfo.isiOSAppOnMac {
+            content.gesture(MacNavigationScroll(onScroll: onScroll))
+        } else if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { oldPhase, phase, context in
+                // Only measure a user's scroll, not streaming, keyboard relayout or scrollTo.
+                let offset = context.geometry.contentOffset.y
+                if phase == .interacting {
+                    startOffset = offset
+                } else if oldPhase == .interacting, let startOffset {
+                    self.startOffset = nil
+                    let distance = offset - startOffset
+                    if abs(distance) > 16 { onScroll(distance > 0) }
+                }
+            }
+        } else {
+            content.simultaneousGesture(DragGesture(minimumDistance: 16).onEnded { drag in
+                if abs(drag.translation.height) > abs(drag.translation.width) {
+                    onScroll(drag.translation.height < 0)
+                }
+            })
+        }
+    }
+}
+
 // The compatible Mac app otherwise adds a blank system keyboard-assistant window.
 // Keep this workaround local to the Mac chat composer; iPhone uses SwiftUI's field.
 struct MacChatInput: View {
@@ -1415,6 +1403,8 @@ struct MacChatInput: View {
         ZStack(alignment: .topLeading) {
             if text.isEmpty {
                 Text("Ask me anything...")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .foregroundStyle(Color(uiColor: .placeholderText))
                     .allowsHitTesting(false)
             }
@@ -2601,6 +2591,5 @@ struct ContextView: View {
 
 #Preview {
     ChatView()
-        .environmentObject(ChatComposerState())
         .modelContainer(for: [ChatMessage.self, Conversation.self], inMemory: true)
 }

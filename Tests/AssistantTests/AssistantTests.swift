@@ -1363,6 +1363,45 @@ final class AssistantTests: XCTestCase {
             .createTask)
     }
 
+    func testTappedReminderRejectsExpiredExplicitDateBeforePlanning() async throws {
+        let database = try container(), context = database.mainContext
+        let now = try XCTUnwrap(ActionExecutionAgent.parseISO8601("2026-12-24T15:55:00-05:00"))
+        let rag = RAGService(provider: ScriptedProvider { _, _ in
+            XCTFail("An explicitly expired reminder should not reach the planner")
+            return #"{"tool":"create_task","title":"Interview","notifyUser":true}"#
+        })
+        let source = ActionSourceContext(reply: "Interview details", contexts: [], originalUserPrompt: "Summarize my emails")
+        let action = "Mark the interview as a reminder for Dec 23, 2026, 4pm-4:45pm Eastern Time"
+        var reply = ""
+        try await ActionExecutionAgent.execute(action: action, source: source, rag: rag, context: context, now: now) { event in
+            if case .reply(let text) = event { reply = text }
+            if case .actionPerformed = event { XCTFail("An expired reminder must not be created") }
+        }
+        XCTAssertEqual(reply, ReminderTiming.expiredReply)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<AssistantRecord>()), 0)
+        XCTAssertFalse(ReminderTiming.hasPastExplicitDate(in: "Set a reminder for Dec 24, 2026, 4pm Eastern Time", now: now))
+        XCTAssertTrue(ReminderTiming.hasPastExplicitDate(in: "Set a reminder for Dec 24, 2026, 3pm Eastern Time", now: now))
+    }
+
+    func testTappedReminderRejectsPastDateFromPlannerEvidence() async throws {
+        let database = try container(), context = database.mainContext
+        let now = try XCTUnwrap(ActionExecutionAgent.parseISO8601("2026-12-24T15:55:00-05:00"))
+        let rag = RAGService(provider: ScriptedProvider { _, _ in
+            #"{"tool":"create_task","title":"Interview","dueDate":"2026-12-23T16:00:00-05:00","notifyUser":true}"#
+        })
+        var reply = ""
+        try await ActionExecutionAgent.execute(
+            action: "Set a reminder for the interview",
+            source: ActionSourceContext(reply: "Interview details", contexts: [], originalUserPrompt: nil),
+            rag: rag, context: context, now: now
+        ) { event in
+            if case .reply(let text) = event { reply = text }
+            if case .actionPerformed = event { XCTFail("An expired reminder must not be created") }
+        }
+        XCTAssertEqual(reply, ReminderTiming.expiredReply)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<AssistantRecord>()), 0)
+    }
+
     func testActionExecutionAgentCreatesCalendarEventFromGmailEvidence() async throws {
         UserDefaults.standard.set(false, forKey: "strictLocalMode")
         let database = try container()

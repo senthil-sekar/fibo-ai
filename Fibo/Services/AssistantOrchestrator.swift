@@ -706,6 +706,7 @@ enum ActionExecutionAgent {
         source: ActionSourceContext,
         rag: RAGService,
         context: ModelContext,
+        now: Date = .now,
         searchWeb: WebSearch = { query, intent in
             let key = (try? KeychainService.shared.retrieveAPIKey(for: WebSearchService.tavilyKeyAccount)) ?? ""
             return try await WebSearchService.search(query: query, intent: intent, mode: WebSearchService.savedMode, key: key)
@@ -715,6 +716,10 @@ enum ActionExecutionAgent {
         },
         onEvent: (AssistantOrchestrator.Event) -> Void
     ) async throws {
+        if ReminderTiming.isSchedulingRequest(action), ReminderTiming.hasPastExplicitDate(in: action, now: now) {
+            onEvent(.reply(ReminderTiming.expiredReply))
+            return
+        }
         RAGService.shared.configure(modelContext: context)
         let hadGmailSources = source.contexts.contains { $0.documentType == "gmail" }
         onEvent(.readingSources(true))
@@ -739,7 +744,7 @@ enum ActionExecutionAgent {
             try await runTaskOrCalendarAction(
                 plan: plan, action: action, evidence: evidence,
                 isCalendarEvent: plan.tool == .createCalendarEvent,
-                context: context, onEvent: onEvent)
+                context: context, now: now, onEvent: onEvent)
 
         case .lookupGmail:
             try await runGmailLookup(
@@ -828,7 +833,7 @@ enum ActionExecutionAgent {
 
     private static func runTaskOrCalendarAction(
         plan: ActionExecutionPlan, action: String, evidence: Evidence,
-        isCalendarEvent: Bool, context: ModelContext,
+        isCalendarEvent: Bool, context: ModelContext, now: Date,
         onEvent: (AssistantOrchestrator.Event) -> Void
     ) async throws {
         let titleCandidate = (plan.title ?? action)
@@ -836,6 +841,17 @@ enum ActionExecutionAgent {
         let title = String((titleCandidate.isEmpty ? action : titleCandidate).prefix(200))
         let notes = (plan.notes ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let due = parseISO8601(plan.dueDate)
+        let isScheduled = isCalendarEvent || plan.notifyUser == true || ReminderTiming.isSchedulingRequest(action)
+        if isScheduled && (due.map { $0 <= now } ?? ReminderTiming.hasPastExplicitDate(in: notes, now: now)) {
+            onEvent(.reply(isCalendarEvent
+                ? "That event date or time has already passed. Nothing was saved. What future date and time should I use?"
+                : ReminderTiming.expiredReply))
+            return
+        }
+        if !isCalendarEvent && isScheduled && due == nil {
+            onEvent(.reply("What future date and time should I use for **\(title)**? Nothing was saved."))
+            return
+        }
         let normalizedTitle = AssistantRules.normalized(title)
         let existing = try AssistantStore.records(in: context).first {
             $0.kind == RecordKind.task.rawValue && !$0.isCompleted

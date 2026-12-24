@@ -183,6 +183,38 @@ enum ResponseFeedbackOption: String, CaseIterable, Identifiable {
     }
 }
 
+enum ReminderTiming {
+    static let expiredReply = "That reminder date or time has already passed. Nothing was saved. What future date and time should I use?"
+
+    static func isSchedulingRequest(_ message: String) -> Bool {
+        if ConversationRouter.isReminderCommand(message) { return true }
+        let words = ConversationRouter.normalizedTokens(message)
+        guard let verb = words.first, ["mark", "add", "put", "set", "schedule", "create", "save", "turn"].contains(verb)
+        else { return false }
+        return words.contains("reminder") || words.contains("calendar")
+    }
+
+    static func hasPastExplicitDate(in message: String, now: Date = .now, calendar: Calendar = .current) -> Bool {
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue) else { return false }
+        let text = String(message.prefix(2_000))
+        for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let date = match.date, let range = Range(match.range, in: text) else { continue }
+            let preceding = text[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard preceding.isEmpty || preceding.range(of: #"\b(?:for|on|at)$"#, options: [.regularExpression, .caseInsensitive]) != nil else { continue }
+            let matched = String(text[range])
+            guard matched.range(of: #"\b(?:19|20)\d{2}\b"#, options: .regularExpression) != nil else { continue }
+            var localCalendar = calendar
+            if let zone = match.timeZone { localCalendar.timeZone = zone }
+            let hasClock = matched.range(of: #"\b\d{1,2}(?::\d{2}|\s*[ap]\.?m\.?)\b"#,
+                                         options: [.regularExpression, .caseInsensitive]) != nil
+            if hasClock ? date <= now : localCalendar.startOfDay(for: date) < localCalendar.startOfDay(for: now) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
 /// Local schedule metadata for tasks, reminders, and reusable workflows.
 struct ScheduleRule: Codable, Equatable {
     enum Frequency: String, Codable, CaseIterable, Identifiable {
