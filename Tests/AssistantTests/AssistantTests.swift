@@ -2808,7 +2808,8 @@ final class AssistantTests: XCTestCase {
         let block = RAGService.buildContextBlock([hit], maxChars: 1200, balanceAcrossSources: true)
         XCTAssertTrue(block.contains("Acme Power"))
         XCTAssertFalse(block.contains("billing@acmepower.com"))
-        XCTAssertTrue(block.contains("Type: BILL / PAYMENT"))
+        XCTAssertFalse(block.contains("Type: BILL / PAYMENT"))
+        XCTAssertTrue(block.contains("Amounts mentioned: $142.50"))
         XCTAssertTrue(block.contains("$142.50"))
 
         let chip = try XCTUnwrap(
@@ -2838,6 +2839,53 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(spec?.type, .bar)
         XCTAssertEqual(spec?.title, "Bills")
         XCTAssertEqual(spec?.points.count, 2)
+    }
+
+    func testChatMarkdownSanitizerTablesKeyValuesAndCitations() {
+        let leaked = """
+        Here's a summary:
+        • Bambu Lab:
+        • Email: "Your shipment from order us81134957 is out for delivery" from Bambu Lab [Dec 24, 2026]
+        • Type: BILL / PAYMENT
+        • Amounts mentioned: $42.00
+        • Order: us81134957
+
+        ```text
+        Type: BILL / PAYMENT
+        ```
+        """
+        let clean = ChatMarkdownParser.sanitizeForDisplay(leaked)
+        XCTAssertTrue(clean.contains("### Bambu Lab"), clean)
+        XCTAssertTrue(clean.contains("**Your shipment from order us81134957 is out for delivery** · Dec 24, 2026"), clean)
+        XCTAssertFalse(clean.components(separatedBy: "```")[0].contains("Type: BILL / PAYMENT"), clean)
+        XCTAssertFalse(clean.contains("Amounts mentioned:"), clean)
+        // Code blocks remain untouched.
+        XCTAssertTrue(clean.components(separatedBy: "```")[1].contains("Type: BILL / PAYMENT"), clean)
+
+        let structured = """
+        ### Monthly Spend
+        **Status:** On track [1]
+        ---
+        | Category | Amount |
+        | --- | ---: |
+        | Power | $142.50 |
+        | Water | $58.00 |
+        """
+        XCTAssertTrue(ChatMarkdownParser.isStructured(structured))
+        let parsed = ChatMarkdownParser.blocks(structured)
+        XCTAssertEqual(parsed.map(\.style), [
+            .heading(3),
+            .keyValue(label: "Status", value: "On track [1]"),
+            .divider,
+            .table(headers: ["Category", "Amount"], rows: [["Power", "$142.50"], ["Water", "$58.00"]]),
+        ])
+        let sections = ChatMarkdownParser.groupIntoSections(parsed)
+        XCTAssertEqual(sections.count, 2)
+        XCTAssertEqual(sections[0].title, "Monthly Spend")
+
+        let cited = ChatMarkdownParser.displayInline("Due Friday [1] — see [Docs](https://example.com).", linkCitations: true)
+        XCTAssertTrue(cited.runs.contains { $0.link?.absoluteString == "fibo-source://1" })
+        XCTAssertTrue(cited.runs.contains { $0.link?.absoluteString == "https://example.com" })
     }
 
 }
