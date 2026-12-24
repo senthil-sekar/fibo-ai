@@ -24,18 +24,18 @@ enum GoldenResponseEvaluation {
             case .grounded: Configuration.LLM.groundedPrompt
             case .attachment: Configuration.LLM.attachmentPrompt
             case .noContext: Configuration.LLM.noContextPrompt
-            case .followUp: ChatFollowUp.suggestionPrompt
+            case .followUp: FollowUpAgent.prompt
             }
         }
 
         var effectiveHistory: [[String: String]] {
             if let history { return history }
-            return prompt == .followUp ? ChatFollowUp.suggestionExample : []
+            return prompt == .followUp ? FollowUpAgent.example : []
         }
 
         var modelInput: String {
             if prompt == .followUp {
-                return "Question: \(query)\nAnswer: \(context ?? "")"
+                return FollowUpAgent.input(question: query, answer: context ?? "")
             }
             guard let context else { return query }
             return "CONTEXT:\n\(context)\n\nQUESTION: \(query)"
@@ -59,10 +59,7 @@ enum GoldenResponseEvaluation {
                 if actual > maxWords { result.append("Too long: \(actual) words (limit \(maxWords))") }
             }
             if prompt == .followUp {
-                let parsed = ChatFollowUp.generated(
-                    from: answer,
-                    excludingOriginalQuestion: query,
-                    excludingAssistantReply: context)
+                let parsed = FollowUpAgent.groundedSuggestions(from: answer, question: query, answer: context ?? "")
                 if parsed.isEmpty {
                     result.append("No valid follow-up questions parsed")
                 }

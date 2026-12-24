@@ -125,7 +125,20 @@ struct SupportView: View {
             }
 
             Section("Diagnostics") {
-                LabeledContent("Free memory", value: "\(DiagnosticsService.availableMemoryMB()) MB")
+                LabeledContent("Build", value: diagnostics.build)
+                LabeledContent("Memory headroom", value: "\(DiagnosticsService.availableMemoryMB()) MB")
+                LabeledContent("Confirmed crashes (MetricKit)", value: "\(diagnostics.confirmedCrashCount)")
+                if diagnostics.generationCount > 0 {
+                    let calls = diagnostics.generations()
+                    LabeledContent("Recent model calls", value: "\(calls.count)")
+                    LabeledContent("Successful", value: "\(calls.filter { $0.outcome == .success }.count)")
+                    LabeledContent("Failed", value: "\(calls.filter { $0.outcome == .failure }.count)")
+                    LabeledContent("Cancelled", value: "\(calls.filter { $0.outcome == .cancelled }.count)")
+                    if let last = calls.last {
+                        LabeledContent("Last call", value: "\(last.milliseconds) ms")
+                        LabeledContent("Sampled peak memory", value: "\(last.peakMB) MB")
+                    }
+                }
                 if let unexpected = diagnostics.lastUnexpectedTermination {
                     Text(unexpected)
                         .font(.caption)
@@ -136,13 +149,13 @@ struct SupportView: View {
                     copiedDiagnostics = true
                 }
                 ShareLink("Share diagnostics report", item: diagnostics.formattedReport())
-                if diagnostics.recentEventsCount > 0 || !diagnostics.breadcrumbs().isEmpty {
+                if diagnostics.recentEventsCount > 0 || diagnostics.generationCount > 0 || !diagnostics.breadcrumbs().isEmpty {
                     Button("Clear diagnostics log", role: .destructive) {
                         diagnostics.clear()
                         copiedDiagnostics = false
                     }
                 }
-                Text("Includes only app stages, memory levels, device model, and Apple MetricKit crash/exit summaries—never your chats, files, or emails.")
+                Text("This build’s report includes the last 100 model calls, including follow-ups, with timing, outcomes and app memory samples. It excludes chat, file and email contents. Clearing the log removes all builds’ diagnostics.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

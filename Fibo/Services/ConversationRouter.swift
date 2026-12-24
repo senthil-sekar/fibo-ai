@@ -82,18 +82,38 @@ struct GmailReadRequest {
     let limit: Int
     let isLatestLookup: Bool
     let isInboxOverview: Bool
+    let filtersInboxNoise: Bool
+    let primaryOnly: Bool
+    let listPrimary: Bool
+    var canAnswerWithoutModel: Bool { isLatestLookup || listPrimary }
     let since: Date?
     let until: Date?
+    var fetchLimit: Int { filtersInboxNoise ? limit + 4 : limit }
+
+    // Accept common transpositions and missing letters only in a complete inbox request.
+    private static func isOverview(_ message: String) -> Bool {
+        contains(
+            #"^(?:(?:please|can you|could you|would you|fibo)[ ,:]+)*(?:check|summari[sz]e|catch me up on|what['’]s new in|what is new in)\s+(?:all\s+)?(?:my|the)\s+(?:inbox|(?:recent\s+)?(?:g-?mail|(?:e-?mail|emal|emial|emai)s?))(?:\s+(?:from\s+)?(?:today|yesterday|this week|last week))?(?:,?\s+(?:including|include)\s+(?:promotions|everything))?(?:\s+please)?[?!.]*$"#,
+            in: message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
 
     static func mentionsMailbox(_ message: String) -> Bool {
         message.range(of: #"\b(?:g-?mail|e-?mails?|inbox|mailbox)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+            || isOverview(message)
     }
 
-    init?(_ message: String, now: Date = Date(), calendar: Calendar = .current) {
-        let prompt = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    init?(_ message: String, previous: String? = nil, now: Date = Date(), calendar: Calendar = .current) {
+        let shortFilter = Self.contains(
+            #"^(?:only |just )?(?:the )?primary(?: only| ones)?$"#,
+            in: ConversationRouter.normalizedTokens(message).joined(separator: " "))
+        let prior = shortFilter || message.localizedCaseInsensitiveContains("primary")
+            ? previous.flatMap { Self($0, now: now, calendar: calendar) } : nil
+        if shortFilter && prior == nil { return nil }
+        let prompt = shortFilter ? "Show my primary emails" : message.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = prompt.lowercased()
+        primaryOnly = Self.contains(#"\bprimary\s+(?:e-?mails?|inbox|mailbox)\b|\bin(?: the| my)? primary(?: tab)?[?!.]*$"#, in: text)
         guard Self.mentionsMailbox(text), !ConversationRouter.isExplicitSearchRequest(text),
-            Self.contains(#"\b(my|gmail|inbox|mailbox|last|latest|recent|unread|today|yesterday|received|got)\b"#, in: text)
+            primaryOnly || Self.contains(#"\b(my|gmail|inbox|mailbox|last|latest|recent|unread|today|yesterday|received|got)\b"#, in: text)
                 || Self.contains(#"\b(find|search|show|read|check|summari[sz]e)\b"#, in: text),
             !Self.contains(#"^(?:(?:please|can you|could you|would you|fibo)[ ,:]+)*(?:send|write|compose|draft|reply|respond|forward|delete|remove|forget|archive|trash|label|mark|unsubscribe|connect|disconnect|sync|import|remind|schedule)\b"#, in: text),
             !Self.contains(#"\b(how (?:do|can|does|should)|what is an?|what's an?)\b"#, in: text),
@@ -101,8 +121,12 @@ struct GmailReadRequest {
             !Self.contains(#"\b(saved|offline|local)\s+(?:e-?mails?|inbox|mailbox)\b"#, in: text)
         else { return nil }
 
-        var start: Date?
-        var end: Date?
+        listPrimary = primaryOnly && Self.contains(
+            #"^(?:(?:please|can you|could you|fibo)[ ,:]+)*(?:(?:get|show|list|give|fetch|find)(?: me)? )?(?:(?:my|the|only|just|unread|recent|latest) )*primary (?:e-?mails?|inbox|mailbox)(?: (?:only|today|yesterday|this week|last week))?[?!.]*$"#,
+            in: text)
+        let inherited = listPrimary && !Self.contains(#"\b(?:today|yesterday|week)\b"#, in: text) ? prior : nil
+        var start = inherited?.since
+        var end = inherited?.until
         let today = calendar.startOfDay(for: now)
         if Self.contains(#"\byesterday\b"#, in: text) {
             start = calendar.date(byAdding: .day, value: -1, to: today)
@@ -119,9 +143,9 @@ struct GmailReadRequest {
         }
         since = start
         until = end
-        isInboxOverview = Self.contains(
-            #"^(?:(?:please|can you|could you|fibo)[ ,:]+)*(?:check|summari[sz]e|catch me up on|what['’]s new in|what is new in)\s+(?:my|the)\s+inbox[?!.]*$"#,
-            in: text)
+        isInboxOverview = Self.isOverview(text)
+        filtersInboxNoise = isInboxOverview && !Self.contains(
+            #"\ball (?:my|the)\b|\b(?:including|include) (?:promotions|everything)\b"#, in: text)
         // Identifying the latest message is a lookup, not a request to summarize its body.
         isLatestLookup = Self.contains(
             #"^(?:(?:please|fibo)[ ,:]+)*(?:(?:what is|what['’]s|show me|find|which is|tell me)\s+)?(?:my|the)\s+(?:last|latest|newest|most recent)\s+(?:e-?mail|gmail message)[?!.]*$"#,
@@ -131,9 +155,16 @@ struct GmailReadRequest {
         // Gmail date strings default to Pacific time; seconds apply the user's calendar instead.
         if let start { filters.append("after:\(Int(start.timeIntervalSince1970))") }
         if let end { filters.append("before:\(Int(end.timeIntervalSince1970))") }
-        if Self.contains(#"\bunread\b"#, in: text) { filters.append("is:unread") }
+        if Self.contains(#"\bunread\b"#, in: text) || inherited?.query.split(separator: " ").contains("is:unread") == true {
+            filters.append("is:unread")
+        }
         if Self.contains(#"\bstarred\b"#, in: text) { filters.append("is:starred") }
-        if Self.contains(#"\bsent (?:mail|e-?mails?)\b|\be-?mails? (?:that )?i sent\b"#, in: text) {
+        if isInboxOverview {
+            filters.append("in:inbox")
+            if filtersInboxNoise { filters += ["-category:promotions", "-category:social", "-category:forums"] }
+        } else if primaryOnly {
+            filters += ["in:inbox", "category:primary"]
+        } else if Self.contains(#"\bsent (?:mail|e-?mails?)\b|\be-?mails? (?:that )?i sent\b"#, in: text) {
             filters.append("in:sent")
         } else if Self.contains(#"\binbox\b"#, in: text) {
             filters.append("in:inbox")
@@ -148,7 +179,7 @@ struct GmailReadRequest {
                 if !term.isEmpty { filters.append("from:\"\(term)\"") }
             }
             let topic = Self.capture(#"\b(?:about|regarding|search\s+(?:my\s+)?(?:g-?mail|inbox|mailbox|e-?mails?)\s+for)\s+(.+?)(?=\s+(?:from|today|yesterday|this week|last week)\b|[?!]|$)"#, in: prompt)
-                ?? Self.capture(#"\b(?:find|show|search for)\s+(?:me\s+)?(?:my\s+)?(?!(?:the|last|latest|recent|unread|starred|sent|all|any)\b)(.+?)\s+e-?mails?\b"#, in: prompt)
+                ?? (primaryOnly ? nil : Self.capture(#"\b(?:find|show|search for)\s+(?:me\s+)?(?:my\s+)?(?!(?:the|last|latest|recent|unread|starred|sent|all|any)\b)(.+?)\s+e-?mails?\b"#, in: prompt))
             if let topic {
                 let words = Self.searchTerm(topic).split(whereSeparator: \.isWhitespace)
                 filters += words.prefix(8).map { "\"\($0)\"" }
@@ -684,6 +715,23 @@ struct EmailDigest {
             parts.append("Dates/Times: \(dateHints.joined(separator: ", "))")
         }
         return parts.joined(separator: " | ")
+    }
+
+    /// Higher priority first; nil means bulk mail excluded from a focused briefing.
+    static func briefingPriority(subject: String, sender: String, body: String, labels: [String]) -> Int? {
+        let labels = Set(labels)
+        if !labels.isDisjoint(with: ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"]) { return nil }
+        if !labels.isDisjoint(with: ["IMPORTANT", "STARRED"]) { return 3 }
+        let title = subject.lowercased()
+        let transactional = title.range(
+            of: #"\b(?:receipt|invoice|payment|refund|security alert|appointment|order confirmation|delivery|shipment|scheduled|rescheduled)\b"#,
+            options: .regularExpression) != nil
+        if !transactional && title.range(
+            of: #"\b(?:newsletter|daily roundup|weekly digest|flash sale|limited[ -]time offer|exclusive deal|shop now)\b|\d+%\s+off\b"#,
+            options: .regularExpression) != nil { return nil }
+        let digest = extract(subject: subject, sender: sender, body: String(body.prefix(1_200)))
+        if digest.category != .update || title.contains("security alert") { return 2 }
+        return transactional ? 1 : 0
     }
 
     static func cleanSenderName(_ raw: String) -> String {

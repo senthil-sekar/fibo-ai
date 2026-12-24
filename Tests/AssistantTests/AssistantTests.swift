@@ -60,11 +60,33 @@ final class AssistantTests: XCTestCase {
         let planningReply = "Let's plan your day.\n1. What day of the week is it?"
         XCTAssertEqual(ChatFollowUp.generated(from: planningSuggestions, excludingAssistantReply: planningReply).map(\.prompt),
                        ["Can you help me prioritize my tasks?", "Do you have any tips for planning my afternoon?"])
-        XCTAssertTrue(ChatFollowUp.fromAnswerOptions("1. What are your top priorities today?").isEmpty)
         XCTAssertEqual(ChatFollowUp.generated(from: "Can you help me draft a message?").map(\.prompt), ["Can you help me draft a message?"])
         XCTAssertTrue(ChatFollowUp.generated(from: "How did DART work?", excludingOriginalQuestion: "How did DART work?").isEmpty)
-        XCTAssertEqual(ChatFollowUp.fromAnswerOptions("1. **Attend a conference**: Look for public events.").map(\.prompt),
-                       ["How would I put “Attend a conference” into practice?"])
+    }
+
+    func testFollowUpSpecialistKeepsSpecificActionsAndDropsUnrelatedOrInventedSuggestions() async {
+        let question = "How should I prepare for the team demo?"
+        let answer = "Rehearse the login flow and prepare a fallback if the network fails."
+        let suggestions = await FollowUpAgent.suggest(question: question, answer: answer) { _, input, _ in
+            XCTAssertTrue(input.contains(question))
+            XCTAssertTrue(input.contains(answer))
+            return """
+            Can you make a rehearsal checklist for the login flow?
+            Can you recommend a camera for the login flow?
+            What fallback can I use if the network fails?
+            """
+        }
+        XCTAssertEqual(suggestions.map(\.prompt), [
+            "Can you make a rehearsal checklist for the login flow?",
+            "What fallback can I use if the network fails?",
+        ])
+        let noisy = """
+        Can you explain more about the demo?
+        Can you make a 90-minute checklist for the login flow?
+        What are your top priorities today?
+        """
+        XCTAssertTrue(FollowUpAgent.groundedSuggestions(from: noisy, question: question, answer: answer).isEmpty)
+        XCTAssertTrue(FollowUpAgent.groundedSuggestions(from: "NONE", question: question, answer: answer).isEmpty)
     }
 
     private var priorPrivacy: Any?
@@ -137,6 +159,8 @@ final class AssistantTests: XCTestCase {
             contextTypes: ["journal"], contextScores: [0.5], isHelpful: true)
         message.contextDates = [journal.createdAt]
         message.suggestedFollowUps = ["Where did I stay in Lisbon?"]
+        conversation.summary = "The user discussed a Lisbon trip."
+        conversation.summaryThroughMessageID = message.id
         let memory = AssistantRecord(
             kind: .memory, title: "Preference", content: "Morning meetings")
         let goal = AssistantRecord(kind: .goal, title: "Learn")
@@ -172,11 +196,24 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(try dc.fetch(FetchDescriptor<ChatMessage>()).first?.contextDates?.count, 1)
         XCTAssertEqual(try dc.fetch(FetchDescriptor<ChatMessage>()).first?.suggestedFollowUps, message.suggestedFollowUps)
         XCTAssertEqual(try dc.fetch(FetchDescriptor<Conversation>()).first?.activeAttachmentIDs, [])
+        let restoredConversation = try XCTUnwrap(dc.fetch(FetchDescriptor<Conversation>()).first)
+        XCTAssertEqual(restoredConversation.summary, conversation.summary)
+        XCTAssertEqual(restoredConversation.summaryThroughMessageID, message.id)
         let restoredTask = try AssistantStore.records(in: dc).first { $0.kind == "task" }
         XCTAssertEqual(restoredTask?.parentID, goal.id)
         XCTAssertEqual(restoredTask?.externalID, "already-created")
         XCTAssertEqual(try BackupService.restore(archive, key: key, container: destination), 0)
         XCTAssertEqual(try dc.fetch(FetchDescriptor<EmailMessage>()).count, 1)
+        let earlier = ChatMessage(content: "An older turn recovered from backup.", timestamp: message.timestamp.addingTimeInterval(-60),
+                                  conversationId: conversation.id)
+        c.insert(earlier)
+        try c.save()
+        let expandedArchive = try BackupService.export(from: c, key: key)
+        XCTAssertEqual(try BackupService.restore(expandedArchive, key: key, container: destination), 1)
+        let mergedContext = ModelContext(destination)
+        let mergedConversation = try XCTUnwrap(mergedContext.fetch(FetchDescriptor<Conversation>()).first)
+        XCTAssertNil(mergedConversation.summary, "An imported turn before the checkpoint invalidates the covered prefix")
+        XCTAssertNil(mergedConversation.summaryThroughMessageID)
     }
     func testInvalidBackupDoesNotPartiallyImport() throws {
         let target = try container()
@@ -210,9 +247,10 @@ final class AssistantTests: XCTestCase {
         try await AssistantStore.save(memory, in: c)
         let conversation = Conversation(title: "Morning meetings")
         c.insert(conversation)
-        c.insert(
-            ChatMessage(
-                content: "Morning meetings", role: "assistant", conversationId: conversation.id))
+        let message = ChatMessage(content: "Morning meetings", role: "assistant", conversationId: conversation.id)
+        c.insert(message)
+        conversation.summary = "The user prefers morning meetings."
+        conversation.summaryThroughMessageID = message.id
         c.insert(AssistantRecord(kind: .output, title: "Summary", content: "Morning meetings"))
         try c.save()
         let key = BackupCrypto.makeKey()
@@ -562,8 +600,12 @@ final class AssistantTests: XCTestCase {
         }
         UserDefaults.standard.removeObject(forKey: "strictLocalMode")
         UserDefaults.standard.set("openai", forKey: "llmMode")
-        XCTAssertTrue(PrivacyPolicy.isStrict)
+        XCTAssertFalse(PrivacyPolicy.isStrict)
+        XCTAssertNoThrow(try PrivacyPolicy.requireConnection())
         XCTAssertTrue(LLMService.activeProvider is LocalLLMProvider)
+
+        UserDefaults.standard.set(true, forKey: "strictLocalMode")
+        XCTAssertTrue(PrivacyPolicy.isStrict)
         XCTAssertThrowsError(try PrivacyPolicy.requireConnection())
     }
 
@@ -721,6 +763,35 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(answer.isHelpful, true)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<Conversation>()), 1)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<ChatMessage>()), 3)
+    }
+
+    func testConversationCompactionPersistsAndOnlyProcessesNewOlderTurns() async throws {
+        let db = try container(), context = db.mainContext
+        let conversation = Conversation(title: "Memory test")
+        context.insert(conversation)
+        let messages = (1...22).map { number in
+            ChatMessage(content: "Checkpoint TURN-\(number).", role: number.isMultiple(of: 2) ? "assistant" : "user",
+                        timestamp: Date(timeIntervalSince1970: Double(number)), conversationId: conversation.id)
+        }
+        for message in messages { context.insert(message) }
+        try context.save()
+        var inputs: [String] = []
+        try await ConversationMemoryAgent.compact(conversation: conversation, messages: messages, in: context) { _, input in
+            inputs.append(input)
+            return "Earlier checkpoint summary \(inputs.count)"
+        }
+        XCTAssertEqual(inputs.count, 2)
+        XCTAssertTrue(inputs[0].contains("TURN-1."))
+        XCTAssertFalse(inputs[1].contains("TURN-1."))
+        XCTAssertTrue(inputs[1].contains("Earlier checkpoint summary 1"))
+        XCTAssertTrue(inputs[1].contains("TURN-14."))
+        XCTAssertFalse(inputs[1].contains("TURN-15."))
+        let reopened = try ContinuousChatStore.resume(in: ModelContext(db))
+        XCTAssertEqual(reopened.1.count, messages.count)
+        XCTAssertEqual(reopened.0.summaryThroughMessageID, messages[13].id)
+        XCTAssertEqual(ConversationMemoryAgent.summary(for: reopened.0, before: reopened.1[...]), "Earlier checkpoint summary 2")
+        XCTAssertNil(ConversationMemoryAgent.summary(for: reopened.0, before: reopened.1.prefix(12)))
+        XCTAssertFalse(ConversationMemoryAgent.hasPendingBatch(in: reopened.0, messages: reopened.1))
     }
 
     func testContinuousChatReopensLatestMessageAndKeepsOneConversation() throws {
@@ -1064,6 +1135,53 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(LocalVectorStore.shared.documentCount, indexCount)
     }
 
+    func testTurnBoundaryStopsEvenWhenSplitAcrossChunks() {
+        for offset in 0...TurnBoundary.marker.count {
+            var boundary = TurnBoundary()
+            let first = boundary.consume("Answer" + TurnBoundary.marker.prefix(offset))
+            let second = boundary.consume(String(TurnBoundary.marker.dropFirst(offset)) + "junk<end_of_turn>")
+            XCTAssertEqual(first + second, "Answer")
+            XCTAssertTrue(boundary.stopped)
+            XCTAssertEqual(boundary.consume("more"), "")
+        }
+        var plain = TurnBoundary()
+        XCTAssertEqual(plain.consume("2 <") + plain.consume(" 3"), "2 < 3")
+    }
+
+    func testPrimaryInboxUsesLiveHeadersAndHonorsStrictLocal() async throws {
+        let database = try container()
+        var reads = 0
+        let rag = RAGService { _, request in
+            reads += 1
+            XCTAssertEqual(request.query, "in:inbox category:primary")
+            return [GmailMessage(id: "primary", threadId: "thread", subject: "Trip details",
+                from: "Sam <sam@example.com>", fromName: "Sam", to: [], body: "Private body",
+                snippet: "", isHTML: false, date: Date(), isRead: false, labels: ["INBOX"], hasAttachments: false)]
+        }
+        rag.configure(modelContext: database.mainContext)
+        let query = "Get me only the primary emails"
+        let request = try XCTUnwrap(GmailReadRequest(query, previous: "Can you summarize my recent email"))
+        var text = ""
+        for try await event in rag.streamResponse(to: query, gmailRequest: request) {
+            if case .token(let delta) = event { text += delta }
+        }
+        XCTAssertEqual(reads, 0)
+        XCTAssertTrue(text.contains("Strict Local"))
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        text = ""
+        for try await event in rag.streamResponse(to: query, gmailRequest: request) {
+            switch event {
+            case .sources(let sources):
+                XCTAssertEqual(sources.map(\.documentId), ["primary"])
+                XCTAssertEqual(sources.map(\.snippet), [""])
+            case .token(let delta): text += delta
+            }
+        }
+        XCTAssertEqual(reads, 1)
+        XCTAssertTrue(text.contains("Sam") && text.contains("Trip details [1]"))
+        XCTAssertFalse(text.contains("Private body"))
+    }
+
     func testGmailReadRequestsUseMailboxSearchTermsAndLocalDates() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
@@ -1139,6 +1257,24 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(latest.sources.map(\.snippet), [""])
     }
 
+    func testFollowUpRetryComesFromModelAndUsesPreviousConversation() async {
+        let reconnect = GmailChatFailure.reply(for: EmailServiceError.reauthorizationRequired)
+        let label = "I signed in again. Can you summarize my inbox now?"
+        let suggestions = await FollowUpAgent.suggest(
+            question: "summarize my emails", answer: reconnect,
+            recent: [(role: "user", content: "I only want to catch up on work updates.")], canRetry: true
+        ) { _, input, _ in
+            XCTAssertTrue(input.contains("work updates"))
+            XCTAssertTrue(input.contains(reconnect))
+            return "RETRY: \(label)"
+        }
+        XCTAssertEqual(suggestions.first?.label, label)
+        XCTAssertEqual(suggestions.first?.retriesPreviousRequest, true)
+        XCTAssertEqual(suggestions.first?.storedValue, "RETRY: \(label)")
+        XCTAssertTrue(FollowUpAgent.groundedSuggestions(from: "RETRY: \(label)", question: "Unrelated", answer: reconnect).isEmpty)
+        XCTAssertTrue(FollowUpAgent.groundedSuggestions(from: "NONE", question: "summarize my emails", answer: reconnect, canRetry: true).isEmpty)
+    }
+
     func testGmailReadFetchesOnDemandWithoutImportAndHonorsStrictLocal() async throws {
         let database = try container()
         let context = database.mainContext
@@ -1182,6 +1318,86 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(service.syncProgress, 0)
     }
 
+    func testGmailSummaryRefreshesAndRetriesATokenRejectedBeforeExpiry() async throws {
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        let database = try container()
+        let context = database.mainContext
+        let service = EmailService(modelContext: context)
+        let account = EmailAccount(email: "\(UUID().uuidString)@example.com", provider: .gmail,
+                                   displayName: "Fixture", isConnected: true, tokenExpiryDate: Date().addingTimeInterval(900))
+        context.insert(account)
+        try context.save()
+        try account.saveTokens(accessToken: "old-access", refreshToken: "refresh+&fixture", idToken: nil)
+        defer { try? account.deleteTokens() }
+        let query = try XCTUnwrap(GmailReadRequest("summarize my emails"))
+        XCTAssertTrue(query.isInboxOverview)
+        var calls: [String] = []
+        let mail = try await service.readGmail(query) { request in
+            let url = try XCTUnwrap(request.url)
+            let auth = request.value(forHTTPHeaderField: "Authorization")
+            let payload: String
+            let code: Int
+            if url.host == "oauth2.googleapis.com" {
+                calls.append("refresh")
+                let body = try XCTUnwrap(request.httpBody.flatMap { String(data: $0, encoding: .utf8) })
+                XCTAssertTrue(body.contains("refresh_token=refresh%2B%26fixture"))
+                payload = #"{"access_token":"fresh-access","refresh_token":"rotated","expires_in":3600,"token_type":"Bearer"}"#
+                code = 200
+            } else if auth == "Bearer old-access" {
+                calls.append("rejected")
+                payload = "{}"
+                code = 401
+            } else {
+                XCTAssertEqual(auth, "Bearer fresh-access")
+                calls.append(url.lastPathComponent)
+                payload = url.lastPathComponent == "messages"
+                    ? #"{"messages":[{"id":"fixture","threadId":"thread"}]}"#
+                    : #"{"id":"fixture","threadId":"thread","labelIds":[],"snippet":"Rehearsal on Friday","payload":{"headers":[],"body":{}}}"#
+                code = 200
+            }
+            return (Data(payload.utf8), HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil)!)
+        }
+        XCTAssertEqual(calls, ["rejected", "refresh", "messages", "fixture"])
+        XCTAssertEqual(mail.map(\.body), ["Rehearsal on Friday"])
+        XCTAssertEqual(try account.getRefreshToken(), "rotated")
+        XCTAssertTrue(account.isConnected)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<EmailMessage>()).isEmpty)
+    }
+
+    func testGmailRevokedRefreshRequiresReconnectButTemporaryErrorsDoNotDisconnect() async throws {
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        let database = try container()
+        let context = database.mainContext
+        let service = EmailService(modelContext: context)
+        let account = EmailAccount(email: "\(UUID().uuidString)@example.com", provider: .gmail,
+                                   displayName: "Fixture", isConnected: true, tokenExpiryDate: .distantPast)
+        context.insert(account)
+        try context.save()
+        try account.saveTokens(accessToken: "old-access", refreshToken: "refresh", idToken: nil)
+        defer { try? account.deleteTokens() }
+        let query = try XCTUnwrap(GmailReadRequest("summarize my emails"))
+        do {
+            _ = try await service.readGmail(query) { request in
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(url.host, "oauth2.googleapis.com")
+                return (Data(), HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil)!)
+            }
+            XCTFail("Expected a temporary service failure")
+        } catch EmailServiceError.gmailTemporarilyUnavailable {}
+        XCTAssertTrue(account.isConnected)
+        do {
+            _ = try await service.readGmail(query) { request in
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(url.host, "oauth2.googleapis.com")
+                return (Data(#"{"error":"invalid_grant"}"#.utf8),
+                        HTTPURLResponse(url: url, statusCode: 400, httpVersion: nil, headerFields: nil)!)
+            }
+            XCTFail("Expected reauthorization")
+        } catch EmailServiceError.reauthorizationRequired {}
+        XCTAssertFalse(account.isConnected)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<EmailAccount>()), 1)
+    }
+
     func testWebSearchStrictLocalBlocksBeforeTransport() async throws {
         UserDefaults.standard.set(true, forKey: "strictLocalMode")
         var calls = 0
@@ -1218,6 +1434,39 @@ final class AssistantTests: XCTestCase {
             for: "Search Wikipedia for Ada Lovelace",
             planner: { _, _ in "NONE" })
         XCTAssertEqual(explicitOverride, "ada lovelace")
+    }
+
+    func testAutomaticLookupUsesTypedModelDecisionAndProtectsPrivateRequests() async {
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        let message = "Did it rain in Boston yesterday?"
+        let cases: [(String, WebSearchService.LookupDecision?)] = [
+            ("LOCAL", .local),
+            ("REFERENCE", .search(query: message, live: false)),
+            ("Decision: LIVE: wrong city", .search(query: message, live: true)),
+            ("SEARCH: unrecognized label", nil),
+            ("LIVE: Boston\nMore details", nil),
+        ]
+        for (output, expected) in cases {
+            let decision = await WebSearchService.decideLookup(for: message) { _, input in
+                XCTAssertTrue(input.contains(message))
+                return output
+            }
+            XCTAssertEqual(decision, expected, output)
+        }
+
+        for message in ["Summarize my email", "Find my passport number", "Find someone@example.com"] {
+            let decision = await WebSearchService.decideLookup(for: message) { _, _ in
+                XCTFail("Private questions must not reach web planning")
+                return "LIVE: test"
+            }
+            XCTAssertNil(decision)
+        }
+        UserDefaults.standard.set(true, forKey: "strictLocalMode")
+        let blocked = await WebSearchService.decideLookup(for: "Did it rain in Boston yesterday?") { _, _ in
+            XCTFail("Strict Local must skip the web planner")
+            return "LIVE: test"
+        }
+        XCTAssertNil(blocked)
     }
 
     func testWebSearchGeneralQueryUsesFreeWikipediaAndDuckDuckGoWithoutAPIKey() async throws {
@@ -1994,6 +2243,312 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(cleaned.contains("Build 1 is ready for testing"))
     }
 
+    func testBackgroundReleaseHandlesSuspensionAndInflightGeneration() async throws {
+        actor Counter {
+            var count = 0
+            func increment() { count += 1 }
+        }
+        let counter = Counter()
+        let gate = LocalGenerationGate(release: { await counter.increment() })
+        let lifecycle = BackgroundModelRelease(gate: gate)
+        let start = ContinuousClock.now
+        lifecycle.enteredBackground(now: start)
+        await lifecycle.becameActive(now: start.advanced(by: .seconds(299)))
+        let shortCount = await counter.count
+        XCTAssertEqual(shortCount, 0)
+
+        try await gate.begin()
+        lifecycle.enteredBackground(now: start)
+        await lifecycle.becameActive(now: start.advanced(by: .seconds(301)))
+        let busyCount = await counter.count
+        XCTAssertEqual(busyCount, 0)
+        await gate.end()
+        await lifecycle.becameActive()
+        let released = await counter.count
+        XCTAssertEqual(released, 1)
+
+        let timed = BackgroundModelRelease(delay: .milliseconds(5), gate: gate)
+        timed.enteredBackground()
+        for _ in 0..<100 {
+            if await counter.count == 2 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await timed.becameActive()
+        let timerCount = await counter.count
+        XCTAssertEqual(timerCount, 2)
+    }
+
+    func testBuildDiagnosticsKeepBackgroundWorkAndCrashesSeparate() throws {
+        let suite = "fibo.stability.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func launch(_ build: String) -> DiagnosticsService {
+            let log = DiagnosticsService(defaults: defaults, build: build)
+            log.start(subscribeToMetricKit: false)
+            return log
+        }
+
+        let first = launch("6")
+        first.recordBreadcrumb("active")
+        first.recordBreadcrumb("background")
+        first.recordBreadcrumb("generating-end")
+        let resumed = launch("6")
+        XCTAssertTrue(resumed.events().isEmpty)
+        XCTAssertTrue(launch("6").events().isEmpty)
+        resumed.recordBreadcrumb("active")
+        let current = launch("7")
+        current.recordEvent(kind: "metrickit-crash", summary: "prior", sourceBuild: "6")
+        current.recordEvent(kind: "metrickit-metrics", summary: "mixed versions", sourceBuild: "mixed")
+        XCTAssertTrue(current.events().isEmpty)
+        XCTAssertEqual(first.events().map(\.summary), ["prior"])
+        current.recordEvent(kind: "metrickit-crash", summary: "current", sourceBuild: "7")
+        let report = current.formattedReport()
+        XCTAssertTrue(report.contains("Confirmed crashes (MetricKit): 1"))
+        XCTAssertTrue(report.contains("Suspected interruptions: 0"))
+        XCTAssertFalse(report.contains("prior"))
+        XCTAssertFalse(report.contains("mixed versions"))
+    }
+
+    func testGenerationMeasurementsBoundedAndCleared() throws {
+        let suite = "fibo.calls.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let log = DiagnosticsService(defaults: defaults, build: "7")
+        for _ in 0..<100 {
+            let attempt = log.beginGeneration(modelPath: "/private/fixture/model")
+            attempt.sampleMemory()
+            log.finishGeneration(attempt, outcome: .success)
+        }
+        log.finishGeneration(log.beginGeneration(modelPath: ""), outcome: .failure, errorType: "LLMError")
+        log.finishGeneration(log.beginGeneration(modelPath: ""), outcome: .cancelled)
+        let records = log.generations()
+        XCTAssertEqual(records.count, 100)
+        XCTAssertTrue(records.allSatisfy { $0.peakMB >= max($0.startMB, $0.endMB) && $0.milliseconds >= 0 })
+        XCTAssertGreaterThan(try XCTUnwrap(records.first).peakMB, 0)
+        let report = log.formattedReport()
+        XCTAssertTrue(report.contains("successful=98 failed=1 cancelled=1"))
+        XCTAssertFalse(report.contains("/private/fixture"))
+        let unfinished = log.beginGeneration(modelPath: "")
+        log.clear()
+        log.finishGeneration(unfinished, outcome: .success)
+        XCTAssertTrue(log.generations().isEmpty)
+        XCTAssertTrue(log.breadcrumbs().isEmpty)
+    }
+
+    private struct EchoPrompt: LLMProvider {
+        func complete(systemPrompt: String, userMessage: String, history: [[String: String]]) async throws -> String {
+            userMessage
+        }
+        func streamComplete(systemPrompt: String, userMessage: String, history: [[String: String]]) -> AsyncThrowingStream<String, Error> {
+            AsyncThrowingStream { stream in
+                for turn in history { stream.yield(turn["content"] ?? "") }
+                stream.yield(userMessage)
+                stream.finish()
+            }
+        }
+    }
+
+    func testAnswerCombinesOlderChatRecentConversationAndSavedPersonalMemory() async throws {
+        let database = try container()
+        let context = database.mainContext
+        let memory = AssistantRecord(kind: .memory, title: "Harbor meeting preference", content: "Quiet room")
+        memory.isConfirmed = true
+        try await AssistantStore.save(memory, in: context)
+        defer { RAGService.shared.removeSource(memory.sourceID) }
+        let rag = RAGService(provider: EchoPrompt())
+        rag.configure(modelContext: context)
+        let coordinator = AssistantOrchestrator(rag: rag, actions: ChatActionSession(), context: context)
+        var input = ""
+        let history = [(role: "assistant", content: "The most recent update was a Friday rehearsal.")]
+        _ = try await coordinator.respond(to: "What is my Harbor meeting preference?", history: history,
+                                          attachmentIDs: [], conversationSummary: "Earlier Harbor decision: book the library.") { event in
+            if case .token(let text) = event { input += text }
+        }
+        XCTAssertTrue(input.contains("Earlier Harbor decision: book the library"), input)
+        XCTAssertTrue(input.contains("Friday rehearsal"), input)
+        XCTAssertTrue(input.contains("Quiet room"), input)
+    }
+
+    func testPersonalRecallPrefersLatestUserStatementAndIgnoresAssistantGuesses() {
+        let history = [(role: "user", content: "My booking number is 101."),
+                       (role: "user", content: "My booking number is 102."),
+                       (role: "assistant", content: "My booking number is 103.")]
+        XCTAssertEqual(RAGService.recentStatement(for: "What was my booking number?", history: history),
+                       "My booking number is 102")
+        XCTAssertNil(RAGService.recentStatement(for: "What is my passport number?", history: history))
+        XCTAssertNil(RAGService.recentStatement(for: "What was my booking number?", history: [history[2]]))
+    }
+
+    #if targetEnvironment(simulator)
+    func testSimulatorWithCompleteModelFilesNeverStartsMetalInference() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for file in ["config.json", "tokenizer.json"] {
+            try Data("{}".utf8).write(to: directory.appendingPathComponent(file))
+        }
+        try Data(repeating: 1, count: 16).write(to: directory.appendingPathComponent("model.safetensors"))
+        let previousPath = UserDefaults.standard.object(forKey: "localModelPath")
+        defer { UserDefaults.standard.set(previousPath, forKey: "localModelPath") }
+        UserDefaults.standard.set(directory.path, forKey: "localModelPath")
+        let service = RAGService()
+        XCTAssertEqual(service.localModelAssessment, .available)
+        XCTAssertFalse(service.isReady)
+
+        do {
+            _ = try await LocalLLMProvider(modelPath: directory.path).complete(
+                systemPrompt: "", userMessage: "Test", history: [])
+            XCTFail("Simulator generation should be unavailable")
+        } catch LLMError.simulatorInferenceUnavailable {
+            // The unsupported-runtime result is safe even for complete model files.
+        }
+        await LocalModelRuntime.handleMemoryWarning()
+        await LocalModelRuntime.unloadModel()
+    }
+    #endif
+
+    func testMissingModelRecordsOneFailedCallWithoutPromptText() async {
+        let log = DiagnosticsService.shared
+        let start = Date()
+        do {
+            _ = try await LocalLLMProvider(modelPath: "").complete(
+                systemPrompt: "", userMessage: "PRIVATE-TEST-PROMPT", history: [])
+            XCTFail("Expected a missing model error")
+        } catch {
+            let calls = log.generations().filter { $0.timestamp >= start }
+            XCTAssertEqual(calls.map(\.outcome), [.failure])
+            XCTAssertFalse(log.formattedReport().contains("PRIVATE-TEST-PROMPT"))
+        }
+    }
+
+    func testRepeatedChatGmailAndDocumentProcessing() async throws {
+        let database = try container()
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        var reads = 0
+        let rag = RAGService(provider: EchoPrompt()) { _, request in
+            reads += 1
+            XCTAssertTrue(request.isInboxOverview)
+            return (0..<request.limit).map { index in
+                GmailMessage(id: "mail-\(reads)-\(index)", threadId: "thread-\(index)",
+                    subject: "Electric bill \(index)", from: "Acme Power", fromName: nil, to: [],
+                    body: "Invoice \(reads)-\(index) total $142.50 due June 14.", snippet: "",
+                    isHTML: false, date: Date(), isRead: false, labels: [], hasAttachments: false)
+            }
+        }
+        rag.configure(modelContext: database.mainContext)
+        let orchestrator = AssistantOrchestrator(rag: rag, actions: ChatActionSession(), context: database.mainContext)
+        var history: [(role: String, content: String)] = []
+        for round in 1...20 {
+            let promptText = round.isMultiple(of: 2) ? "summarize my emal" : "Check my inbox"
+            let request = try XCTUnwrap(GmailReadRequest(promptText))
+            let marker = "MARKER-\(round)"
+            history.append(("user", "Explain the itinerary"))
+            history.append(("assistant", marker))
+            var chat = ""
+            for try await event in rag.streamResponse(to: "Continue", history: history) {
+                if case .token(let text) = event { chat += text }
+            }
+            XCTAssertTrue(chat.contains(marker))
+            var inbox = ""
+            _ = try await orchestrator.respond(to: promptText, history: history, attachmentIDs: []) { event in
+                switch event {
+                case .sources(let sources):
+                    XCTAssertEqual(sources.count, request.limit)
+                    XCTAssertTrue(sources.allSatisfy { $0.snippet.isEmpty && $0.documentId.hasPrefix("mail-\(round)-") })
+                case .token(let text): inbox += text
+                case .researching(true): XCTFail("Gmail turns must not start public research")
+                default: break
+                }
+            }
+            XCTAssertTrue(inbox.contains("Invoice \(round)-0"))
+            XCTAssertTrue(inbox.contains("$142.50"))
+            XCTAssertTrue(inbox.contains("Summarize the inbox messages above"))
+            XCTAssertFalse(inbox.contains("my emal"))
+            XCTAssertFalse(inbox.contains(marker))
+
+            let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 500, height: 300))
+            let pdf = renderer.pdfData { ctx in
+                ctx.beginPage()
+                ("Meeting room \(200 + round)" as NSString).draw(at: CGPoint(x: 25, y: 25), withAttributes: nil)
+            }
+            let document = DriveDocument(fileId: "sample-\(round)", name: "Meeting.pdf", mimeType: "application/pdf")
+            document.extractedText = try await DocumentCapture.extract(data: pdf, mimeType: "application/pdf")
+            database.mainContext.insert(document)
+            try database.mainContext.save()
+            var prompt = ""
+            _ = try await orchestrator.respond(to: "Summarize the attached file", history: [], attachmentIDs: [document.fileId]) { event in
+                if case .token(let text) = event { prompt += text }
+                if case .researching(true) = event { XCTFail("Attachments must not start public research") }
+            }
+            XCTAssertTrue(prompt.contains("Meeting room \(200 + round)"))
+            XCTAssertFalse(prompt.contains("Invoice"))
+            database.mainContext.delete(document)
+            try database.mainContext.save()
+        }
+        XCTAssertEqual(reads, 20)
+        XCTAssertTrue(try database.mainContext.fetch(FetchDescriptor<EmailMessage>()).isEmpty)
+    }
+
+    func testFocusedGmailBriefingFiltersNoiseAndPrioritizesBillsBeforeRoutineUpdates() async throws {
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        let database = try container()
+        let fixtures: [(String, String, String, [String])] = [
+            ("deal", "Weekend flash sale", "Save big today.", ["CATEGORY_PROMOTIONS"]),
+            ("social", "New connection", "You have a new connection.", ["CATEGORY_SOCIAL"]),
+            ("newsletter", "Weekly newsletter", "Read this week's stories.", []),
+            ("routine", "Routine status", "Everything is unchanged.", ["CATEGORY_UPDATES"]),
+            ("receipt", "Order confirmation", "Your order was placed.", ["CATEGORY_UPDATES"]),
+            ("bill", "Electric bill", "Payment due June 14.", ["CATEGORY_UPDATES"]),
+        ]
+        let rag = RAGService(provider: EchoPrompt()) { _, request in
+            XCTAssertTrue(request.isInboxOverview)
+            return fixtures.enumerated().map { index, row in
+                GmailMessage(id: row.0, threadId: row.0, subject: row.1, from: "Fixture", fromName: nil, to: [],
+                             body: row.2, snippet: "", isHTML: false, date: Date(timeIntervalSince1970: Double(10 - index)),
+                             isRead: false, labels: row.3, hasAttachments: false)
+            }
+        }
+        rag.configure(modelContext: database.mainContext)
+        for (question, expected) in [
+            ("Summarize my emails", ["bill", "receipt", "routine"]),
+            ("Summarize my emails including promotions", ["deal", "social", "newsletter", "routine", "receipt", "bill"]),
+        ] {
+            let request = try XCTUnwrap(GmailReadRequest(question))
+            var sourceIDs: [String] = []
+            var answer = ""
+            for try await event in rag.streamResponse(to: question, gmailRequest: request) {
+                switch event {
+                case .sources(let sources): sourceIDs = sources.map(\.documentId)
+                case .token(let text): answer += text
+                }
+            }
+            XCTAssertEqual(sourceIDs, expected)
+            XCTAssertEqual(answer.contains("Weekend flash sale"), !request.filtersInboxNoise)
+            XCTAssertTrue(answer.contains("Payment due June 14."))
+        }
+    }
+
+    func testOrchestratorLetsActionSpecialistClarifyBeforeSaving() async throws {
+        let database = try container()
+        let orchestrator = AssistantOrchestrator(rag: RAGService(provider: EchoPrompt()),
+                                                 actions: ChatActionSession(), context: database.mainContext)
+        var reply = ""
+        let outcome = try await orchestrator.respond(
+            to: "Remind me tomorrow for a haircut", history: [], attachmentIDs: []
+        ) { event in
+            switch event {
+            case .reply(let text): reply = text
+            case .actionPerformed, .researching(true), .token:
+                XCTFail("A reminder missing a time should only ask for clarification")
+            default: break
+            }
+        }
+        guard case .finished = outcome else { return XCTFail("Unexpected recall change") }
+        XCTAssertTrue(reply.contains("What time"), reply)
+        XCTAssertTrue(reply.contains("haircut"), reply)
+        XCTAssertTrue(try database.mainContext.fetch(FetchDescriptor<AssistantRecord>()).isEmpty)
+    }
+
     func testDiagnosticsRecordsBreadcrumbsDetectsUncleanExitAndFormatsReport() throws {
         let suiteName = "com.fibo.tests.diag.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -2001,6 +2556,7 @@ final class AssistantTests: XCTestCase {
 
         let session1 = DiagnosticsService(defaults: defaults)
         session1.start(subscribeToMetricKit: false)
+        session1.recordBreadcrumb("active")
         session1.recordBreadcrumb("generating-start", modelPath: "/tmp/Llama-3.2-3B-Instruct-4bit")
 
         // Simulate relaunch after an abrupt termination (no "background" breadcrumb recorded).
@@ -2008,7 +2564,7 @@ final class AssistantTests: XCTestCase {
         session2.start(subscribeToMetricKit: false)
 
         let events = session2.events()
-        XCTAssertTrue(events.contains { $0.kind == "unexpected-exit" && $0.summary.contains("generating-start") })
+        XCTAssertTrue(events.contains { $0.kind == "suspected-unexpected-exit" && $0.summary.contains("generating-start") })
         let report = session2.formattedReport()
         XCTAssertTrue(report.contains("Fibo Diagnostics Report"))
         XCTAssertTrue(report.contains("unexpected-exit"))
@@ -2068,3 +2624,223 @@ final class AssistantTests: XCTestCase {
     }
 
 }
+
+#if !targetEnvironment(simulator)
+/// Requires Metal and an already installed model. Only synthetic prompts go to the provider.
+@MainActor
+final class LocalInferenceStressTests: XCTestCase {
+    func testStoppingLocalStreamReleasesGenerationGate() async throws {
+        let gemma = ModelCatalog.models.first { $0.family == "Gemma" && $0.parameters == "1B" && $0.isInstalled }
+        let path = gemma?.localDirectory.path ?? Configuration.LocalModel.path
+        guard !path.isEmpty, ModelFiles.validate(at: URL(fileURLWithPath: path)) else {
+            throw XCTSkip("Requires an installed MLX model.")
+        }
+        let provider = LocalLLMProvider(modelPath: path)
+        let log = DiagnosticsService.shared
+        let start = Date()
+        let task = Task {
+            for try await chunk in provider.streamComplete(systemPrompt: "Write a long response.",
+                userMessage: "List 100 flowers and describe each one.", history: []) where !chunk.isEmpty {
+                withUnsafeCurrentTask { $0?.cancel() }
+                break
+            }
+        }
+        try await task.value
+        let bill = RetrievedChunk(id: "invoice", sourceId: "invoice", type: "gmail", title: "Electric bill",
+            text: "Your payment of $142 is due June 14.", subtitle: "Acme Power",
+            sourceDate: Date(), score: 1, sourceVersion: nil)
+        let context = RAGService.buildContextBlock([bill], maxChars: 1200, balanceAcrossSources: true)
+        let answer = try await provider.complete(systemPrompt: "Summarize the amount due and deadline.",
+            userMessage: context, history: [],
+            maxOutputTokens: 50, temperature: 0)
+        XCTAssertTrue(answer.contains("142"), answer)
+        XCTAssertFalse(answer.contains(TurnBoundary.marker))
+        let calls = log.generations().filter { $0.timestamp >= start }
+        print("Stop test: \(calls.map(\.model)), \(calls.map(\.outcome))")
+        XCTAssertEqual(calls.map(\.outcome), [.cancelled, .success])
+    }
+
+    func testDatedScienceQuestionAnswersTheExplanation() async throws {
+        let path = Configuration.LocalModel.path
+        guard !path.isEmpty, ModelFiles.validate(at: URL(fileURLWithPath: path)) else {
+            throw XCTSkip("Install and select an MLX model to exercise local inference.")
+        }
+        let service = RAGService(provider: LocalLLMProvider(modelPath: path))
+        let question = "Why does the sky appear blue on Thursday, December 24, 2026?"
+        let history = [(role: "user", content: "What do you know about me?"),
+                       (role: "assistant", content: "I don't have any saved personal facts.")]
+        var answer = ""
+        for try await event in service.streamResponse(to: question, history: history) {
+            if case .token(let text) = event { answer += text }
+        }
+        XCTAssertTrue(answer.localizedCaseInsensitiveContains("scatter"), answer)
+        XCTAssertFalse(answer.localizedCaseInsensitiveContains("personal facts"), answer)
+    }
+
+    func testInstalledModelDecidesWhenWebLookupIsNeeded() async throws {
+        let path = Configuration.LocalModel.path
+        guard !path.isEmpty, ModelFiles.validate(at: URL(fileURLWithPath: path)) else {
+            throw XCTSkip("Install and select an MLX model to exercise local inference.")
+        }
+        let previous = UserDefaults.standard.object(forKey: PrivacyPolicy.strictLocalKey)
+        defer { UserDefaults.standard.set(previous, forKey: PrivacyPolicy.strictLocalKey) }
+        UserDefaults.standard.set(false, forKey: PrivacyPolicy.strictLocalKey)
+        let provider = LocalLLMProvider(modelPath: path)
+        for (message, wantsLive) in [
+            ("Why does the sky appear blue on Thursday, December 24, 2026?", false),
+            ("Is the Golden Gate Bridge closed to traffic this morning?", true),
+        ] {
+            var rawDecision = ""
+            let decision = await WebSearchService.decideLookup(for: message) { prompt, input in
+                rawDecision = try await provider.complete(systemPrompt: prompt, userMessage: input, history: [],
+                                                          maxOutputTokens: 48, temperature: 0)
+                return rawDecision
+            }
+            if wantsLive {
+                guard case .search(let query, live: true) = decision else {
+                    XCTFail("Expected live lookup, got \(String(describing: decision)); raw: \(rawDecision.debugDescription)")
+                    continue
+                }
+                XCTAssertTrue(query.localizedCaseInsensitiveContains("Golden Gate"), query)
+            } else {
+                XCTAssertTrue(decision == nil || decision == .local, "Raw: \(rawDecision.debugDescription)")
+            }
+        }
+    }
+
+    func testInstalledModelPredictsANaturalRetryAfterGmailSignIn() async throws {
+        let path = Configuration.LocalModel.path
+        guard !path.isEmpty, ModelFiles.validate(at: URL(fileURLWithPath: path)) else {
+            throw XCTSkip("Install and select an MLX model to exercise local inference.")
+        }
+        let suggestions = await AssistantOrchestrator.suggestFollowUps(
+            question: "Summarize my emails",
+            answer: GmailChatFailure.reply(for: EmailServiceError.reauthorizationRequired),
+            modelPath: path,
+            recent: [(role: "user", content: "I need to catch up on work messages.")],
+            canRetry: true
+        )
+        let retry = try XCTUnwrap(suggestions.first(where: \.retriesPreviousRequest), suggestions.map(\.label).joined(separator: " | "))
+        XCTAssertTrue(["sign", "connect", "log"].contains { retry.label.localizedCaseInsensitiveContains($0) }, retry.label)
+        XCTAssertTrue(["email", "gmail", "inbox"].contains { retry.label.localizedCaseInsensitiveContains($0) }, retry.label)
+    }
+
+    func testInstalledModelSuggestsAGroundedNextStep() async throws {
+        let path = Configuration.LocalModel.path
+        guard !path.isEmpty, ModelFiles.validate(at: URL(fileURLWithPath: path)) else {
+            throw XCTSkip("Install and select an MLX model to exercise local inference.")
+        }
+        var raw = ""
+        let provider = LocalLLMProvider(modelPath: path)
+        let suggestions = await FollowUpAgent.suggest(
+            question: "How do I grow tomatoes on a balcony?",
+            answer: "Use a deep container, give tomatoes six hours of direct sun, and water when the top inch of soil dries."
+        ) { prompt, input, history in
+            raw = try await provider.complete(systemPrompt: prompt, userMessage: input, history: history,
+                                              maxOutputTokens: 64, temperature: 0)
+            return raw
+        }
+        XCTAssertFalse(suggestions.isEmpty, raw)
+        for suggestion in suggestions {
+            XCTAssertTrue(["container", "sun", "water", "soil", "tomato"].contains {
+                suggestion.prompt.localizedCaseInsensitiveContains($0)
+            }, suggestion.prompt)
+        }
+    }
+
+    func testInstalledModelRecallsADecisionFromCompactedConversation() async throws {
+        let path = Configuration.LocalModel.path
+        guard !path.isEmpty, ModelFiles.validate(at: URL(fileURLWithPath: path)) else {
+            throw XCTSkip("Install and select an MLX model to exercise local inference.")
+        }
+        let database = try ModelContainer(for: Conversation.self, ChatMessage.self,
+                                         configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = database.mainContext
+        let conversation = Conversation(title: "Project planning")
+        context.insert(conversation)
+        let opening = [
+            ChatMessage(content: "We decided to name the migration project Harbor Lantern. Use that exact title.",
+                        role: "user", conversationId: conversation.id),
+            ChatMessage(content: "Understood. The migration project's title is Harbor Lantern.",
+                        role: "assistant", conversationId: conversation.id),
+        ]
+        let recent = (1...8).map {
+            ChatMessage(content: "Checklist review update \($0).", role: $0.isMultiple(of: 2) ? "assistant" : "user",
+                        conversationId: conversation.id)
+        }
+        for message in opening + recent { context.insert(message) }
+        try context.save()
+        let provider = LocalLLMProvider(modelPath: path)
+        try await ConversationMemoryAgent.compact(conversation: conversation, messages: opening + recent, in: context) { prompt, input in
+            try await provider.complete(systemPrompt: prompt, userMessage: input, history: [],
+                                        maxOutputTokens: 300, temperature: 0)
+        }
+        let summary = try XCTUnwrap(conversation.summary)
+        XCTAssertTrue(summary.localizedCaseInsensitiveContains("Harbor Lantern"), summary)
+        let rag = RAGService(provider: provider)
+        var answer = ""
+        for try await event in rag.streamResponse(
+            to: "What name did we decide on earlier for the migration project?",
+            history: recent.map { ($0.role, $0.content) }, conversationSummary: summary
+        ) {
+            if case .token(let text) = event { answer += text }
+        }
+        XCTAssertTrue(answer.localizedCaseInsensitiveContains("Harbor Lantern"), answer)
+    }
+
+    func testRepeatedOnDeviceGeneration() async throws {
+        let path = Configuration.LocalModel.path
+        guard !path.isEmpty, ModelFiles.validate(at: URL(fileURLWithPath: path)) else {
+            throw XCTSkip("Install and select an MLX model to exercise local inference.")
+        }
+        let provider = LocalLLMProvider(modelPath: path)
+        let rag = RAGService(provider: provider)
+        let log = DiagnosticsService.shared
+        let started = Date()
+        let lifecycle = BackgroundModelRelease()
+        for round in 1...20 {
+            let prompt = "My parcel code is MAPLE-\(800 + round). Repeat only the code."
+            let first = try await provider.complete(systemPrompt: "Answer briefly.", userMessage: prompt,
+                history: [], maxOutputTokens: 32, temperature: 0)
+            XCTAssertTrue(first.contains(String(800 + round)), "First response: \(first)")
+            let history = [(role: "user", content: prompt), (role: "assistant", content: first)]
+            var followUp = ""
+            for try await event in rag.streamResponse(to: "What was my parcel code?", history: history) {
+                if case .token(let text) = event { followUp += text }
+            }
+            XCTAssertTrue(followUp.contains(String(800 + round)), "First: \(first), follow-up: \(followUp)")
+            let mail = RetrievedChunk(id: "msg", sourceId: "msg", type: "gmail", title: "Electric bill",
+                text: "Your payment of $\(100 + round) is due June 14.", subtitle: "Acme Power",
+                sourceDate: Date(), score: 1, sourceVersion: nil)
+            let context = RAGService.buildContextBlock([mail], maxChars: 1200, balanceAcrossSources: true)
+            let summary = try await provider.complete(systemPrompt: "Summarize the amount due and deadline.",
+                userMessage: context, history: [], maxOutputTokens: 80, temperature: 0)
+            XCTAssertTrue(summary.contains(String(100 + round)))
+            let text = try await DocumentCapture.extract(data: Data("Meeting room \(200 + round) in Lisbon.".utf8),
+                                                         mimeType: "text/plain")
+            let room = try await provider.complete(systemPrompt: Configuration.LLM.attachmentPrompt,
+                userMessage: "CONTEXT: [1] \(text)\nQUESTION: Which room?", history: [], maxOutputTokens: 64, temperature: 0)
+            XCTAssertTrue(room.contains(String(200 + round)))
+            if round == 1 {
+                XCTAssertTrue(RAGService.shared.isLocalModelLoaded)
+                await LocalGenerationGate.shared.releaseWhenIdle()
+                let resident = await MLXModelCache.shared.containsModel(at: path)
+                XCTAssertFalse(resident)
+                XCTAssertFalse(RAGService.shared.isLocalModelLoaded)
+                XCTAssertEqual(Configuration.LocalModel.path, path)
+                XCTAssertTrue(RAGService.shared.isReady)
+            } else if round.isMultiple(of: 5) {
+                let background = ContinuousClock.now
+                lifecycle.enteredBackground(now: background)
+                await lifecycle.becameActive(now: background.advanced(by: .seconds(301)))
+                let resident = await MLXModelCache.shared.containsModel(at: path)
+                XCTAssertFalse(resident)
+            }
+        }
+        let calls = log.generations().filter { $0.timestamp >= started }
+        XCTAssertEqual(calls.count, 60) // One exact recall per round bypasses inference.
+        XCTAssertTrue(calls.allSatisfy { $0.outcome == .success })
+        print("Fibo stress: \(calls.first?.model ?? "none") \(calls.count) calls, peak \(calls.map(\.peakMB).max() ?? 0) MB")
+    }
+}
+#endif

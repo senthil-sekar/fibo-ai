@@ -62,6 +62,7 @@
 		E01234562015 /* LLMService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560115 /* LLMService.swift */; };
 		E01234562016 /* RAGService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560116 /* RAGService.swift */; };
 		C0FFEE00A1B2C3D4E5F60002 /* ConversationRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE00A1B2C3D4E5F60001 /* ConversationRouter.swift */; };
+		C0FFEE00A1B2C3D4E5F60004 /* AssistantOrchestrator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE00A1B2C3D4E5F60003 /* AssistantOrchestrator.swift */; };
 		E01234562018 /* Configuration.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01234560118 /* Configuration.swift */; };
 		54B20D9394EB5D2A06779EBB /* AssistantModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C9F3483546B24883412D45F /* AssistantModels.swift */; };
 		28C31746A627428A1F0BCE1E /* AssistantRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CF3ACE44AE8E54271009226 /* AssistantRules.swift */; };
@@ -139,6 +140,7 @@ C00000000000000000000001 = {isa = PBXBuildFile; fileRef = C000000000000000000000
 		E01234560115 /* LLMService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMService.swift; sourceTree = "<group>"; };
 		E01234560116 /* RAGService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RAGService.swift; sourceTree = "<group>"; };
 		C0FFEE00A1B2C3D4E5F60001 /* ConversationRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationRouter.swift; sourceTree = "<group>"; };
+		C0FFEE00A1B2C3D4E5F60003 /* AssistantOrchestrator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantOrchestrator.swift; sourceTree = "<group>"; };
 		E01234560118 /* Configuration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Configuration.swift; sourceTree = "<group>"; };
 		1C9F3483546B24883412D45F /* AssistantModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantModels.swift; sourceTree = "<group>"; };
 		3CF3ACE44AE8E54271009226 /* AssistantRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantRules.swift; sourceTree = "<group>"; };
@@ -322,6 +324,7 @@ A00000000000000000000003,
 				E01234560115 /* LLMService.swift */,
 				E01234560116 /* RAGService.swift */,
 				C0FFEE00A1B2C3D4E5F60001 /* ConversationRouter.swift */,
+				C0FFEE00A1B2C3D4E5F60003 /* AssistantOrchestrator.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -557,6 +560,7 @@ FB46AD51F56A59E852242825,
 				D01AD4F9305F84D100841D7A /* LocalVectorStore.swift in Sources */,
 				E01234562016 /* RAGService.swift in Sources */,
 				C0FFEE00A1B2C3D4E5F60002 /* ConversationRouter.swift in Sources */,
+				C0FFEE00A1B2C3D4E5F60004 /* AssistantOrchestrator.swift in Sources */,
 				E01234562018 /* Configuration.swift in Sources */,
 				D030D84A2F46C29800A9B610 /* DriveView.swift in Sources */,
 			);

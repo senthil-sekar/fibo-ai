@@ -359,12 +359,13 @@ struct SettingsView: View {
     @Query private var allEmails: [EmailMessage]
     @Query private var allDocuments: [DriveDocument]
 
-    @AppStorage("strictLocalMode") private var strictLocal = true
+    @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocal = PrivacyPolicy.strictLocalDefault
     @AppStorage(FiboPalette.storageKey) private var palette = FiboPalette.defaultPalette
     @AppStorage("appLockEnabled") private var appLockEnabled = false
     @State private var confirmConnected = false
     @State private var isUpdatingAppLock = false
     @State private var appLockError: String?
+    @State private var unloadRequested = false
     #if DEBUG
     @State private var notificationStatus: String?
     #endif
@@ -528,19 +529,7 @@ struct SettingsView: View {
                     .accessibilityIdentifier("SettingsFiboAvatarRow")
                 }
 
-                Section {
-                    NavigationLink("Browse Models") {
-                        ModelBrowserView()
-                    }
-                    modelStatusRow
-                    NavigationLink("Advanced Inference") {
-                        InferenceSettingsView()
-                    }
-                } header: {
-                    Text("On-Device Model")
-                } footer: {
-                    Text("Fibo runs AI inference and embeddings strictly on this device.")
-                }
+                localModelSection
 
                 Section("Data") {
                     NavigationLink("Encrypted backup and restore") { BackupView() }
@@ -629,10 +618,42 @@ struct SettingsView: View {
 
     // MARK: - Model status
 
+    private var localModelSection: some View {
+        Section {
+            NavigationLink("Browse Models") {
+                ModelBrowserView()
+            }
+            modelStatusRow
+            Button(unloadRequested ? "Unloading Model…" : "Unload Model") {
+                unloadRequested = true
+                Task { await LocalGenerationGate.shared.releaseWhenIdle() }
+            }
+            .disabled(!rag.isLocalModelLoaded || unloadRequested)
+            NavigationLink("Advanced Inference") {
+                InferenceSettingsView()
+            }
+        } header: {
+            Text("On-Device Model")
+        } footer: {
+            Text("Unloading frees memory after any active reply finishes. The model stays downloaded and reloads when Fibo needs it.")
+        }
+        .onChange(of: rag.isLocalModelLoaded) { _, loaded in
+            if !loaded { unloadRequested = false }
+        }
+    }
+
     @ViewBuilder
     private var modelStatusRow: some View {
-        if rag.isReady && readiness.checkedPath == Configuration.LocalModel.path {
-            Label("Ready · running on device", systemImage: "checkmark.circle.fill")
+        if !LocalModelRuntime.supportsInference && rag.localModelAssessment == .available {
+            Label("Model files available · generation unavailable", systemImage: "info.circle")
+                .foregroundStyle(.secondary)
+                .font(.caption)
+        } else if rag.isLocalModelLoaded {
+            Label("Loaded in memory", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+                .font(.caption)
+        } else if rag.isReady && readiness.checkedPath == Configuration.LocalModel.path {
+            Label("Ready · not loaded", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
                 .font(.caption)
         } else {
@@ -650,7 +671,7 @@ struct SettingsView: View {
 // MARK: - Email account settings
 private struct EmailAccountSettingsView: View {
     @Environment(\.modelContext) private var modelContext
-    @AppStorage("strictLocalMode") private var strictLocal = true
+    @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocal = PrivacyPolicy.strictLocalDefault
     @State private var showConnection = false
     @State private var errorMessage: String?
     let account: EmailAccount

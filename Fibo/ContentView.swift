@@ -108,7 +108,7 @@ struct OnboardingView: View {
     let pages: [(title: String, description: String, icon: String)] = [
         (
             "Welcome to Fibo",
-            "Your personal memory and AI run strictly on this device. Strict Local mode blocks connected services and online search. Download a model once to use AI offline.",
+            "Your personal memory and AI stay on this device. To block connected services and online search, turn on Strict Local in Settings. Download a model once to use AI offline.",
             "brain.head.profile"
         ),
         (

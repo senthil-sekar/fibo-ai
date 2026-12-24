@@ -81,6 +81,7 @@ final class Conversation {
     var updatedAt: Date
     var isPinned: Bool
     var summary: String?
+    var summaryThroughMessageID: UUID?
     var activeAttachmentIDs: [String]? = nil
     
     init(
@@ -90,6 +91,7 @@ final class Conversation {
         updatedAt: Date = Date(),
         isPinned: Bool = false,
         summary: String? = nil,
+        summaryThroughMessageID: UUID? = nil,
         activeAttachmentIDs: [String]? = nil
     ) {
         self.id = id
@@ -98,6 +100,7 @@ final class Conversation {
         self.updatedAt = updatedAt
         self.isPinned = isPinned
         self.summary = summary
+        self.summaryThroughMessageID = summaryThroughMessageID
         self.activeAttachmentIDs = activeAttachmentIDs
     }
 }
@@ -113,6 +116,11 @@ enum ContinuousChatStore {
             sortBy: [SortDescriptor(\.timestamp)]))
         let conversation = conversations.first ?? Conversation(title: "Fibo")
         if conversations.isEmpty { context.insert(conversation) }
+        if messages.contains(where: { $0.conversationId != conversation.id })
+            || conversation.summaryThroughMessageID.map({ id in !messages.contains(where: { $0.id == id }) }) == true {
+            conversation.summary = nil
+            conversation.summaryThroughMessageID = nil
+        }
         for message in messages where message.conversationId != conversation.id {
             message.conversationId = conversation.id
         }
@@ -135,8 +143,29 @@ enum MessageRole: String, Codable {
 struct ChatFollowUp: Identifiable {
     let label: String
     let prompt: String
+    let retriesPreviousRequest: Bool
 
     var id: String { prompt }
+    var storedValue: String { retriesPreviousRequest ? "RETRY: \(label)" : "ASK: \(prompt)" }
+
+    static func isPrediction(_ value: String) -> Bool {
+        value.hasPrefix("ASK:") || value.hasPrefix("RETRY:")
+    }
+
+    init(label: String, prompt: String, retriesPreviousRequest: Bool = false) {
+        self.label = label
+        self.prompt = prompt
+        self.retriesPreviousRequest = retriesPreviousRequest
+    }
+
+    static func predictedRetry(from line: String) -> Self? {
+        let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.hasPrefix("RETRY:") else { return nil }
+        let label = clean.dropFirst("RETRY:".count).trimmingCharacters(in: .whitespaces)
+        guard (5...110).contains(label.count), !label.contains(where: \.isNewline),
+              !label.contains("://"), AssistantSafety.refusal(for: label) == nil else { return nil }
+        return Self(label: label, prompt: label, retriesPreviousRequest: true)
+    }
 
     static let cancel = Self(label: "Cancel", prompt: "Cancel")
     private static let planDay = Self(label: "Plan my day", prompt: "Help me make a simple plan for my day.")
@@ -151,15 +180,6 @@ struct ChatFollowUp: Identifiable {
         Self(label: "See a reminder example", prompt: "How do reminders work?"),
     ]
 
-    static let suggestionPrompt = """
-    Write two short follow-up questions the user could ask the assistant next, in the user's language.
-    Write from the user's point of view ("I", "me", "my" = user; "you" = assistant).
-    Stay strictly on details actually mentioned in the Question and Answer. Never invent concepts, numbers, or unrelated topics.
-    Never ask what the user wants or repeat a question already asked.
-    Output only two questions, one per line, up to 10 words each. No numbers, bullets, labels, or explanations.
-    """
-
-    private static let exampleQuestions = "Where should I put basil for six hours of sunlight?\nWhen should I pinch off basil flowers?"
     private static let assistantVoicePrefixes = [
         "can i help with ", "can i help you", "could i help with ", "could i help you",
         "may i help you", "how can i help you", "how may i help you",
@@ -172,11 +192,6 @@ struct ChatFollowUp: Identifiable {
         #"^do you have (?:any )?(?:specific )?(?:goals|objectives|tasks|preferences)\b"#,
         #"^(?:what|which)\b.*\byour\b.*\b(?:priorities|goals|tasks|objectives|plans|availability|preferences)\b"#,
     ]
-    static let suggestionExample: [[String: String]] = [
-        ["role": "user", "content": "Question: How do I care for basil?\nAnswer: Give basil six hours of sunlight and pinch off the flowers."],
-        ["role": "assistant", "content": exampleQuestions],
-    ]
-
     static func generated(from output: String, excludingOriginalQuestion original: String? = nil,
                           excludingAssistantReply answer: String? = nil) -> [Self] {
         guard output.utf8.count <= 4_000 else { return [] }
@@ -189,8 +204,10 @@ struct ChatFollowUp: Identifiable {
             " " + ConversationRouter.normalizedTokens($0).joined(separator: " ")
         }
         for line in lines {
+            guard !line.trimmingCharacters(in: .whitespaces).hasPrefix("RETRY:") else { continue }
             let question = line.trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: #"^(?:[-*•]|\d+[.)])\s+"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"^ASK:\s*"#, with: "", options: .regularExpression)
                 .replacingOccurrences(of: #"^(?:user\s+)?(?:follow[- ]?up\s+)?(?:question|suggestion)(?:\s+\d+)?\s*:\s*"#,
                                       with: "", options: [.regularExpression, .caseInsensitive])
                 .trimmingCharacters(in: CharacterSet(charactersIn: "\"“”`* "))
@@ -207,7 +224,7 @@ struct ChatFollowUp: Identifiable {
                   !normalized.contains("when i m asked"),
                   !normalized.contains("when i am asked"),
                   !normalized.hasPrefix("how do i know the answer is"),
-                  originalTokens.map({ words != $0 && !exampleQuestions.contains(question) }) ?? true,
+                  originalTokens.map({ words != $0 }) ?? true,
                   !["can you explain more", "can you tell me more", "can you give an example", "what should i do next"].contains(normalized),
                   seen.insert(normalized).inserted else { continue }
             suggestions.append(Self(label: question, prompt: question))
@@ -216,21 +233,6 @@ struct ChatFollowUp: Identifiable {
         return suggestions
     }
 
-    /// Small models don't always emit questions. Preserve specific options the
-    /// model already suggested in its answer rather than showing generic buttons.
-    static func fromAnswerOptions(_ answer: String) -> [Self] {
-        let questions = answer.components(separatedBy: .newlines).compactMap { rawLine -> String? in
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let marker = line.range(of: #"^(?:[-*•]|\d+[.)])\s+"#, options: .regularExpression) else { return nil }
-            let item = line[marker.upperBound...]
-            guard !item.contains("?") else { return nil }
-            let title = item.prefix { !":.!?".contains($0) }
-                .trimmingCharacters(in: CharacterSet(charactersIn: "*_ \t"))
-            guard (8...60).contains(title.count), !title.contains("[") else { return nil }
-            return "How would I put “\(title)” into practice?"
-        }
-        return generated(from: questions.prefix(12).joined(separator: "\n"))
-    }
 }
 
 struct SuggestedQuestion: Identifiable {

@@ -144,6 +144,7 @@ enum BackupService {
                         "created": c.createdAt.timeIntervalSince1970,
                         "updated": c.updatedAt.timeIntervalSince1970,
                         "pinned": c.isPinned, "summary": c.summary ?? NSNull() as Any,
+                        "summaryThroughMessage": c.summaryThroughMessageID?.uuidString ?? NSNull() as Any,
                         "activeAttachments": c.activeAttachmentIDs ?? NSNull() as Any,
                     ]))
         }
@@ -211,11 +212,15 @@ enum BackupService {
         for m in try context.fetch(FetchDescriptor<DriveDocument>()) {
             known.insert("document:" + m.id.uuidString)
         }
-        for m in try context.fetch(FetchDescriptor<Conversation>()) {
+        let existingConversations = try context.fetch(FetchDescriptor<Conversation>())
+        for m in existingConversations {
             known.insert("conversation:" + m.id.uuidString)
         }
+        var checkpointDates: [UUID: Date] = [:]
+        let checkpoints = Set(existingConversations.compactMap(\.summaryThroughMessageID))
         for m in try context.fetch(FetchDescriptor<ChatMessage>()) {
             known.insert("message:" + m.id.uuidString)
+            if checkpoints.contains(m.id) { checkpointDates[m.id] = m.timestamp }
         }
         for m in try AssistantStore.records(in: context) {
             known.insert("assistant:" + m.id.uuidString)
@@ -237,6 +242,7 @@ enum BackupService {
             }
         }
         var added = 0
+        var oldestImportedMessage: [UUID: Date] = [:]
         for (kind, f) in parsed where kind != "account" {
             let id = try f.uuid("id")
             guard known.insert(kind + ":" + id.uuidString).inserted else { continue }
@@ -296,6 +302,7 @@ enum BackupService {
                         id: id, title: f.string("title"), createdAt: f.date("created") ?? Date(),
                         updatedAt: f.date("updated") ?? Date(),
                         isPinned: f.bool("pinned"), summary: f["summary"] as? String,
+                        summaryThroughMessageID: (f["summaryThroughMessage"] as? String).flatMap(UUID.init(uuidString:)),
                         activeAttachmentIDs: f["activeAttachments"] as? [String]))
             case "message":
                 let m = ChatMessage(
@@ -309,12 +316,21 @@ enum BackupService {
                 m.contextData = (f["contextData"] as? String).flatMap { Data(base64Encoded: $0) }
                 m.isReminderReply = f["reminderReply"] as? Bool
                 m.suggestedFollowUps = (f["suggestedFollowUps"] as? [String]).map {
-                    ChatFollowUp.generated(from: $0.joined(separator: "\n")).map(\.prompt)
+                    var prompts: [String] = []
+                    for value in $0 {
+                        if let retry = ChatFollowUp.predictedRetry(from: value) {
+                            prompts.append(retry.storedValue)
+                        } else if let question = ChatFollowUp.generated(from: value).first {
+                            prompts.append(ChatFollowUp.isPrediction(value) ? question.storedValue : question.prompt)
+                        }
+                    }
+                    return Array(prompts.prefix(3))
                 }
                 m.contextDates = (f["dates"] as? [Any])?.map {
                     ($0 as? Double).map(Date.init(timeIntervalSince1970:))
                 }
                 context.insert(m)
+                oldestImportedMessage[m.conversationId] = min(oldestImportedMessage[m.conversationId] ?? m.timestamp, m.timestamp)
             case "assistant":
                 let r = AssistantRecord(
                     kind: RecordKind(rawValue: f.string("kind")) ?? .activity, title: f.string("title"),
@@ -339,6 +355,14 @@ enum BackupService {
         // Stage originals before committing records. Only new files are written; failed restore
         // cleans these up. Existing source files are never overwritten by an archive.
         var staged: [URL] = []
+        for conversation in existingConversations {
+            guard let imported = oldestImportedMessage[conversation.id],
+                  let checkpoint = conversation.summaryThroughMessageID,
+                  checkpointDates[checkpoint].map({ imported <= $0 }) ?? true else { continue }
+            // An older imported turn changes the prefix covered by the notes.
+            conversation.summary = nil
+            conversation.summaryThroughMessageID = nil
+        }
         do {
             try FileManager.default.createDirectory(
                 at: DataProtection.sourceDirectory, withIntermediateDirectories: true)

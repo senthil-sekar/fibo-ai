@@ -4,8 +4,11 @@ import SwiftUI
 
 /// Network access is denied at the service boundary, including direct provider calls.
 enum PrivacyPolicy {
+    static let strictLocalKey = "strictLocalMode"
+    static let strictLocalDefault = false
+
     static var isStrict: Bool {
-        (UserDefaults.standard.object(forKey: "strictLocalMode") as? Bool) ?? true
+        (UserDefaults.standard.object(forKey: strictLocalKey) as? Bool) ?? strictLocalDefault
     }
     static func requireConnection() throws {
         if isStrict { throw PolicyError.localOnly }

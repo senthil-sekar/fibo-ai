@@ -77,7 +77,7 @@ extension LLMProvider {
 //
 // Models are downloaded in-app via Settings → On-Device Model → Browse Models.
 
-#if canImport(MLXLMCommon)
+#if canImport(MLXLMCommon) && !targetEnvironment(simulator)
     #if canImport(MLX)
         import MLX
     #endif
@@ -113,6 +113,11 @@ extension LLMProvider {
                 from: URL(fileURLWithPath: path),
                 using: #huggingFaceTokenizerLoader()
             )
+            if URL(fileURLWithPath: path).lastPathComponent.lowercased().contains("gemma-3") {
+                await fresh.update { context in
+                    context.configuration.extraEOSTokens.insert(TurnBoundary.marker)
+                }
+            }
             loaded = fresh
             loadedPath = path
             DiagnosticsService.shared.recordBreadcrumb("model-loaded", modelPath: path)
@@ -121,12 +126,15 @@ extension LLMProvider {
         }
 
         /// Free the weights, e.g. when the user switches or deletes a model.
-        func evict() {
+        @discardableResult
+        func evict() -> Bool {
+            let wasResident = loaded != nil
             loaded = nil
             loadedPath = nil
             #if canImport(MLX)
                 MLX.Memory.clearCache()
             #endif
+            return wasResident
         }
     }
 #endif
@@ -136,15 +144,36 @@ extension LLMProvider {
 actor LocalGenerationGate {
     static let shared = LocalGenerationGate()
     private var busy = false
+    private var pendingRelease = false
+    private let release: @Sendable () async -> Void
+
+    init(release: @escaping @Sendable () async -> Void = { await LocalModelRuntime.unloadModel() }) {
+        self.release = release
+    }
 
     func begin() throws {
         guard !busy else { throw LLMError.generationBusy }
         busy = true
     }
 
-    func end() { busy = false }
+    func end() async {
+        if pendingRelease {
+            await release()
+            pendingRelease = false
+        }
+        busy = false
+    }
 
-    var isBusy: Bool { busy }
+    func releaseWhenIdle() async {
+        guard !busy else {
+            pendingRelease = true
+            return
+        }
+        busy = true
+        await release()
+        pendingRelease = false
+        busy = false
+    }
 
     func run(_ generate: @Sendable () async throws -> Void) async throws {
         // Wait briefly if a cancelling follow-up or prior generation is unwinding.
@@ -153,34 +182,107 @@ actor LocalGenerationGate {
             try await Task.sleep(for: .milliseconds(100))
         }
         try begin()
-        defer {
-            #if canImport(MLXLMCommon) && canImport(MLX)
-                MLX.Memory.clearCache()
-            #endif
-            end()
+        do {
+            try await generate()
+        } catch {
+            await finishGeneration()
+            throw error
         }
-        try await generate()
+        await finishGeneration()
+    }
+
+    private func finishGeneration() async {
+        #if canImport(MLXLMCommon) && canImport(MLX) && !targetEnvironment(simulator)
+            MLX.Memory.clearCache()
+        #endif
+        await end()
+    }
+}
+
+@MainActor
+final class BackgroundModelRelease {
+    static let shared = BackgroundModelRelease()
+    private let delay: Duration
+    private let gate: LocalGenerationGate
+    private var deadline: ContinuousClock.Instant?
+    private var timer: Task<Void, Never>?
+
+    init(delay: Duration = .seconds(300), gate: LocalGenerationGate = .shared) {
+        self.delay = delay
+        self.gate = gate
+    }
+
+    func enteredBackground(now: ContinuousClock.Instant = .now) {
+        guard deadline == nil else { return }
+        let expiry = now.advanced(by: delay)
+        deadline = expiry
+        timer = Task { [weak self] in
+            do { try await Task.sleep(until: expiry, clock: .continuous) }
+            catch { return }
+            guard let self, self.deadline == expiry else { return }
+            self.deadline = nil
+            await self.gate.releaseWhenIdle()
+        }
+    }
+
+    func becameActive(now: ContinuousClock.Instant = .now) async {
+        // A suspended process may not run the timer until it returns to the foreground.
+        timer?.cancel()
+        timer = nil
+        guard let expiry = deadline else { return }
+        deadline = nil
+        if now >= expiry { await gate.releaseWhenIdle() }
     }
 }
 
 enum LocalModelRuntime {
+    static var supportsInference: Bool {
+        #if canImport(MLXLMCommon) && !targetEnvironment(simulator)
+            true
+        #else
+            false
+        #endif
+    }
+
     /// Releases resident model weights (gigabytes of RAM). Call when the user
     /// switches to a different model or deletes the loaded one.
     static func unloadModel() async {
-        #if canImport(MLXLMCommon)
-            await MLXModelCache.shared.evict()
+        #if canImport(MLXLMCommon) && !targetEnvironment(simulator)
+            if await MLXModelCache.shared.evict() {
+                DiagnosticsService.shared.recordBreadcrumb("model-unloaded")
+            }
         #endif
         await RAGService.shared.didUnloadLocalModel()
     }
 
     static func handleMemoryWarning() async {
         DiagnosticsService.shared.recordBreadcrumb("memory-warning")
-        #if canImport(MLXLMCommon) && canImport(MLX)
+        #if canImport(MLXLMCommon) && canImport(MLX) && !targetEnvironment(simulator)
             MLX.Memory.clearCache()
         #endif
-        if await !LocalGenerationGate.shared.isBusy {
-            await unloadModel()
+        await LocalGenerationGate.shared.releaseWhenIdle()
+    }
+}
+
+/// Some Gemma exports emit the turn boundary as ordinary text across several chunks.
+struct TurnBoundary {
+    static let marker = "<end_of_turn>"
+    private(set) var stopped = false
+    private(set) var pending = ""
+
+    mutating func consume(_ chunk: String) -> String {
+        guard !stopped else { return "" }
+        let text = pending + chunk
+        pending = ""
+        if let boundary = text.range(of: Self.marker) {
+            stopped = true
+            return String(text[..<boundary.lowerBound])
         }
+        if let start = text.lastIndex(of: "<"), Self.marker.hasPrefix(text[start...]) {
+            pending = String(text[start...])
+            return String(text[..<start])
+        }
+        return text
     }
 }
 
@@ -198,6 +300,7 @@ struct LocalLLMProvider: LLMProvider {
         ) {
             result += chunk
         }
+        try Task.checkCancellation()
         let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw LLMError.emptyResponse }
         return trimmed
@@ -220,31 +323,27 @@ struct LocalLLMProvider: LLMProvider {
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                guard !modelPath.isEmpty else {
-                    continuation.finish(throwing: LLMError.noModelSelected)
-                    return
-                }
-                let dir = URL(fileURLWithPath: modelPath)
-                #if canImport(MLXLMCommon)
-                    let resident = await MLXModelCache.shared.containsModel(at: modelPath)
-                #else
-                    let resident = false
-                #endif
-                guard resident || ModelFiles.validate(at: dir) else {
-                    await RAGService.shared.refreshReadiness()
-                    continuation.finish(throwing: LLMError.modelFilesMissing)
-                    return
-                }
+                let diagnostics = DiagnosticsService.shared
+                let attempt = diagnostics.beginGeneration(modelPath: modelPath)
+                do {
+                    try Task.checkCancellation()
+                    guard !modelPath.isEmpty else { throw LLMError.noModelSelected }
+                    let dir = URL(fileURLWithPath: modelPath)
+                    #if canImport(MLXLMCommon) && !targetEnvironment(simulator)
+                        let resident = await MLXModelCache.shared.containsModel(at: modelPath)
+                    #else
+                        let resident = false
+                    #endif
+                    guard resident || ModelFiles.validate(at: dir) else {
+                        await RAGService.shared.refreshReadiness()
+                        throw LLMError.modelFilesMissing
+                    }
 
-                #if canImport(MLXLMCommon)
-                    do {
+                    #if canImport(MLXLMCommon) && !targetEnvironment(simulator)
                         try await LocalGenerationGate.shared.run {
                             try Task.checkCancellation()
-                            DiagnosticsService.shared.recordBreadcrumb("generating-start", modelPath: modelPath)
-                            defer {
-                                DiagnosticsService.shared.recordBreadcrumb("generating-end", modelPath: modelPath)
-                            }
                             let container = try await MLXModelCache.shared.container(forModelAt: modelPath)
+                            attempt.sampleMemory()
 
                             let inference = Configuration.LLM.inference
                             let boundedHistory = inference.trimHistory(
@@ -268,17 +367,34 @@ struct LocalLLMProvider: LLMProvider {
                                     temperature: Float(temperature ?? inference.temperature),
                                     topP: Float(inference.topP),
                                     topK: inference.topK))
+                            var hasContent = false
+                            var boundary = TurnBoundary()
                             for try await chunk in session.streamResponse(to: userMessage) {
-                                continuation.yield(chunk)
+                                try Task.checkCancellation()
+                                let output = boundary.consume(chunk)
+                                if !hasContent { hasContent = output.contains { !$0.isWhitespace } }
+                                attempt.sampleMemory()
+                                if !output.isEmpty, case .terminated = continuation.yield(output) { throw CancellationError() }
+                                if boundary.stopped { break }
                             }
+                            try Task.checkCancellation()
+                            if !boundary.pending.isEmpty { continuation.yield(boundary.pending) }
+                            guard hasContent || !boundary.pending.isEmpty else { throw LLMError.emptyResponse }
                         }
+                        try Task.checkCancellation()
+                        diagnostics.finishGeneration(attempt, outcome: .success)
                         continuation.finish()
-                    } catch {
-                        continuation.finish(throwing: error)
-                    }
-                #else
-                    continuation.finish(throwing: LLMError.mlxPackageNotInstalled)
-                #endif
+                    #elseif targetEnvironment(simulator)
+                        throw LLMError.simulatorInferenceUnavailable
+                    #else
+                        throw LLMError.mlxPackageNotInstalled
+                    #endif
+                } catch {
+                    let cancelled = error is CancellationError || Task.isCancelled
+                    diagnostics.finishGeneration(attempt, outcome: cancelled ? .cancelled : .failure,
+                                                 errorType: cancelled ? nil : String(describing: type(of: error)))
+                    continuation.finish(throwing: error)
+                }
             }
             continuation.onTermination = { _ in task.cancel() }
         }
@@ -292,6 +408,7 @@ enum LLMError: LocalizedError {
     case emptyResponse
     case noModelSelected
     case modelFilesMissing
+    case simulatorInferenceUnavailable
     case mlxPackageNotInstalled
 
     var errorDescription: String? {
@@ -305,6 +422,8 @@ enum LLMError: LocalizedError {
         case .modelFilesMissing:
             return
                 "The selected model's files are missing or incomplete. Re-download it in Settings → On-Device Model → Browse Models."
+        case .simulatorInferenceUnavailable:
+            return "The iOS Simulator can check model files but cannot run them. Use a supported iPhone or the Apple silicon Mac build for AI replies."
         case .mlxPackageNotInstalled:
             return
                 "On-device inference isn't linked yet. In Xcode → Add Package Dependencies, add mlx-swift-lm (MLXLLM, MLXLMCommon, MLXHuggingFace) and swift-transformers (Tokenizers)."

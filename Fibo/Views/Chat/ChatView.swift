@@ -16,7 +16,7 @@ struct ChatView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("localModelPath") private var selectedModelPath = ""
-    @AppStorage("strictLocalMode") private var strictLocalMode = true
+    @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocalMode = PrivacyPolicy.strictLocalDefault
 
     @State private var currentConversation: Conversation?
     @State private var messages: [ChatMessage] = []
@@ -99,6 +99,9 @@ struct ChatView: View {
             .onAppear { isChatVisible = true; ragService.refreshReadiness(); restoreConversation() }
             .task(id: replyAwaitingFollowUps?.id) {
                 if let reply = replyAwaitingFollowUps { await generateFollowUps(for: reply) }
+            }
+            .task(id: memoryCompactionTrigger) {
+                if memoryCompactionTrigger != nil { await compactConversationMemory() }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { ragService.refreshReadiness() }
@@ -341,7 +344,7 @@ struct ChatView: View {
                             .id("followUpOptions")
                     }
 
-                    if isLoading {
+                    if isLoading && streamingText.isEmpty {
                         HStack {
                             TypingIndicator(isActive: isChatVisible && scenePhase == .active)
                             Spacer(minLength: 0)
@@ -351,18 +354,14 @@ struct ChatView: View {
                     }
 
                     if !streamingText.isEmpty {
-                        // Live, in-flight assistant response (tokens streaming in).
-                        MessageBubble(
-                            message: ChatMessage(
-                                content: streamingText,
-                                role: MessageRole.assistant.rawValue,
-                                conversationId: currentConversation?.id ?? UUID()
-                            ),
-                            isHelpful: nil,
-                            isFeedbackDisabled: true,
-                            onShowContext: {},
-                            onFeedback: { _ in }
-                        )
+                        // Keep the preview lightweight. The saved bubble formats
+                        // Markdown and shows reply actions once generation ends.
+                        HStack(alignment: .top) {
+                            Text(verbatim: streamingText)
+                                .padding(12)
+                                .background(Color(.systemGray6), in: RoundedRectangle(cornerRadius: 16))
+                            Spacer(minLength: 60)
+                        }
                         .id("streaming")
                     }
                 }
@@ -384,10 +383,9 @@ struct ChatView: View {
                     withAnimation { scrollToLatestReply(using: proxy) }
                 }
             }
-            .onChange(of: streamingText) { _, _ in
-                withAnimation {
-                    proxy.scrollTo("streaming", anchor: .bottom)
-                }
+            .onChange(of: streamingText) { _, text in
+                guard !text.isEmpty else { return }
+                proxy.scrollTo("streaming", anchor: .bottom)
             }
         }
     }
@@ -405,11 +403,42 @@ struct ChatView: View {
         messages.last(where: { !$0.isDetachedFromStore && $0.isUser })?.content
     }
 
+    private var memoryCompactionTrigger: UUID? {
+        guard !isLoading, isChatVisible, scenePhase == .active, !showingSettings, ragService.isReady,
+              replyAwaitingFollowUps == nil, followUpGeneration == nil,
+              let conversation = currentConversation, messages.last?.isAssistant == true,
+              ConversationMemoryAgent.hasPendingBatch(in: conversation, messages: messages)
+        else { return nil }
+        return messages.last?.id
+    }
+
+    private func compactConversationMemory() async {
+        guard let conversation = currentConversation else { return }
+        let provider = LocalLLMProvider(modelPath: Configuration.LocalModel.path)
+        do {
+            try await ConversationMemoryAgent.compact(conversation: conversation, messages: messages, in: modelContext) { prompt, input in
+                try await provider.complete(systemPrompt: prompt, userMessage: input, history: [],
+                                            maxOutputTokens: 300, temperature: 0)
+            }
+        } catch {
+            // Chat stays usable if compaction is cancelled or the model cannot run.
+        }
+    }
+
     private var conversationStarters: [ChatFollowUp]? {
-        guard let prompt = lastUserMessage else { return nil }
+        guard !ragService.isReady, let prompt = lastUserMessage else { return nil }
         if ConversationRouter.isGreeting(prompt) { return ChatFollowUp.greetingStarters }
         if ConversationRouter.isCapabilitiesQuestion(prompt) { return ChatFollowUp.capabilityStarters }
         return nil
+    }
+
+    /// Replay only recognized read requests. The model decides whether
+    /// retrying is useful and writes the label; this only grants capability.
+    private var canReplayFollowUp: Bool {
+        let prompts = messages.reversed().lazy.filter { !$0.isDetachedFromStore && $0.isUser }.prefix(2)
+        guard let question = prompts.first?.content else { return false }
+        return GmailReadRequest(question, previous: prompts.dropFirst().first?.content) != nil
+            || DriveReadRequest(question) != nil
     }
 
     private var replyAwaitingFollowUps: ChatMessage? {
@@ -417,10 +446,12 @@ struct ChatView: View {
               actions.suggestedReplies == nil, conversationStarters == nil,
               let last = messages.last(where: { !$0.isDetachedFromStore }), last.isAssistant,
               !skipsSuggestedFollowUps(last),
-              last.suggestedFollowUps == nil, !last.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+              !last.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return nil
         }
-        return last
+        // Replace old, untyped connector suggestions once with model predictions.
+        guard let saved = last.suggestedFollowUps else { return last }
+        return canReplayFollowUp && saved.contains(where: { !ChatFollowUp.isPrediction($0) }) ? last : nil
     }
 
     private func skipsSuggestedFollowUps(_ reply: ChatMessage) -> Bool {
@@ -451,16 +482,14 @@ struct ChatView: View {
             DiagnosticsService.shared.recordBreadcrumb("followups-end", modelPath: modelPath)
             if followUpGeneration?.run == run { followUpGeneration = nil }
         }
-        let provider = LocalLLMProvider(modelPath: modelPath)
-        let output = try? await provider.complete(
-            systemPrompt: ChatFollowUp.suggestionPrompt,
-            userMessage: "Question: \(question.prefix(450))\nAnswer: \(answer.prefix(1_500))",
-            history: ChatFollowUp.suggestionExample, maxOutputTokens: 60, temperature: 0.2)
-        let suggestions = ChatFollowUp.generated(from: output ?? "", excludingOriginalQuestion: question,
-                                                 excludingAssistantReply: answer)
+        let recent = messages.dropLast(2).suffix(4)
+            .filter { !$0.isDetachedFromStore }
+            .map { (role: $0.role, content: $0.content) }
+        let suggestions = await AssistantOrchestrator.suggestFollowUps(
+            question: question, answer: answer, modelPath: modelPath, recent: recent, canRetry: canReplayFollowUp)
         guard !Task.isCancelled, revision == AssistantStore.recallRevision,
               followUpGeneration?.run == run, replyAwaitingFollowUps?.id == id else { return }
-        reply.suggestedFollowUps = (suggestions.isEmpty ? ChatFollowUp.fromAnswerOptions(answer) : suggestions).map(\.prompt)
+        reply.suggestedFollowUps = suggestions.map(\.storedValue)
         try? modelContext.save()
     }
 
@@ -473,9 +502,9 @@ struct ChatView: View {
         } else if let starters {
             suggestions = starters.filter { ragService.isReady || ConversationRouter.directReply(for: $0.prompt) != nil }
         } else {
-            suggestions = ChatFollowUp.generated(from: (message.suggestedFollowUps ?? []).joined(separator: "\n"),
-                                                 excludingOriginalQuestion: lastUserMessage,
-                                                 excludingAssistantReply: message.content)
+            let answer = message.content.components(separatedBy: "\n\n**Web sources**\n").first ?? message.content
+            suggestions = FollowUpAgent.groundedSuggestions(from: (message.suggestedFollowUps ?? []).joined(separator: "\n"),
+                                                             question: lastUserMessage ?? "", answer: answer, canRetry: canReplayFollowUp)
         }
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -485,9 +514,13 @@ struct ChatView: View {
                 Text(starters != nil ? "Try asking" : "Suggested next steps").font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 ForEach(suggestions) { suggestion in
                     Button {
-                        sendMessage(suggestion: suggestion, answersPreviousReply: actionReplies == nil && starters == nil)
+                        if suggestion.retriesPreviousRequest {
+                            regenerateResponse(for: message, adjustment: nil)
+                        } else {
+                            sendMessage(suggestion: suggestion, answersPreviousReply: actionReplies == nil && starters == nil)
+                        }
                     } label: {
-                        Label(suggestion.label, systemImage: "arrow.turn.down.right")
+                        Label(suggestion.label, systemImage: suggestion.retriesPreviousRequest ? "arrow.clockwise" : "arrow.turn.down.right")
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .buttonStyle(.bordered)
@@ -501,9 +534,6 @@ struct ChatView: View {
                     .buttonBorderShape(.capsule)
             } else if followUpGeneration?.reply == message.id {
                 ProgressView("Preparing follow-ups…").font(.caption)
-            } else if message.suggestedFollowUps != nil {
-                Button("Retry suggested follow-ups", systemImage: "arrow.clockwise") { message.suggestedFollowUps = nil }
-                    .font(.caption)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -584,18 +614,28 @@ struct ChatView: View {
                         }
                     }
 
-                Button {
-                    sendMessage()
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 36))
-                        .foregroundStyle(inputText.isEmpty && attachments.isEmpty ? .gray : palette.accent)
+                if (isLoading && activeResponseRunID != nil && actions.activity != .saving) || followUpGeneration != nil {
+                    Button(action: stopGeneration) {
+                        Image(systemName: "stop.circle.fill")
+                            .font(.system(size: 36))
+                            .foregroundStyle(palette.accent)
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Stop generating")
+                } else {
+                    Button {
+                        sendMessage()
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 36))
+                            .foregroundStyle(inputText.isEmpty && attachments.isEmpty ? .gray : palette.accent)
+                    }
+                    .disabled((inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
+                        || isLoading || followUpGeneration != nil || isImportingAttachments || !(ragService.isReady || actions.handlesLocalReminder(inputText)
+                            || GmailReadRequest(inputText, previous: lastUserMessage)?.canAnswerWithoutModel == true || ConversationRouter.isWakeScheduleQuestion(inputText)
+                            || ConversationRouter.isDayPlanRequest(inputText)
+                            || ConversationRouter.directReply(for: inputText) != nil))
                 }
-                .disabled((inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
-                    || isLoading || followUpGeneration != nil || isImportingAttachments || !(ragService.isReady || actions.handlesLocalReminder(inputText)
-                        || GmailReadRequest(inputText)?.isLatestLookup == true || ConversationRouter.isWakeScheduleQuestion(inputText)
-                        || ConversationRouter.isDayPlanRequest(inputText)
-                        || ConversationRouter.directReply(for: inputText) != nil))
             }
             .padding()
         }
@@ -613,15 +653,29 @@ struct ChatView: View {
     }
 
     // MARK: - Functions
+    private func stopGeneration() {
+        if let followUp = followUpGeneration {
+            // Changing the task identity cancels SwiftUI's suggestion task and prevents a restart.
+            if let reply = messages.last, !reply.isDetachedFromStore, reply.id == followUp.reply {
+                reply.suggestedFollowUps = []
+                try? modelContext.save()
+            }
+            followUpGeneration = nil
+        } else {
+            responseTask?.cancel()
+            streamingText = ""
+        }
+    }
+
     private func sendMessage(suggestion: ChatFollowUp? = nil, answersPreviousReply: Bool = false) {
         let text = suggestion?.prompt ?? inputText
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard !isLoading, followUpGeneration == nil, !isImportingAttachments, hasText || !attachments.isEmpty else { return }
         let userMessage = hasText ? text : "Summarize the attached files."
         let isLocalReminder = actions.handlesLocalReminder(userMessage)
-        let isLatestEmailLookup = GmailReadRequest(userMessage)?.isLatestLookup == true
+        let isDirectEmailLookup = GmailReadRequest(userMessage, previous: lastUserMessage)?.canAnswerWithoutModel == true
         let isPendingActionReply = suggestion != nil && !answersPreviousReply && actions.suggestedReplies != nil
-        guard ragService.isReady || isLocalReminder || isLatestEmailLookup || isPendingActionReply
+        guard ragService.isReady || isLocalReminder || isDirectEmailLookup || isPendingActionReply
                 || ConversationRouter.isWakeScheduleQuestion(userMessage)
                 || ConversationRouter.isDayPlanRequest(userMessage)
                 || ConversationRouter.directReply(for: userMessage) != nil else { return }
@@ -631,15 +685,16 @@ struct ChatView: View {
         if currentConversation == nil { restoreConversation() }
         guard currentConversation != nil else { return }
 
-        let sentAttachments = suggestion != nil || isLocalReminder || isLatestEmailLookup ? [] : attachments
+        let sentAttachments = suggestion != nil || isLocalReminder || isDirectEmailLookup ? [] : attachments
         if suggestion == nil { inputText = "" }
         isInputFocused = false
         isMacInputFocused = false
 
         // Conversation history (prior turns) before we append the new message.
+        let conversationSummary = ConversationMemoryAgent.summary(for: currentConversation, before: messages[...])
         let history: [(role: String, content: String)] =
             messages
-            .suffix(10)
+            .suffix(ConversationMemoryAgent.recentLimit)
             .map { (role: $0.role, content: $0.content) }
 
         // Add user message
@@ -663,7 +718,7 @@ struct ChatView: View {
             return
         }
 
-        if !sentAttachments.isEmpty || isLatestEmailLookup { actions.reset() }
+        if !sentAttachments.isEmpty || isDirectEmailLookup { actions.reset() }
         let conversationID = currentConversation!.id
         streamAssistantReply(
             for: userMessage,
@@ -671,11 +726,8 @@ struct ChatView: View {
             history: history,
             attachmentIDs: sentAttachments.map(\.fileId),
             isLocalReminder: isLocalReminder,
-            answersPreviousReply: answersPreviousReply)
-    }
-
-    private static func mentionsPrivateConnector(_ message: String) -> Bool {
-        GmailReadRequest.mentionsMailbox(message) || DriveReadRequest.mentionsDrive(message)
+            answersPreviousReply: answersPreviousReply,
+            conversationSummary: conversationSummary)
     }
 
     private func streamAssistantReply(
@@ -687,6 +739,7 @@ struct ChatView: View {
         styleAdjustment: String? = nil,
         allowChatActions: Bool = true,
         answersPreviousReply: Bool = false,
+        conversationSummary: String? = nil,
         replacing targetMessage: ChatMessage? = nil,
         insertIndex: Int? = nil
     ) {
@@ -695,13 +748,6 @@ struct ChatView: View {
         streamingText = ""
 
         let recallRevision = AssistantStore.recallRevision
-        let followsDraftIntake = attachmentIDs.isEmpty && ConversationRouter.answersDraftIntake(
-            userMessage, after: history.last(where: { $0.role == MessageRole.assistant.rawValue })?.content)
-        let isReminderCommand = ConversationRouter.isReminderCommand(userMessage)
-        let usesPreviousReply = !isLocalReminder && !isReminderCommand && (answersPreviousReply || followsDraftIntake)
-        let canUseConnectors = !isLocalReminder && !isReminderCommand && !usesPreviousReply && attachmentIDs.isEmpty
-        let driveRequest = canUseConnectors ? DriveReadRequest(userMessage) : nil
-        let gmailRequest = canUseConnectors && driveRequest == nil ? GmailReadRequest(userMessage) : nil
         followUpGeneration = nil
         responseTask?.cancel()
         let runID = UUID()
@@ -714,97 +760,46 @@ struct ChatView: View {
                     isSearchingWeb = false
                     isLoading = false
                     activeResponseRunID = nil
+                    responseTask = nil
                 }
             }
             var collected: [ChatContext] = []
             var accumulated = ""
+            var nextPreviewUpdate = ContinuousClock.now
             do {
-                if let refusal = AssistantSafety.refusal(for: userMessage) {
-                    actions.reset()
-                    accumulated = refusal
-                } else if let direct = ConversationRouter.directReply(for: userMessage) {
-                    accumulated = direct
-                } else if ConversationRouter.isWakeScheduleQuestion(userMessage) {
-                    accumulated = try AssistantStore.wakeScheduleReply(in: modelContext)
-                } else if ConversationRouter.isDayPlanRequest(userMessage) {
-                    accumulated = try AssistantStore.dayPlanReply(in: modelContext)
-                } else if allowChatActions, !usesPreviousReply, gmailRequest == nil, driveRequest == nil, attachmentIDs.isEmpty,
-                          isLocalReminder || isReminderCommand || !ConversationRouter.isExplicitSearchRequest(userMessage),
-                          let reply = try await actions.respond(to: userMessage, in: modelContext, planner: { prompt, message in
-                    try await LLMService.activeProvider.complete(
-                        systemPrompt: prompt, userMessage: message, history: [])
-                }) {
-                    if reply.didPerformAction { showCompanionFeedback(.success) }
-                    if reply.clearedRecall {
-                        actionNotice = reply.text
-                        return
-                    }
-                    accumulated = reply.text
-                } else {
-                    var webResults: [WebSearchResult] = []
-                    let route = ConversationRouter.route(userMessage)
-                    let intentPlan = ConversationRouter.intentPlan(for: userMessage, route: route)
-                    let explicitSearch = ConversationRouter.isExplicitSearchRequest(userMessage)
-                    let previousUser = history.last(where: { $0.role == MessageRole.user.rawValue })?.content
-                    let writingTurn = ConversationRouter.isWritingTurn(route, after: previousUser)
-                    let needsLive = !writingTurn && ConversationRouter.needsCurrentInformation(userMessage)
-                    let privateSourceTurn = Self.mentionsPrivateConnector(userMessage)
-                        || intentPlan.kind == .personalLookup
-                        || (route == .followUp && previousUser.map(Self.mentionsPrivateConnector) == true)
-                    let personalFollowUp = route == .followUp && previousUser.map { ConversationRouter.route($0) == .retrieve } == true
-                    let simpleMath = ConversationRouter.isSimpleMathQuery(userMessage)
-                    let localFulfilled: Bool
-                    if usesPreviousReply || explicitSearch || writingTurn || needsLive || simpleMath || route == .smallTalk || route == .retrieve || personalFollowUp {
-                        localFulfilled = false
-                    } else {
-                        localFulfilled = await ragService.hasRelevantLocalMatch(
-                            for: userMessage,
-                            sourceType: nil,
-                            since: nil,
-                            minimumScore: 0.75)
-                    }
-                    let shouldTryOnlineSearch = !usesPreviousReply && !isReminderCommand && !simpleMath && !privateSourceTurn && !PrivacyPolicy.isStrict && attachmentIDs.isEmpty && !localFulfilled && (
-                        explicitSearch || (!writingTurn && (needsLive || route == .general || (route == .followUp && !personalFollowUp)))
-                    )
-                    if shouldTryOnlineSearch {
-                        let mode = WebSearchService.savedMode
-                        let key = (try? KeychainService.shared.retrieveAPIKey(for: WebSearchService.tavilyKeyAccount)) ?? ""
-                        let provider = WebSearchService.resolveProvider(query: userMessage, intent: userMessage, mode: mode)
-                        if !(provider == .tavily && key.isEmpty) {
-                            isSearchingWeb = true
-                            defer { isSearchingWeb = false }
-                            let webHistory = history.contains(where: { $0.role == MessageRole.user.rawValue && Self.mentionsPrivateConnector($0.content) })
-                                ? [] : history
-                            if let builtQuery = await WebSearchService.buildSearchQuery(for: userMessage, history: webHistory, planner: { prompt, input in
-                                try await LLMService.activeProvider.complete(
-                                    systemPrompt: prompt, userMessage: input, history: [])
-                            }) {
-                                do {
-                                    webResults = try await WebSearchService.search(
-                                        query: builtQuery, intent: userMessage, mode: mode, key: key)
-                                } catch {
-                                    if explicitSearch || needsLive { throw error }
-                                }
-                            }
-                        }
-                    }
-                    isReadingSources = !usesPreviousReply && (gmailRequest != nil || driveRequest != nil || !attachmentIDs.isEmpty || (route == .retrieve && !explicitSearch))
-                    for try await event in ragService.streamResponse(
-                        to: userMessage, history: history, sourceType: nil,
-                        since: nil, attachmentIDs: attachmentIDs, webResults: webResults,
-                        styleAdjustment: styleAdjustment, gmailRequest: gmailRequest, driveRequest: driveRequest,
-                        answersPreviousReply: usesPreviousReply)
-                    {
-                        switch event {
-                        case .sources(let contexts):
-                            isReadingSources = false
-                            collected = contexts
-                        case .token(let delta):
-                            accumulated += delta
+                try Task.checkCancellation()
+                #if DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--test-stop-generation"), userMessage == "Hi" {
+                    streamingText = "Partial test response"
+                    try await Task.sleep(for: .seconds(15))
+                }
+                #endif
+                let orchestrator = AssistantOrchestrator(rag: ragService, actions: actions, context: modelContext)
+                let outcome = try await orchestrator.respond(
+                    to: userMessage, history: history, attachmentIDs: attachmentIDs,
+                    isLocalReminder: isLocalReminder, styleAdjustment: styleAdjustment,
+                    allowChatActions: allowChatActions, answersPreviousReply: answersPreviousReply,
+                    conversationSummary: conversationSummary
+                ) { event in
+                    guard activeResponseRunID == runID else { return }
+                    switch event {
+                    case .researching(let active): isSearchingWeb = active
+                    case .readingSources(let active): isReadingSources = active
+                    case .sources(let contexts): collected = contexts
+                    case .reply(let text): accumulated = text
+                    case .actionPerformed: showCompanionFeedback(.success)
+                    case .token(let delta):
+                        accumulated += delta
+                        let now = ContinuousClock.now
+                        if now >= nextPreviewUpdate {
                             streamingText = accumulated
+                            nextPreviewUpdate = now.advanced(by: .milliseconds(80))
                         }
                     }
-                    if !webResults.isEmpty { accumulated += WebSearchService.sourceLinks(webResults) }
+                }
+                if case .recallCleared(let notice) = outcome {
+                    actionNotice = notice
+                    return
                 }
             } catch {
                 isSearchingWeb = false
@@ -840,6 +835,12 @@ struct ChatView: View {
             )
             let prebuiltFollowUps = emailReminderChips.isEmpty ? nil : emailReminderChips
             if let targetMessage, !targetMessage.isDetachedFromStore {
+                if let conversation = currentConversation, let cursor = conversation.summaryThroughMessageID,
+                   cursor == targetMessage.id || messages.firstIndex(where: { $0.id == cursor })
+                    .map({ (insertIndex ?? messages.count) <= $0 }) == true {
+                    conversation.summary = nil
+                    conversation.summaryThroughMessageID = nil
+                }
                 targetMessage.content = accumulated
                 targetMessage.contextIds = collected.map { $0.documentId }
                 targetMessage.contextSnippets = collected.map { $0.snippet }
@@ -892,7 +893,7 @@ struct ChatView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(readinessTitle).font(.subheadline).fontWeight(.semibold)
                 Text(notReadyMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                if ragService.localModelAssessment != .notSelected {
+                if ragService.localModelAssessment != .notSelected && ragService.localModelAssessment != .available {
                     Button("Retry model check") { ragService.refreshReadiness() }.font(.caption)
                 }
             }
@@ -903,7 +904,14 @@ struct ChatView: View {
     }
 
     private var notReadyMessage: String {
-        ragService.localModelAssessment.message
+        if ragService.localModelAssessment == .available && !LocalModelRuntime.supportsInference {
+            #if targetEnvironment(simulator)
+                return LLMError.simulatorInferenceUnavailable.localizedDescription
+            #else
+                return LLMError.mlxPackageNotInstalled.localizedDescription
+            #endif
+        }
+        return ragService.localModelAssessment.message
     }
 
     private var canRetryModelFiles: Bool {
@@ -916,6 +924,7 @@ struct ChatView: View {
         switch ragService.localModelAssessment {
         case .unavailable: return "Model temporarily unavailable"
         case .missing, .incomplete: return "Model files need attention"
+        case .available: return "Model generation unavailable"
         default: return "AI not ready"
         }
     }
@@ -1064,14 +1073,15 @@ struct ChatView: View {
             return
         }
         let userMessage = messages[userIndex].content
-        let isLatestEmailLookup = GmailReadRequest(userMessage)?.isLatestLookup == true
-        guard ragService.isReady || retryingReminder || isLatestEmailLookup else {
+        let isDirectEmailLookup = GmailReadRequest(userMessage, previous: messages[..<userIndex].last(where: \.isUser)?.content)?.canAnswerWithoutModel == true
+        guard ragService.isReady || retryingReminder || isDirectEmailLookup else {
             if allowWhenAlreadyLoading { isLoading = false }
             return
         }
-        let attachmentIDs = retryingReminder || isLatestEmailLookup ? [] : AssistantStore.references(for: messages[userIndex]).map(\.documentId)
+        let attachmentIDs = retryingReminder || isDirectEmailLookup ? [] : AssistantStore.references(for: messages[userIndex]).map(\.documentId)
+        let conversationSummary = ConversationMemoryAgent.summary(for: currentConversation, before: messages[..<userIndex])
         let history: [(role: String, content: String)] = messages[..<userIndex]
-            .suffix(10)
+            .suffix(ConversationMemoryAgent.recentLimit)
             .map { (role: $0.role, content: $0.content) }
         let conversationID = assistantMessage.conversationId
         messages.remove(at: assistantIndex)
@@ -1083,6 +1093,7 @@ struct ChatView: View {
             isLocalReminder: retryingReminder,
             styleAdjustment: adjustment,
             allowChatActions: retryingReminder,
+            conversationSummary: conversationSummary,
             replacing: assistantMessage,
             insertIndex: assistantIndex)
     }

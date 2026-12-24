@@ -73,6 +73,12 @@ enum Configuration {
         Never claim you saved, scheduled, sent, or completed an action unless it actually happened.
         """
 
+        static let generalKnowledgePrompt = AssistantSafety.prompt + "\n" + """
+        You are Fibo. Answer the question directly from general knowledge. For explanations, start with the cause or mechanism.
+        For a general phenomenon, explain the underlying principle regardless of any incidental date in the question.
+        Follow the requested length; default to one or two short sentences.
+        """
+
         /// Greetings and small talk: no personal records are searched.
         static let conversationPrompt = AssistantSafety.prompt + "\n" + """
         You are Fibo, a friendly personal assistant.

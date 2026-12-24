@@ -54,15 +54,109 @@ final class DiagnosticsService: NSObject, ObservableObject, @unchecked Sendable 
         }
     }
 
-    private enum Keys {
-        static let breadcrumbs = "fibo.diagnostics.breadcrumbs.v1"
-        static let metricEvents = "fibo.diagnostics.events.v1"
-        static let sessionActive = "fibo.diagnostics.sessionActive.v1"
-        static let lastStage = "fibo.diagnostics.lastStage.v1"
-        static let lastMemoryMB = "fibo.diagnostics.lastMemoryMB.v1"
-        static let lastModel = "fibo.diagnostics.lastModel.v1"
-        static let lastTimestamp = "fibo.diagnostics.lastTimestamp.v1"
+    private struct Keys {
+        let prefix: String
+        init(build: String) { prefix = "fibo.diagnostics.v2.\(build)." }
+        var breadcrumbs: String { prefix + "breadcrumbs" }
+        var metricEvents: String { prefix + "events" }
+        var generations: String { prefix + "generations" }
+        var sessionActive: String { prefix + "sessionActive" }
+        var lastStage: String { prefix + "lastStage" }
+        var lastMemoryMB: String { prefix + "lastMemoryMB" }
+        var lastModel: String { prefix + "lastModel" }
+        var lastTimestamp: String { prefix + "lastTimestamp" }
     }
+
+    enum Outcome: String, Codable { case success, failure, cancelled }
+
+    struct Generation: Codable {
+        let timestamp: Date
+        let model: String
+        let outcome: Outcome
+        let milliseconds: Int
+        let startMB: Int
+        let peakMB: Int
+        let endMB: Int
+        let errorType: String?
+    }
+
+    // Only the generation task samples this attempt, including inside the gate.
+    final class Attempt: @unchecked Sendable {
+        fileprivate let start = ContinuousClock.now
+        fileprivate let model: String
+        fileprivate let startMB = DiagnosticsService.footprintMB()
+        fileprivate let revision: UUID
+        private let lock = NSLock()
+        private var peak = 0
+        private var nextSample = ContinuousClock.now
+
+        fileprivate init(model: String, revision: UUID) {
+            self.model = model
+            self.revision = revision
+        }
+
+        func sampleMemory() {
+            lock.withLock {
+                let now = ContinuousClock.now
+                guard now >= nextSample else { return }
+                peak = max(peak, DiagnosticsService.footprintMB())
+                nextSample = now.advanced(by: .milliseconds(100))
+            }
+        }
+
+        fileprivate var peakMB: Int { lock.withLock { peak } }
+    }
+
+    private static func footprintMB() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+        let status = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return status == KERN_SUCCESS ? Int(info.phys_footprint / 1_048_576) : 0
+    }
+
+    private let keys: Keys
+    let build: String
+    private var revision = UUID()
+    private let maxGenerations = 100
+    @Published private(set) var generationCount = 0
+    @Published private(set) var confirmedCrashCount = 0
+
+    func beginGeneration(modelPath: String) -> Attempt {
+        let attempt = Attempt(model: Self.displayModelName(for: modelPath) ?? "none",
+                              revision: lock.withLock { revision })
+        recordBreadcrumb("generating-start", modelPath: modelPath)
+        return attempt
+    }
+
+    func finishGeneration(_ attempt: Attempt, outcome: Outcome, errorType: String? = nil) {
+        let duration = attempt.start.duration(to: .now).components
+        let end = Self.footprintMB()
+        let record = Generation(timestamp: Date(), model: attempt.model, outcome: outcome,
+            milliseconds: Int(duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000),
+            startMB: attempt.startMB, peakMB: max(attempt.startMB, attempt.peakMB, end),
+            endMB: end, errorType: errorType)
+        let saved = lock.withLock {
+            guard revision == attempt.revision else { return false }
+            var records = loadGenerationsLocked()
+            records.append(record)
+            defaults.set(try? JSONEncoder().encode(records.suffix(maxGenerations)), forKey: keys.generations)
+            return true
+        }
+        guard saved else { return }
+        recordBreadcrumb("generating-end", detail: outcome.rawValue, modelPath: attempt.model)
+        refreshSummary()
+    }
+
+    private func loadGenerationsLocked() -> [Generation] {
+        guard let data = defaults.data(forKey: keys.generations) else { return [] }
+        return (try? JSONDecoder().decode([Generation].self, from: data)) ?? []
+    }
+
+    func generations() -> [Generation] { lock.withLock { loadGenerationsLocked() } }
 
     private let lock = NSLock()
     private let defaults: UserDefaults
@@ -73,23 +167,37 @@ final class DiagnosticsService: NSObject, ObservableObject, @unchecked Sendable 
     @Published private(set) var lastUnexpectedTermination: String?
     @Published private(set) var recentEventsCount: Int = 0
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, build: String = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?") {
+        self.build = build
+        self.keys = Keys(build: build)
         self.defaults = defaults
         super.init()
-        let events = loadEvents()
+        updateSummary()
+    }
+
+    private func refreshSummary() {
+        DispatchQueue.main.async { self.updateSummary() }
+    }
+
+    private func updateSummary() {
+        let events = self.events()
         recentEventsCount = events.count
+        confirmedCrashCount = events.filter { $0.kind == "metrickit-crash" }.count
+        lastUnexpectedTermination = events.last { $0.kind == "suspected-unexpected-exit" }?.summary
+        generationCount = generations().count
     }
 
     func start(subscribeToMetricKit: Bool = true) {
-        let shouldSubscribe: Bool = lock.withLock {
+        let shouldStart: Bool = lock.withLock {
             guard !started else { return false }
             started = true
-            return subscribeToMetricKit
+            return true
         }
+        guard shouldStart else { return }
         detectPreviousUncleanExit()
         recordBreadcrumb("app-launch")
         #if canImport(MetricKit)
-        if shouldSubscribe {
+        if subscribeToMetricKit {
             MXMetricManager.shared.add(self)
         }
         #endif
@@ -138,31 +246,29 @@ final class DiagnosticsService: NSObject, ObservableObject, @unchecked Sendable 
             }
             saveBreadcrumbsLocked(list)
 
-            defaults.set(stage != "background", forKey: Keys.sessionActive)
-            defaults.set(stage, forKey: Keys.lastStage)
-            defaults.set(availMB, forKey: Keys.lastMemoryMB)
-            defaults.set(modelName, forKey: Keys.lastModel)
-            defaults.set(now.timeIntervalSince1970, forKey: Keys.lastTimestamp)
+            // Background work and a launch without a foreground scene are not evidence of a crash.
+            if stage == "active" || stage == "background" || stage == "app-launch" || stage == "terminated" {
+                defaults.set(stage == "active", forKey: keys.sessionActive)
+            }
+            defaults.set(stage, forKey: keys.lastStage)
+            defaults.set(availMB, forKey: keys.lastMemoryMB)
+            defaults.set(modelName, forKey: keys.lastModel)
+            defaults.set(now.timeIntervalSince1970, forKey: keys.lastTimestamp)
         }
     }
 
-    func recordEvent(kind: String, summary: String) {
+    func recordEvent(kind: String, summary: String, sourceBuild: String? = nil) {
         let event = MetricEvent(kind: kind, summary: String(summary.prefix(1_200)))
-        let count: Int = lock.withLock {
-            var events = loadEventsLocked()
+        let target = sourceBuild.map { Keys(build: $0) } ?? keys
+        lock.withLock {
+            var events = loadEventsLocked(for: target)
             events.append(event)
             if events.count > maxEvents {
                 events.removeFirst(events.count - maxEvents)
             }
-            saveEventsLocked(events)
-            return events.count
+            defaults.set(try? JSONEncoder().encode(events), forKey: target.metricEvents)
         }
-        DispatchQueue.main.async {
-            self.recentEventsCount = count
-            if kind == "unexpected-exit" {
-                self.lastUnexpectedTermination = event.summary
-            }
-        }
+        if target.prefix == keys.prefix { refreshSummary() }
     }
 
     func breadcrumbs() -> [Breadcrumb] {
@@ -170,24 +276,22 @@ final class DiagnosticsService: NSObject, ObservableObject, @unchecked Sendable 
     }
 
     func events() -> [MetricEvent] {
-        lock.withLock { loadEventsLocked() }
+        lock.withLock { loadEventsLocked(for: keys) }
     }
 
     func clear() {
         lock.withLock {
-            defaults.removeObject(forKey: Keys.breadcrumbs)
-            defaults.removeObject(forKey: Keys.metricEvents)
+            revision = UUID()
+            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("fibo.diagnostics.") {
+                defaults.removeObject(forKey: key)
+            }
         }
-        DispatchQueue.main.async {
-            self.recentEventsCount = 0
-            self.lastUnexpectedTermination = nil
-        }
+        refreshSummary()
     }
 
     func formattedReport() -> String {
         let info = Bundle.main.infoDictionary ?? [:]
         let version = info["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info["CFBundleVersion"] as? String ?? "?"
         let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
         let device = Self.deviceModelIdentifier()
         let availMB = Self.availableMemoryMB()
@@ -199,10 +303,23 @@ final class DiagnosticsService: NSObject, ObservableObject, @unchecked Sendable 
             "Fibo Diagnostics Report",
             "Generated: \(ISO8601DateFormatter().string(from: Date()))",
             "App: \(version) (\(build)) | Device: \(device) | OS: \(osVersion)",
-            "Available RAM now: \(availMB) MB | Selected model: \(modelName)",
+            "App memory headroom now: \(availMB) MB | Selected model: \(modelName)",
             "",
         ]
 
+        let records = generations()
+        let successes = records.filter { $0.outcome == .success }.count
+        let failures = records.filter { $0.outcome == .failure }.count
+        let crashes = recordedEvents.filter { $0.kind == "metrickit-crash" }.count
+        let suspected = recordedEvents.filter { $0.kind == "suspected-unexpected-exit" }.count
+        lines.append("Confirmed crashes (MetricKit): \(crashes) | Suspected interruptions: \(suspected)")
+        lines.append("Recent model calls (\(records.count)): successful=\(successes) failed=\(failures) cancelled=\(records.count - successes - failures)")
+        let formatter = ISO8601DateFormatter()
+        for call in records.reversed() {
+            let error = call.errorType.map { " error=\($0)" } ?? ""
+            lines.append("[\(formatter.string(from: call.timestamp))] \(call.model) \(call.outcome.rawValue) \(call.milliseconds)ms footprintMB(start/sampledPeak/end)=\(call.startMB)/\(call.peakMB)/\(call.endMB)\(error)")
+        }
+        lines.append("")
         if recordedEvents.isEmpty {
             lines.append("MetricKit / Exit Events: none recorded yet.")
         } else {
@@ -222,7 +339,7 @@ final class DiagnosticsService: NSObject, ObservableObject, @unchecked Sendable 
             for crumb in recordedBreadcrumbs {
                 let modelPart = crumb.modelName.map { " | model=\($0)" } ?? ""
                 let detailPart = crumb.detail.isEmpty ? "" : " | \(crumb.detail)"
-                lines.append("[\(iso.string(from: crumb.timestamp))] \(crumb.stage) | freeRAM=\(crumb.availableMemoryMB)MB\(modelPart)\(detailPart)")
+                lines.append("[\(iso.string(from: crumb.timestamp))] \(crumb.stage) | headroom=\(crumb.availableMemoryMB)MB\(modelPart)\(detailPart)")
             }
         }
         return lines.joined(separator: "\n")
@@ -232,23 +349,23 @@ final class DiagnosticsService: NSObject, ObservableObject, @unchecked Sendable 
 
     private func detectPreviousUncleanExit() {
         let note: String? = lock.withLock {
-            guard defaults.bool(forKey: Keys.sessionActive),
-                  let lastStage = defaults.string(forKey: Keys.lastStage),
+            guard defaults.bool(forKey: keys.sessionActive),
+                  let lastStage = defaults.string(forKey: keys.lastStage),
                   lastStage != "background"
             else { return nil }
-            let mem = defaults.integer(forKey: Keys.lastMemoryMB)
-            let model = defaults.string(forKey: Keys.lastModel) ?? "none"
-            let ts = defaults.double(forKey: Keys.lastTimestamp)
+            let mem = defaults.integer(forKey: keys.lastMemoryMB)
+            let model = defaults.string(forKey: keys.lastModel) ?? "none"
+            let ts = defaults.double(forKey: keys.lastTimestamp)
             let when = ts > 0 ? ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: ts)) : "unknown"
-            return "Previous session ended unexpectedly at stage '\(lastStage)' (freeRAM=\(mem)MB, model=\(model), at \(when))."
+            return "Possible interruption (cause unknown). Last stage '\(lastStage)' (headroom=\(mem)MB, model=\(model), at \(when))."
         }
         if let note {
-            recordEvent(kind: "unexpected-exit", summary: note)
+            recordEvent(kind: "suspected-unexpected-exit", summary: note)
         }
     }
 
     private func loadBreadcrumbsLocked() -> [Breadcrumb] {
-        guard let data = defaults.data(forKey: Keys.breadcrumbs),
+        guard let data = defaults.data(forKey: keys.breadcrumbs),
               let decoded = try? JSONDecoder().decode([Breadcrumb].self, from: data)
         else { return [] }
         return decoded
@@ -256,26 +373,17 @@ final class DiagnosticsService: NSObject, ObservableObject, @unchecked Sendable 
 
     private func saveBreadcrumbsLocked(_ items: [Breadcrumb]) {
         if let data = try? JSONEncoder().encode(items) {
-            defaults.set(data, forKey: Keys.breadcrumbs)
+            defaults.set(data, forKey: keys.breadcrumbs)
         }
     }
 
-    private func loadEvents() -> [MetricEvent] {
-        lock.withLock { loadEventsLocked() }
-    }
-
-    private func loadEventsLocked() -> [MetricEvent] {
-        guard let data = defaults.data(forKey: Keys.metricEvents),
+    private func loadEventsLocked(for keys: Keys) -> [MetricEvent] {
+        guard let data = defaults.data(forKey: keys.metricEvents),
               let decoded = try? JSONDecoder().decode([MetricEvent].self, from: data)
         else { return [] }
         return decoded
     }
 
-    private func saveEventsLocked(_ items: [MetricEvent]) {
-        if let data = try? JSONEncoder().encode(items) {
-            defaults.set(data, forKey: Keys.metricEvents)
-        }
-    }
 }
 
 #if canImport(MetricKit)
@@ -289,9 +397,10 @@ extension DiagnosticsService: MXMetricManagerSubscriber {
                 let fgMem = fg.cumulativeMemoryResourceLimitExitCount
                 let fgAbnormal = fg.cumulativeAbnormalExitCount
                 let fgWatchdog = fg.cumulativeAppWatchdogExitCount
-                let bgMem = bg.cumulativeMemoryResourceLimitExitCount + bg.cumulativeMemoryPressureExitCount
-                if fgMem + fgAbnormal + fgWatchdog + bgMem > 0 {
-                    parts.append("fgMemLimit=\(fgMem), fgAbnormal=\(fgAbnormal), fgWatchdog=\(fgWatchdog), bgMem=\(bgMem)")
+                let bgLimit = bg.cumulativeMemoryResourceLimitExitCount
+                let bgPressure = bg.cumulativeMemoryPressureExitCount
+                if fgMem + fgAbnormal + fgWatchdog + bgLimit + bgPressure > 0 {
+                    parts.append("fgMemLimit=\(fgMem), fgAbnormal=\(fgAbnormal), fgWatchdog=\(fgWatchdog), bgMemLimit=\(bgLimit), bgPressure=\(bgPressure)")
                 }
             }
             if let mem = payload.memoryMetrics {
@@ -299,7 +408,8 @@ extension DiagnosticsService: MXMetricManagerSubscriber {
                 parts.append("peakRAM=\(peakMB)MB")
             }
             if !parts.isEmpty {
-                recordEvent(kind: "metrickit-metrics", summary: parts.joined(separator: " | "))
+                let source = payload.includesMultipleApplicationVersions ? "mixed" : payload.metaData?.applicationBuildVersion ?? "unknown"
+                recordEvent(kind: "metrickit-metrics", summary: parts.joined(separator: " | "), sourceBuild: source)
             }
         }
     }
@@ -313,15 +423,15 @@ extension DiagnosticsService: MXMetricManagerSubscriber {
                 let code = crash.exceptionCode.map(String.init) ?? "?"
                 let tree = String(data: crash.callStackTree.jsonRepresentation(), encoding: .utf8) ?? ""
                 let summary = "reason=\(reason) sig=\(signal) type=\(exc) code=\(code) stack=\(tree.prefix(700))"
-                recordEvent(kind: "metrickit-crash", summary: summary)
+                recordEvent(kind: "metrickit-crash", summary: summary, sourceBuild: crash.metaData.applicationBuildVersion)
             }
             for hang in payload.hangDiagnostics ?? [] {
                 let dur = Int(hang.hangDuration.converted(to: .milliseconds).value)
-                recordEvent(kind: "metrickit-hang", summary: "duration=\(dur)ms")
+                recordEvent(kind: "metrickit-hang", summary: "duration=\(dur)ms", sourceBuild: hang.metaData.applicationBuildVersion)
             }
             for cpu in payload.cpuExceptionDiagnostics ?? [] {
                 let total = Int(cpu.totalCPUTime.converted(to: .seconds).value)
-                recordEvent(kind: "metrickit-cpu", summary: "totalCPU=\(total)s")
+                recordEvent(kind: "metrickit-cpu", summary: "totalCPU=\(total)s", sourceBuild: cpu.metaData.applicationBuildVersion)
             }
         }
     }

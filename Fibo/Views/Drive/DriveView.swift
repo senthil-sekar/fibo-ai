@@ -2,7 +2,7 @@ import SwiftUI
 
 struct DriveView: View {
     @ObservedObject private var drive = DriveService.shared
-    @AppStorage("strictLocalMode") private var strictLocal = true
+    @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocal = PrivacyPolicy.strictLocalDefault
     @State private var connecting = false
     @State private var showingError = false
     @State private var errorMessage = ""

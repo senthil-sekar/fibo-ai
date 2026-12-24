@@ -333,6 +333,47 @@ enum WebSearchService {
         }
     }
 
+    enum LookupDecision: Equatable {
+        case local
+        case search(query: String, live: Bool)
+    }
+
+    /// The planner receives only the current message, never private sources or chat history.
+    static func decideLookup(
+        for message: String, planner: (String, String) async throws -> String
+    ) async -> LookupDecision? {
+        guard !PrivacyPolicy.isStrict, AssistantSafety.refusal(for: message) == nil,
+              !message.contains("@"),
+              [.general, .followUp].contains(ConversationRouter.intentPlan(for: message).kind) else { return nil }
+        let prompt = """
+        Choose whether answering the user's question needs a public lookup. Do not answer the question.
+        Reply on exactly one line: LOCAL, REFERENCE: <short public search query>, or LIVE: <short public search query>.
+        Use LOCAL for general explanations, reasoning, writing, and personal questions. A date alone does not make a question live.
+        Use REFERENCE for specific public facts that need verification, such as the author of an obscure paper.
+        Use LIVE for actual conditions or events at a specific time, such as weather, closures, delays, news, or current prices. Use LIVE even if the user did not say "search" or "latest".
+        Examples:
+        Why is the sky blue on Thursday, December 24, 2026? → LOCAL
+        Is the Bay Bridge open this evening? → LIVE: Bay Bridge traffic closures this evening
+        Did it rain in Boston yesterday? → LIVE: Boston rainfall yesterday
+        """
+        let input = """
+        Classify the question, do not answer it. Use LIVE: <public query> for actual conditions at a specific time, REFERENCE: <public query> for a fact that needs verification, or LOCAL for an explanation.
+
+        Question: \(message)
+        Decision (one line):
+        """
+        guard let output = try? await planner(prompt, input), !Task.isCancelled else { return nil }
+        let line = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !line.contains(where: \.isNewline) else { return nil }
+        let decision = line.hasPrefix("Decision:") ? line.dropFirst("Decision:".count).trimmingCharacters(in: .whitespaces) : line
+        if decision == "LOCAL" { return .local }
+        let live = decision == "LIVE" || decision.hasPrefix("LIVE:")
+        let reference = decision == "REFERENCE" || decision.hasPrefix("REFERENCE:")
+        // Use the user's public question, not entities or details invented by the planner.
+        guard live || reference, let query = try? validatedQuery(message) else { return nil }
+        return .search(query: query, live: live)
+    }
+
     static func buildSearchQuery(
         for message: String,
         history: [(role: String, content: String)] = [],
@@ -397,7 +438,7 @@ enum WebSearchService {
 }
 
 struct OnlineSearchForm: View {
-    @AppStorage("strictLocalMode") private var strictLocal = true
+    @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocal = PrivacyPolicy.strictLocalDefault
     @AppStorage(WebSearchService.modeKey) private var modeRaw = WebSearchService.SearchMode.automatic.rawValue
     @State private var key = ""
     @State private var hasSavedKey = false

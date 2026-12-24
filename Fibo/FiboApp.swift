@@ -74,6 +74,9 @@ struct FiboApp: App {
             ContentView()
                 .environmentObject(appState)
                 .modifier(PrivacyShield())
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+                    DiagnosticsService.shared.recordBreadcrumb("terminated")
+                }
                 .tint(palette.accent)
                 .environment(\.fiboPalette, palette)
                 .onAppear {
@@ -123,11 +126,13 @@ struct FiboApp: App {
             if newPhase == .active {
                 DiagnosticsService.shared.recordBreadcrumb("active")
                 Task { @MainActor in
+                    await BackgroundModelRelease.shared.becameActive()
                     _ = await LocalScheduleService.runDueSchedules(
                         in: modelContainer.mainContext, allowGeneration: true)
                 }
             } else if newPhase == .background {
                 DiagnosticsService.shared.recordBreadcrumb("background")
+                BackgroundModelRelease.shared.enteredBackground()
                 SpeechRecognitionService.shared.stopRecording()
                 TextToSpeechService.shared.stop()
                 // Persist any writes still sitting in LocalVectorStore's debounce

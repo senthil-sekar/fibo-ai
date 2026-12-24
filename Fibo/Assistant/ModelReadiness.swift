@@ -35,6 +35,8 @@ struct LocalModelAvailability {
   private var cached: ModelFileAssessment = .notSelected
   private var residentPath: String?
 
+  var isResident: Bool { residentPath != nil }
+
   mutating func assessment(
     path: String, refresh: Bool = false,
     validate: (URL) -> ModelFileAssessment = ModelFiles.assessment

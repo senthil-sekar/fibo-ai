@@ -13,6 +13,8 @@ import SwiftUI
 
 @MainActor
 class EmailService: NSObject, ObservableObject {
+    typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
+
     @Published var isConnecting: Bool = false
     @Published var isSyncing: Bool = false
     @Published var syncProgress: Double = 0.0
@@ -66,7 +68,7 @@ class EmailService: NSObject, ObservableObject {
     /// Fetch for the current answer only. No message bodies are saved or indexed here.
     func readGmail(
         _ request: GmailReadRequest,
-        transport: (URLRequest) async throws -> (Data, URLResponse) = { try await NetworkAccess.shared.data(for: $0) }
+        transport: Transport = { try await NetworkAccess.shared.data(for: $0) }
     ) async throws -> [GmailMessage] {
         try PrivacyPolicy.requireConnection()
         let accounts = try connectedGmailAccounts()
@@ -77,27 +79,64 @@ class EmailService: NSObject, ObservableObject {
         var messages: [GmailMessage] = []
         for account in accounts {
             try Task.checkCancellation()
-            let token = try await currentAccessToken(for: account)
-            let result = try await fetchMessages(
-                accessToken: token, limit: request.limit, query: request.query, trackProgress: false,
-                excluding: Set(blocked.filter { $0.account?.id == account.id }.map(\.messageId)),
-                transport: transport)
-            guard account.isConnected else { throw EmailServiceError.accountNotConnected }
-            if result.messages.isEmpty, result.failedCount > 0 { throw EmailServiceError.fetchFailed }
-            messages += result.messages
+            let excluded = Set(blocked.filter { $0.account?.id == account.id }.map(\.messageId))
+            do {
+                let token = try await currentAccessToken(for: account, transport: transport)
+                func fetch(_ accessToken: String) async throws -> (messages: [GmailMessage], failedCount: Int) {
+                    try await self.fetchMessages(accessToken: accessToken, limit: request.fetchLimit, query: request.query,
+                                                 trackProgress: false, excluding: excluded, transport: transport)
+                }
+                let result: (messages: [GmailMessage], failedCount: Int)
+                do {
+                    result = try await fetch(token)
+                } catch EmailServiceError.accessTokenRejected {
+                    // Gmail can reject a token before its stored expiry. If a
+                    // concurrent request refreshed it, reuse that newer token.
+                    let current = try account.getAccessToken()
+                    if current == token { try await refreshAccessToken(for: account, transport: transport) }
+                    let fresh = try await currentAccessToken(for: account, transport: transport)
+                    do { result = try await fetch(fresh) }
+                    catch EmailServiceError.accessTokenRejected { throw EmailServiceError.reauthorizationRequired }
+                }
+                guard account.isConnected else { throw EmailServiceError.accountNotConnected }
+                if result.messages.isEmpty, result.failedCount > 0 { throw EmailServiceError.fetchFailed }
+                messages += result.messages
+            } catch EmailServiceError.reauthorizationRequired {
+                try Task.checkCancellation()
+                try PrivacyPolicy.requireConnection()
+                // Keep the saved account and local mail; Settings now offers Reconnect.
+                if account.isConnected {
+                    let previousUpdate = account.updatedAt
+                    account.isConnected = false
+                    account.updatedAt = Date()
+                    do { try modelContext.save() }
+                    catch {
+                        account.isConnected = true
+                        account.updatedAt = previousUpdate
+                        throw error
+                    }
+                }
+                throw EmailServiceError.reauthorizationRequired
+            }
         }
         try PrivacyPolicy.requireConnection()
-        return Array(messages.sorted { $0.date > $1.date }.prefix(request.limit))
+        return Array(messages.sorted { $0.date > $1.date }.prefix(request.fetchLimit))
     }
 
-    private func currentAccessToken(for account: EmailAccount) async throws -> String {
+    private func currentAccessToken(
+        for account: EmailAccount, transport: Transport = { try await NetworkAccess.shared.data(for: $0) }
+    ) async throws -> String {
         try PrivacyPolicy.requireConnection()
-        if let expiry = account.tokenExpiryDate, expiry <= Date().addingTimeInterval(30) {
-            try await refreshAccessToken(for: account)
-        }
         try Task.checkCancellation()
         guard account.isConnected else { throw EmailServiceError.accountNotConnected }
-        return try account.getAccessToken()
+        if let expiry = account.tokenExpiryDate, expiry <= Date().addingTimeInterval(30) {
+            try await refreshAccessToken(for: account, transport: transport)
+        }
+        do { return try account.getAccessToken() }
+        catch KeychainError.tokenNotFound {
+            try await refreshAccessToken(for: account, transport: transport)
+            return try account.getAccessToken()
+        }
     }
 
     // MARK: - Configuration Validation
@@ -619,11 +658,7 @@ class EmailService: NSObject, ObservableObject {
 
             let (listData, listResponse) = try await transport(listRequest)
             try Task.checkCancellation()
-            guard let httpResponse = listResponse as? HTTPURLResponse,
-                (200...299).contains(httpResponse.statusCode)
-            else {
-                throw EmailServiceError.fetchFailed
-            }
+            try Self.validateGmailResponse(listResponse, data: listData)
 
             let page = try JSONDecoder().decode(GmailMessageList.self, from: listData)
             ids += (page.messages ?? []).map(\.id).filter { !excludedIDs.contains($0) }
@@ -648,19 +683,40 @@ class EmailService: NSObject, ObservableObject {
                 let (messageData, response) = try await transport(messageRequest)
                 try Task.checkCancellation()
                 guard let http = response as? HTTPURLResponse else { throw EmailServiceError.fetchFailed }
-                if http.statusCode != 404 && http.statusCode != 410 && !(200...299).contains(http.statusCode) {
-                    throw EmailServiceError.fetchFailed
-                }
-                if (200...299).contains(http.statusCode) {
+                if http.statusCode == 404 || http.statusCode == 410 {
+                    failedCount += 1
+                } else {
+                    try Self.validateGmailResponse(http, data: messageData)
                     let detail = try JSONDecoder().decode(GmailMessageDetail.self, from: messageData)
                     messages.append(parseGmailMessage(detail))
-                } else { failedCount += 1 }
+                }
             } catch is DecodingError {
                 failedCount += 1
             }
             if trackProgress { syncProgress = 0.65 * Double(index + 1) / Double(batch.count) }
         }
         return (messages, failedCount)
+    }
+
+    private static func validateGmailResponse(_ response: URLResponse, data: Data) throws {
+        guard let http = response as? HTTPURLResponse else { throw EmailServiceError.fetchFailed }
+        switch http.statusCode {
+        case 200...299: return
+        case 401: throw EmailServiceError.accessTokenRejected
+        case 429, 500...599: throw EmailServiceError.gmailTemporarilyUnavailable
+        case 403:
+            let payload = try? JSONDecoder().decode(GmailAPIErrorEnvelope.self, from: data)
+            let reasons = payload?.error.errors?.compactMap(\.reason) ?? []
+            if reasons.contains("insufficientPermissions")
+                || payload?.error.details?.contains(where: { $0.reason == "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }) == true {
+                throw EmailServiceError.reauthorizationRequired
+            }
+            if reasons.contains(where: { ["rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"].contains($0) }) {
+                throw EmailServiceError.gmailTemporarilyUnavailable
+            }
+            throw EmailServiceError.gmailAccessDenied
+        default: throw EmailServiceError.fetchFailed
+        }
     }
 
     private func parseGmailMessage(_ detail: GmailMessageDetail) -> GmailMessage {
@@ -760,8 +816,13 @@ class EmailService: NSObject, ObservableObject {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func refreshAccessToken(for account: EmailAccount) async throws {
-        let refreshToken = try account.getRefreshToken()
+    private func refreshAccessToken(
+        for account: EmailAccount, transport: Transport = { try await NetworkAccess.shared.data(for: $0) }
+    ) async throws {
+        try PrivacyPolicy.requireConnection()
+        let refreshToken: String
+        do { refreshToken = try account.getRefreshToken() }
+        catch KeychainError.tokenNotFound { throw EmailServiceError.reauthorizationRequired }
 
         var request = URLRequest(url: URL(string: gmailTokenURL)!)
         request.httpMethod = "POST"
@@ -774,17 +835,22 @@ class EmailService: NSObject, ObservableObject {
             "grant_type": "refresh_token",
         ]
 
-        request.httpBody =
-            bodyParams
-            .map { "\($0.key)=\($0.value)" }
-            .joined(separator: "&")
-            .data(using: .utf8)
+        var form = URLComponents()
+        form.queryItems = bodyParams.map { URLQueryItem(name: $0.key, value: $0.value) }
+        request.httpBody = form.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
 
-        let (data, response) = try await NetworkAccess.shared.data(for: request)
+        let (data, response) = try await transport(request)
+        try Task.checkCancellation()
+        try PrivacyPolicy.requireConnection()
 
         guard let httpResponse = response as? HTTPURLResponse,
             (200...299).contains(httpResponse.statusCode)
         else {
+            let oauthError = try? JSONDecoder().decode(OAuthRefreshError.self, from: data)
+            if oauthError?.error == "invalid_grant" { throw EmailServiceError.reauthorizationRequired }
+            if let status = (response as? HTTPURLResponse)?.statusCode, status == 429 || status >= 500 {
+                throw EmailServiceError.gmailTemporarilyUnavailable
+            }
             throw EmailServiceError.tokenRefreshFailed
         }
 
@@ -793,11 +859,7 @@ class EmailService: NSObject, ObservableObject {
         guard account.isConnected else { throw EmailServiceError.accountNotConnected }
 
         // Save new access token to Keychain
-        try KeychainService.shared.saveToken(
-            tokenResponse.accessToken,
-            for: account.email,
-            type: .accessToken
-        )
+        try account.saveTokens(accessToken: tokenResponse.accessToken, refreshToken: tokenResponse.refreshToken, idToken: nil)
 
         // Update expiry date
         account.tokenExpiryDate = Date().addingTimeInterval(TimeInterval(tokenResponse.expiresIn))
@@ -917,6 +979,10 @@ enum EmailServiceError: LocalizedError {
     case accountNotConnected
     case noRefreshToken
     case fetchFailed
+    case accessTokenRejected
+    case reauthorizationRequired
+    case gmailAccessDenied
+    case gmailTemporarilyUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -936,8 +1002,54 @@ enum EmailServiceError: LocalizedError {
             return "No refresh token available"
         case .fetchFailed:
             return "Failed to fetch emails"
+        case .accessTokenRejected, .reauthorizationRequired:
+            return "Gmail needs you to sign in again. Open Settings → Email Accounts, select your Gmail account, and tap Reconnect Gmail."
+        case .gmailAccessDenied:
+            return "Google denied this Gmail request. Check that your account is allowed to use Fibo and that Gmail read access was granted."
+        case .gmailTemporarilyUnavailable:
+            return "Gmail is temporarily unavailable or rate-limited. Try again in a moment."
         }
     }
+}
+
+/// Maps connector errors to messages the assistant can explain to the user.
+enum GmailChatFailure {
+    static let strictLocal = "Strict Local is on, so I couldn't check Gmail."
+    static let notConnected = "Connect Gmail in Settings → Email Accounts to search your inbox."
+    static let offline = "I couldn’t reach Gmail. Check your internet connection and try again."
+    static let unavailable = "I couldn't check Gmail right now. Check your connection or reconnect Gmail in Settings."
+    private static let savedMailNotice = " I’m using saved emails, which may be out of date."
+
+    static func reply(for error: Error) -> String {
+        switch error {
+        case is PrivacyPolicy.PolicyError: return strictLocal
+        case EmailServiceError.accountNotConnected: return notConnected
+        case EmailServiceError.reauthorizationRequired, EmailServiceError.gmailAccessDenied,
+             EmailServiceError.gmailTemporarilyUnavailable: return error.localizedDescription
+        case let urlError as URLError where [.notConnectedToInternet, .networkConnectionLost, .timedOut].contains(urlError.code):
+            return offline
+        case let keychainError as KeychainError: return keychainError.localizedDescription
+        default: return unavailable
+        }
+    }
+
+    static func withSavedMailNotice(_ reply: String) -> String {
+        reply + savedMailNotice + "\n\n"
+    }
+
+}
+
+private struct OAuthRefreshError: Decodable {
+    let error: String
+}
+
+private struct GmailAPIErrorEnvelope: Decodable {
+    struct Failure: Decodable {
+        struct Detail: Decodable { let reason: String? }
+        let errors: [Detail]?
+        let details: [Detail]?
+    }
+    let error: Failure
 }
 
 // MARK: - Data Extension for PKCE

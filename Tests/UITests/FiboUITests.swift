@@ -373,6 +373,46 @@ final class FiboUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Suggested next steps"].exists)
     }
 
+    #if targetEnvironment(simulator)
+    func testStopGenerationDiscardsPartialReplyAndAllowsNextMessage() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-isOnboarded", "YES", "-strictLocalMode", "YES", "-appLockEnabled", "NO",
+                               "-localModelPath", "", "--test-stop-generation"]
+        app.launch()
+        let field = app.textFields["Ask me anything..."]
+        field.tap()
+        field.typeText("Hi")
+        app.buttons["arrow.up.circle.fill"].tap()
+        let stop = app.buttons["Stop generating"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Partial test response"].waitForExistence(timeout: 5))
+        stop.tap()
+        XCTAssertTrue(app.buttons["arrow.up.circle.fill"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Partial test response"].exists)
+        field.tap()
+        field.typeText("22 + 37")
+        app.buttons["arrow.up.circle.fill"].tap()
+        XCTAssertTrue(app.staticTexts["59"].waitForExistence(timeout: 5))
+    }
+    #endif
+
+    func testGmailRecoveryDoesNotInventRetryChipWithoutModel() {
+        let app = launchLocalApp()
+        let field = app.textFields["Ask me anything..."]
+        let question = "What is my last email?"
+        field.tap()
+        field.typeText(question)
+        app.buttons["arrow.up.circle.fill"].tap()
+
+        let recoveryPrefixes = ["Strict Local is on", "Connect Gmail", "Gmail needs", "I couldn't check Gmail", "I couldn’t reach Gmail"]
+        let recovery = NSCompoundPredicate(orPredicateWithSubpredicates: recoveryPrefixes.map {
+            NSPredicate(format: "label BEGINSWITH[c] %@", $0)
+        })
+        let failure = app.staticTexts.containing(recovery).firstMatch
+        XCTAssertTrue(failure.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Suggested next steps"].exists)
+    }
+
     func testChatAnswersBasicArithmeticWithoutAModelOrSources() {
         let app = launchLocalApp()
         let field = app.textFields["Ask me anything..."]
@@ -622,6 +662,19 @@ final class FiboUITests: XCTestCase {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    func testDiagnosticsShowsBuildAndCrashStatus() {
+        let app = launchLocalApp()
+        app.buttons["Settings"].tap()
+        let support = app.buttons["Support"]
+        reveal(support, in: app)
+        support.tap()
+        let copyReport = app.buttons["Copy diagnostics report"]
+        reveal(copyReport, in: app)
+        XCTAssertTrue(app.staticTexts["Build"].exists)
+        XCTAssertTrue(app.staticTexts["Confirmed crashes (MetricKit)"].exists)
+        XCTAssertTrue(app.staticTexts["Memory headroom"].exists)
     }
 
     func testAdvancedInferenceSettingsControlsAndReset() {

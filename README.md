@@ -41,7 +41,7 @@ Start in **Chat** to think something through, ask about your files, or capture a
 
 | Feature | What you get |
 |---|---|
-| **Conversation-first assistance** | One saved, continuous conversation that opens at the latest messages. A zero-RAM intent decider classifies requests, expands terse queries (e.g. “mom birthday?”) with synonyms, and previews proposed local writes before saving. |
+| **Conversation-first assistance** | One continuous conversation. Fibo uses recent messages and a rolling on-device summary of older decisions, goals, and open questions. It retrieves explicitly saved personal memories when relevant and previews proposed local writes before saving. |
 | **Personal memory & feedback** | Save facts and response-style preferences, inspect their sources, correct or forget them, and use thumbs-up/down on replies to save local style adjustments and regenerate answers. |
 | **Visual charts in Chat** | Ask for a chart, graph, or breakdown to render interactive native **Swift Charts** (bar, line, and pie/donut) right inside chat bubbles using lightweight `fibo-chart` JSON blocks—zero extra model RAM. |
 | **Journal and profile** | Capture entries with categories, tags, and mood; keep skills, education, experience, projects, and achievements together. |
@@ -146,7 +146,7 @@ MLX generation needs Metal capabilities the Simulator does not provide. Sentence
 
 ## Privacy and AI modes
 
-**Strict Local is enabled by default.** Model generation always runs on your device. Turning off Strict Local enables optional network lookups, not cloud inference.
+**Strict Local is off by default.** Turn it on in Settings → Privacy to block connected services and online search. Model generation always runs on your device.
 
 Content-safety instructions and request-level checks decline explicit sexual content and harmful instructions while allowing non-graphic educational topics. These guardrails are not a guarantee of perfect moderation, especially with small local models.
 
@@ -192,16 +192,21 @@ Only the generated search query is sent to the search provider—not your full c
 
 ```mermaid
 flowchart TD
-    Chat["Conversation, voice, and file capture"] --> Records["Local records and protected originals"]
-    Records --> Search["On-device keyword/vector retrieval"]
-    Search --> Context["Selected source excerpts"]
-    Context --> Local["MLX on-device model"]
-    Local --> Answer["Reply with sources when available"]
-    Chat --> Plan["Proposed local change"]
-    Plan --> Review["Preview and user confirmation"]
+    Chat["Conversation, voice, and file capture"] --> Lead["On-device assistant coordinator"]
+    Lead --> Private["Private sources: local records, files, Gmail, Drive"]
+    Lead --> Web["Public research when needed and allowed"]
+    Lead --> Plan["Local action or reminder"]
+    Lead --> AnswerAgent["Answer specialist"]
+    Private --> AnswerAgent
+    Web --> AnswerAgent
+    AnswerAgent --> Answer["Reply with sources when available"]
+    Answer --> FollowUp["Grounded next-step suggestions, when useful"]
+    Plan --> Review["Clarification or confirmation when required"]
     Review --> Execute["Validated Swift action"]
-    Execute --> Records
+    Execute --> Answer
 ```
+
+The specialists share one MLX model. The coordinator keeps attachments and private-source turns out of public search, and writes still go through Fibo's existing action checks.
 
 - **SwiftUI** provides the interface and code-drawn animated vector companions (`FiboCreature`).
 - **Swift Charts** renders native bar, line, and pie/donut charts inside chat bubbles (`ChatChartBlockView`).

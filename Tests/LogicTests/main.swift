@@ -38,7 +38,26 @@ check(ConversationRouter.directReply(for: "calculate -2 times 4") == "-8", "dire
 check(ConversationRouter.directReply(for: "8 / 0") == "Division by zero is undefined.", "direct arithmetic handles division by zero")
 check(GmailReadRequest("Check my inbox")?.isInboxOverview == true, "inbox checks use the briefing route")
 check(GmailReadRequest("Check my inbox")?.limit == 8, "inbox briefing checks a bounded batch")
+for prompt in ["summarize my emal", "summarize my email", "Summarise my emails", "Can you summarize my emial?", "check my emai"] {
+    let request = GmailReadRequest(prompt)
+    check(request?.isInboxOverview == true && request?.query == "in:inbox -category:promotions -category:social -category:forums", "focused inbox summary: \(prompt)")
+    check(ConversationRouter.intentPlan(for: prompt).kind == .emailLookup, "mailbox routing: \(prompt)")
+}
+for prompt in ["What is my email address?", "Draft my emal", "summarize my meal", "summarize my emal address"] {
+    check(GmailReadRequest(prompt) == nil, "avoid accidental inbox access: \(prompt)")
+}
 check(GmailReadRequest("Check my inbox about rent")?.isInboxOverview == false, "specific inbox questions keep their search intent")
+let primary = GmailReadRequest("Get me only the primary emails", previous: "Can you summarize my recent email")
+check(GmailReadRequest("Can you summarize my recent email")?.isInboxOverview == true, "recent email summary uses the inbox briefing")
+let widerBriefing = GmailReadRequest("Summarize my emails today, including promotions")
+check(widerBriefing?.isInboxOverview == true && widerBriefing?.filtersInboxNoise == false
+      && widerBriefing?.since != nil && widerBriefing?.query.contains("-category:") == false,
+      "wider briefing honors the date range and includes promotions")
+check(primary?.query == "in:inbox category:primary" && primary?.listPrimary == true, "TestFlight Primary inbox request")
+check(GmailReadRequest("Only primary", previous: "Check my unread emails")?.query == "is:unread in:inbox category:primary", "preserve unread filter")
+check(GmailReadRequest("Only primary") == nil, "ambiguous primary without mail context stays local")
+check(GmailReadRequest("Summarize my primary emails")?.listPrimary == false, "explicit summaries still use inference")
+check(GmailReadRequest("Show my primary emails")?.query == "in:inbox category:primary", "primary is a category, not a search keyword")
 check(ConversationRouter.isSimpleMathQuery("15 * 4"), "bare arithmetic expression recognized")
 check(!ConversationRouter.isSimpleMathQuery("What time is it?"), "clock question isn't arithmetic")
 check(!ConversationRouter.isSimpleMathQuery("Remind me tomorrow at 3 PM"), "reminder isn't arithmetic")
