@@ -1275,6 +1275,37 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(FollowUpAgent.groundedSuggestions(from: "NONE", question: "summarize my emails", answer: reconnect, canRetry: true).isEmpty)
     }
 
+    func testFollowUpAgentBlocksRetryOnSuccessfulEmailSummaryAndAcceptsGroundedActions() async {
+        let summary = """
+        **Action needed**
+        • UPS package 1Z999AA10123456784 is delayed; call shipping support to check delivery status [1].
+
+        **Bills / Dates**
+        • Electric bill of $142.50 is due Friday [2].
+        """
+        XCTAssertFalse(FollowUpAgent.isBlockedConnectorReply(summary))
+        XCTAssertTrue(FollowUpAgent.isBlockedConnectorReply(GmailChatFailure.reply(for: EmailServiceError.reauthorizationRequired)))
+        XCTAssertTrue(FollowUpAgent.isBlockedConnectorReply(GmailChatFailure.offline))
+        XCTAssertTrue(FollowUpAgent.isBlockedConnectorReply(GmailChatFailure.strictLocal))
+        XCTAssertTrue(FollowUpAgent.isBlockedConnectorReply("Connect or reconnect Google Drive in Settings → Connected sources to search it."))
+
+        // Even if the small model hallucinates RETRY:, it is dropped when canRetry is false.
+        let modelOutput = """
+        RETRY: I'm back online. Please check my email inbox again.
+        ACT: Set a reminder tomorrow at 9 AM to pay the electric bill
+        ACT: Set a reminder tomorrow at 10 AM to check UPS tracking 1Z999AA10123456784
+        ACT: Set a reminder to check fake tracking 9Z000BB00000000000
+        """
+        let suggestions = FollowUpAgent.groundedSuggestions(
+            from: modelOutput, question: "Summarize my emails", answer: summary, canRetry: false)
+        XCTAssertEqual(suggestions.count, 2)
+        XCTAssertTrue(suggestions.allSatisfy { !$0.retriesPreviousRequest && $0.isAction })
+        XCTAssertTrue(suggestions.allSatisfy { ChatFollowUp.isPrediction($0.storedValue) && $0.storedValue.hasPrefix("ACT: ") })
+        XCTAssertTrue(suggestions.contains { $0.prompt.contains("electric bill") })
+        XCTAssertTrue(suggestions.contains { $0.prompt.contains("1Z999AA10123456784") })
+        XCTAssertFalse(suggestions.contains { $0.prompt.contains("9Z000BB00000000000") })
+    }
+
     func testGmailReadFetchesOnDemandWithoutImportAndHonorsStrictLocal() async throws {
         let database = try container()
         let context = database.mainContext

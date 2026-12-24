@@ -144,18 +144,36 @@ struct ChatFollowUp: Identifiable {
     let label: String
     let prompt: String
     let retriesPreviousRequest: Bool
+    let isAction: Bool
 
     var id: String { prompt }
-    var storedValue: String { retriesPreviousRequest ? "RETRY: \(label)" : "ASK: \(prompt)" }
-
-    static func isPrediction(_ value: String) -> Bool {
-        value.hasPrefix("ASK:") || value.hasPrefix("RETRY:")
+    var storedValue: String {
+        if retriesPreviousRequest { return "RETRY: \(label)" }
+        if isAction { return "ACT: \(prompt)" }
+        return "ASK: \(prompt)"
     }
 
-    init(label: String, prompt: String, retriesPreviousRequest: Bool = false) {
+    static func isPrediction(_ value: String) -> Bool {
+        value.hasPrefix("ASK:") || value.hasPrefix("RETRY:") || value.hasPrefix("ACT:")
+    }
+
+    init(label: String, prompt: String, retriesPreviousRequest: Bool = false, isAction: Bool = false) {
         self.label = label
         self.prompt = prompt
         self.retriesPreviousRequest = retriesPreviousRequest
+        self.isAction = isAction
+    }
+
+    static func predictedAction(from line: String) -> Self? {
+        let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.hasPrefix("ACT:") else { return nil }
+        let action = clean.dropFirst("ACT:".count)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"“”`* "))
+        let words = ConversationRouter.normalizedTokens(action)
+        guard (5...110).contains(action.count), words.count >= 3,
+              !action.contains(where: \.isNewline), !action.contains("://"),
+              !action.contains("["), AssistantSafety.refusal(for: action) == nil else { return nil }
+        return Self(label: action, prompt: action, isAction: true)
     }
 
     static func predictedRetry(from line: String) -> Self? {
@@ -204,7 +222,8 @@ struct ChatFollowUp: Identifiable {
             " " + ConversationRouter.normalizedTokens($0).joined(separator: " ")
         }
         for line in lines {
-            guard !line.trimmingCharacters(in: .whitespaces).hasPrefix("RETRY:") else { continue }
+            let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmedLine.hasPrefix("RETRY:"), !trimmedLine.hasPrefix("ACT:") else { continue }
             let question = line.trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: #"^(?:[-*•]|\d+[.)])\s+"#, with: "", options: .regularExpression)
                 .replacingOccurrences(of: #"^ASK:\s*"#, with: "", options: .regularExpression)

@@ -329,23 +329,58 @@ enum ConversationMemoryAgent {
 /// must mention a concrete detail in the answer, not just echo the question.
 enum FollowUpAgent {
     static let prompt = """
-    Write the user's next question. Pick one concrete recommendation or unresolved decision from the Answer.
-    Ask Fibo to help carry it out, choose a specific option, or clarify how to do it.
-    Keep the same topic and reuse the key phrase from that recommendation in the question.
-    Do not brainstorm new subtopics or ask the user to provide information.
-    Reply as the user: one short question, optionally a second distinct question on a new line, or NONE.
+    Suggest up to two grounded next steps the user can tap right now, based strictly on the Answer.
+    Prefer a concrete action the user could take from the Answer (like setting a reminder, checking a status/tracking number, calling a contact, or drafting a reply) prefixed with ACT:.
+    Or write a short follow-up question prefixed with ASK: (ending with ?).
+    Reuse the key phrase/identifier from the Answer. Never invent phone numbers, dates, prices, or tracking numbers not in the Answer.
+    Do not suggest re-checking or retrying a request that already succeeded.
+    Output 1 or 2 lines, each beginning with ACT: or ASK:, or NONE.
     """
 
     static let example: [[String: String]] = [
         ["role": "user", "content": input(
             question: "How should I prepare for the team demo?",
             answer: "Rehearse the login flow and prepare a fallback if the network fails.")],
-        ["role": "assistant", "content": "Can you make a rehearsal checklist for the login flow?\nWhat fallback can I use if the network fails?"],
+        ["role": "assistant", "content": "ASK: Can you make a rehearsal checklist for the login flow?\nASK: What fallback can I use if the network fails?"],
         ["role": "user", "content": input(
             question: "How can I make my home office quieter?",
             answer: "Start with a door sweep to seal the gap under the door, or add a thick rug to reduce echo.")],
-        ["role": "assistant", "content": "How do I measure the gap for a door sweep?\nWhere should I put the thick rug to reduce echo?"],
+        ["role": "assistant", "content": "ASK: How do I measure the gap for a door sweep?\nASK: Where should I put the thick rug to reduce echo?"],
+        ["role": "user", "content": input(
+            question: "Summarize my emails",
+            answer: "Action needed: UPS package 1Z999AA10123456784 is delayed; contact shipping support. Bills: Electric bill of $142.50 is due Friday.")],
+        ["role": "assistant", "content": "ACT: Set a reminder tomorrow at 9 AM to pay the electric bill\nACT: Set a reminder tomorrow at 10 AM to check UPS tracking 1Z999AA10123456784"],
     ]
+
+    /// True only when a connector reply actually reported a blocker/error (not a successful summary).
+    static func isBlockedConnectorReply(_ answer: String) -> Bool {
+        let lower = answer.lowercased()
+        if lower == GmailChatFailure.strictLocal.lowercased()
+            || lower == GmailChatFailure.notConnected.lowercased()
+            || lower == GmailChatFailure.offline.lowercased()
+            || lower == GmailChatFailure.unavailable.lowercased() {
+            return true
+        }
+        let blockerPhrases = [
+            "strict local is on",
+            "connect gmail in settings",
+            "connect or reconnect google drive",
+            "couldn't check gmail",
+            "couldn’t check gmail",
+            "couldn't reach gmail",
+            "couldn’t reach gmail",
+            "couldn't search google drive",
+            "couldn’t search google drive",
+            "sign in again",
+            "reconnect",
+            "access was denied",
+            "temporarily unavailable",
+            "reauthorization",
+            "check your internet connection",
+            "check your connection",
+        ]
+        return blockerPhrases.contains { lower.contains($0) }
+    }
 
     static func input(question: String, answer: String, recent: [(role: String, content: String)] = [],
                       canRetry: Bool = false) -> String {
@@ -410,15 +445,24 @@ enum FollowUpAgent {
         let exchangeWords = Set(ConversationRouter.normalizedTokens(question + " " + answer))
         let candidates = ChatFollowUp.generated(from: output, excludingOriginalQuestion: question,
                                                  excludingAssistantReply: answer)
+        let actionCandidates = output.components(separatedBy: .newlines).compactMap(ChatFollowUp.predictedAction)
         let retry = canRetry ? output.components(separatedBy: .newlines).compactMap(ChatFollowUp.predictedRetry).first : nil
         var accepted: [ChatFollowUp] = retry.map { [$0] } ?? []
         var seenTopics: Set<Set<String>> = []
-        for candidate in candidates {
+        // Prefer model-proposed ACT: actions first when present, then ASK: follow-up questions.
+        for candidate in actionCandidates + candidates {
             let topic = details(in: candidate.prompt)
             let anchors = topic.intersection(answerDetails)
             let words = ConversationRouter.normalizedTokens(candidate.prompt)
-            guard anchors.count * 2 > topic.count,
-                  words.filter({ $0.contains(where: \.isNumber) }).allSatisfy(exchangeWords.contains),
+            let groundedNumbers = candidate.isAction
+                ? Self.numbersGroundedOrClockTime(in: candidate.prompt, exchangeWords: exchangeWords)
+                : words.filter { $0.contains(where: \.isNumber) }.allSatisfy(exchangeWords.contains)
+            let isGroundedTopic = candidate.isAction
+                ? (!anchors.isEmpty && anchors.count * 2 >= topic.count)
+                : (anchors.count * 2 > topic.count)
+            guard !topic.isEmpty,
+                  isGroundedTopic,
+                  groundedNumbers,
                   seenTopics.insert(topic).inserted else { continue }
             accepted.append(candidate)
             if accepted.count == 2 { break }
@@ -426,12 +470,30 @@ enum FollowUpAgent {
         return accepted
     }
 
+    /// Ensures any specific numbers in a model-suggested action (tracking IDs, dollar amounts,
+    /// phone digits, order numbers) came from the exchange, while allowing ordinary reminder
+    /// clock times like "9 AM" or "10:30 PM".
+    private static func numbersGroundedOrClockTime(in text: String, exchangeWords: Set<String>) -> Bool {
+        let words = ConversationRouter.normalizedTokens(text)
+        for (index, word) in words.enumerated() where word.contains(where: \.isNumber) {
+            if exchangeWords.contains(word) { continue }
+            let next = index + 1 < words.count ? words[index + 1] : ""
+            let isClockPair = (next == "am" || next == "pm")
+                && word.range(of: #"^(?:[1-9]|1[0-2])(?::[0-5][0-9])?$"#, options: .regularExpression) != nil
+            let isCompactClock = word.range(of: #"^(?:[1-9]|1[0-2])(?::[0-5][0-9])?(?:am|pm)$"#, options: .regularExpression) != nil
+            if isClockPair || isCompactClock { continue }
+            return false
+        }
+        return true
+    }
+
     private static let genericWords: Set<String> = [
-        "about", "action", "actually", "answer", "apply", "best", "checklist", "could", "create", "depth", "detail", "draft", "example",
-        "explain", "first", "give", "help", "into", "like", "make", "might", "more", "next", "option",
-        "please", "recommended", "schedule", "should", "show", "size", "specific", "start", "step", "suggest", "take", "tell", "that", "them",
-        "then", "there", "these", "thing", "this", "those", "want", "what", "when", "where", "which",
-        "will", "with", "would", "your",
+        "about", "action", "actually", "answer", "apply", "best", "call", "check", "checklist", "could", "create",
+        "depth", "detail", "draft", "email", "example", "explain", "first", "give", "help", "into", "later", "like",
+        "make", "might", "more", "next", "option", "please", "recommended", "remind", "reminder", "reply", "review",
+        "schedule", "send", "should", "show", "size", "specific", "start", "status", "step", "suggest", "take", "tell",
+        "that", "them", "then", "there", "these", "thing", "this", "those", "today", "tomorrow", "want", "what",
+        "when", "where", "which", "will", "with", "would", "your",
     ]
 
     private static func details(in text: String) -> Set<String> {

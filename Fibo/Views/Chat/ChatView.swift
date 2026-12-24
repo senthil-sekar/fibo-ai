@@ -469,6 +469,10 @@ struct ChatView: View {
             || trimmed.count <= 40
     }
 
+    private func canRetryConnectorReply(_ reply: ChatMessage) -> Bool {
+        canReplayFollowUp && FollowUpAgent.isBlockedConnectorReply(reply.content)
+    }
+
     private func generateFollowUps(for reply: ChatMessage) async {
         let modelPath = Configuration.LocalModel.path
         let answer = reply.content.components(separatedBy: "\n\n**Web sources**\n").first ?? reply.content
@@ -486,7 +490,8 @@ struct ChatView: View {
             .filter { !$0.isDetachedFromStore }
             .map { (role: $0.role, content: $0.content) }
         let suggestions = await AssistantOrchestrator.suggestFollowUps(
-            question: question, answer: answer, modelPath: modelPath, recent: recent, canRetry: canReplayFollowUp)
+            question: question, answer: answer, modelPath: modelPath, recent: recent,
+            canRetry: canRetryConnectorReply(reply))
         guard !Task.isCancelled, revision == AssistantStore.recallRevision,
               followUpGeneration?.run == run, replyAwaitingFollowUps?.id == id else { return }
         reply.suggestedFollowUps = suggestions.map(\.storedValue)
@@ -504,7 +509,8 @@ struct ChatView: View {
         } else {
             let answer = message.content.components(separatedBy: "\n\n**Web sources**\n").first ?? message.content
             suggestions = FollowUpAgent.groundedSuggestions(from: (message.suggestedFollowUps ?? []).joined(separator: "\n"),
-                                                             question: lastUserMessage ?? "", answer: answer, canRetry: canReplayFollowUp)
+                                                             question: lastUserMessage ?? "", answer: answer,
+                                                             canRetry: canRetryConnectorReply(message))
         }
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -517,10 +523,13 @@ struct ChatView: View {
                         if suggestion.retriesPreviousRequest {
                             regenerateResponse(for: message, adjustment: nil)
                         } else {
-                            sendMessage(suggestion: suggestion, answersPreviousReply: actionReplies == nil && starters == nil)
+                            sendMessage(
+                                suggestion: suggestion,
+                                answersPreviousReply: actionReplies == nil && starters == nil && !suggestion.isAction)
                         }
                     } label: {
-                        Label(suggestion.label, systemImage: suggestion.retriesPreviousRequest ? "arrow.clockwise" : "arrow.turn.down.right")
+                        let icon = suggestion.retriesPreviousRequest ? "arrow.clockwise" : (suggestion.isAction ? "sparkles" : "arrow.turn.down.right")
+                        Label(suggestion.label, systemImage: icon)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .buttonStyle(.bordered)
@@ -827,13 +836,6 @@ struct ChatView: View {
             }
             let contextData = try? JSONEncoder().encode(collected)
             let contextDates = collected.map(\.date)
-            let emailReminderChips = EmailDigest.reminderPrompts(
-                from: collected
-                    .filter { $0.documentType == "email" || $0.documentType == "gmail" }
-                    .map { (subject: $0.title, sender: "", body: $0.snippet) },
-                limit: 2
-            )
-            let prebuiltFollowUps = emailReminderChips.isEmpty ? nil : emailReminderChips
             if let targetMessage, !targetMessage.isDetachedFromStore {
                 if let conversation = currentConversation, let cursor = conversation.summaryThroughMessageID,
                    cursor == targetMessage.id || messages.firstIndex(where: { $0.id == cursor })
@@ -850,7 +852,7 @@ struct ChatView: View {
                 targetMessage.contextData = contextData
                 targetMessage.contextDates = contextDates
                 targetMessage.isReminderReply = isLocalReminder ? true : nil
-                targetMessage.suggestedFollowUps = prebuiltFollowUps
+                targetMessage.suggestedFollowUps = nil
                 targetMessage.isHelpful = nil
                 targetMessage.feedback = nil
                 if !messages.contains(where: { $0.id == targetMessage.id }) {
@@ -871,7 +873,6 @@ struct ChatView: View {
                 assistantMessage.contextData = contextData
                 assistantMessage.contextDates = contextDates
                 assistantMessage.isReminderReply = isLocalReminder ? true : nil
-                assistantMessage.suggestedFollowUps = prebuiltFollowUps
                 modelContext.insert(assistantMessage)
                 messages.append(assistantMessage)
             }

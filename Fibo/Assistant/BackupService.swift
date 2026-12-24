@@ -320,6 +320,8 @@ enum BackupService {
                     for value in $0 {
                         if let retry = ChatFollowUp.predictedRetry(from: value) {
                             prompts.append(retry.storedValue)
+                        } else if let action = ChatFollowUp.predictedAction(from: value) {
+                            prompts.append(action.storedValue)
                         } else if let question = ChatFollowUp.generated(from: value).first {
                             prompts.append(ChatFollowUp.isPrediction(value) ? question.storedValue : question.prompt)
                         }
