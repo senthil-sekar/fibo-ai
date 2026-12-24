@@ -375,6 +375,7 @@ struct SettingsView: View {
     @ObservedObject private var readiness = ModelReadiness.shared
     @ObservedObject private var drive = DriveService.shared
     @State private var showEmailConnection = false
+    @State private var showSetupGuide = false
     @State private var indexStatus: String?
 
     var body: some View {
@@ -576,6 +577,13 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
 
+                    Button {
+                        showSetupGuide = true
+                    } label: {
+                        Label("Setup & Usage Guide", systemImage: "book.pages")
+                    }
+                    .accessibilityIdentifier("SettingsSetupGuideButton")
+
                     NavigationLink {
                         PrivacyPolicyView()
                     } label: {
@@ -604,6 +612,9 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showEmailConnection) {
                 EmailAccountConnectionView(modelContext: modelContext)
+            }
+            .sheet(isPresented: $showSetupGuide) {
+                OnboardingView(isReplay: true)
             }
             .alert("Enable connected services?", isPresented: $confirmConnected) {
                 Button("Enable") { strictLocal = false }

@@ -2905,6 +2905,23 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(copied.contains("Spend\n• Power: $142"), copied)
     }
 
+    func testSetupGuidePagesCoverSetupPrivacyAndUsage() {
+        let pages = SetupGuidePage.allCases
+        XCTAssertEqual(pages.map(\.title), [
+            "Welcome to Fibo",
+            "Set Up Your AI",
+            "Privacy & Sources",
+            "Capture Your Life",
+            "Ask Anything",
+        ])
+        XCTAssertEqual(Set(pages.map(\.id)).count, pages.count)
+        XCTAssertTrue(pages.allSatisfy { !$0.subtitle.isEmpty && !$0.icon.isEmpty })
+        XCTAssertEqual(pages.filter(\.isRequired), [.modelSetup])
+        XCTAssertEqual(pages.filter { !$0.isRequired }.count, 4)
+        XCTAssertEqual(SetupGuidePage.modelSetup.requirementLabel, "Required for AI chat")
+        XCTAssertEqual(SetupGuidePage.privacyAndSources.requirementLabel, "Optional")
+    }
+
 }
 
 #if !targetEnvironment(simulator)
