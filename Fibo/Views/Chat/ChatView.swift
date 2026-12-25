@@ -46,6 +46,13 @@ struct ChatView: View {
     private var showsInlineNavigation: Bool {
         isInputFocused || isMacInputFocused || tabsCollapsedByScroll
     }
+
+    private var tuckComposerToBottom: Bool {
+        showsInlineNavigation
+            && !isInputFocused
+            && !isMacInputFocused
+            && !ProcessInfo.processInfo.isiOSAppOnMac
+    }
     @State private var showingVoicePermissionAlert = false
     @State private var isStartingVoiceInput = false
     @State private var voiceDraftPrefix: String?
@@ -234,6 +241,7 @@ struct ChatView: View {
         .background(chatBackground)
         .simultaneousGesture(TapGesture().onEnded { showNavigation() })
         .safeAreaInset(edge: .bottom, spacing: 0) { floatingBottomDock }
+        .ignoresSafeArea(.container, edges: tuckComposerToBottom ? .bottom : [])
     }
 
     @ViewBuilder
@@ -818,7 +826,7 @@ struct ChatView: View {
             .padding(8)
             .modifier(FluidGlassModifier(shape: RoundedRectangle(cornerRadius: 26)))
             .padding(.horizontal, 12)
-            .padding(.bottom, 8)
+            .padding(.bottom, tuckComposerToBottom ? 12 : 8)
             .padding(.top, 4)
         }
         .alert("Microphone Access Required", isPresented: $showingVoicePermissionAlert) {

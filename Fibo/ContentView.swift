@@ -195,8 +195,8 @@ struct MainTabView: View {
 
     var body: some View {
         if #available(iOS 26.0, *) {
-            // Chat folds navigation into its composer instead of leaving a separate tab below it.
-            tabView.tabBarMinimizeBehavior(appState.selectedTab == .chat ? .never : .onScrollDown)
+            // Keep the tab bar expanded on Today and Library; Chat handles folding its own navigation.
+            tabView.tabBarMinimizeBehavior(.never)
         } else {
             tabView
         }

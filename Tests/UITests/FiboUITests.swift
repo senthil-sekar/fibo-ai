@@ -452,9 +452,15 @@ final class FiboUITests: XCTestCase {
         XCTAssertTrue(showTabs.waitForExistence(timeout: 5))
         XCTAssertFalse(today.exists)
         XCTAssertEqual(showTabs.frame.midY, app.buttons["Attach files"].frame.midY, accuracy: 4)
+        let composerBottomGap = app.windows.firstMatch.frame.maxY - (app.buttons["Send message"].frame.maxY + 8)
+        XCTAssertLessThanOrEqual(
+            composerBottomGap, 24,
+            "Collapsed composer should sit close to the bottom edge (got \(composerBottomGap)pt gap)")
+        attachScreen(app, name: "Chat folded composer at bottom")
         transcript.swipeDown()
         XCTAssertTrue(today.waitForExistence(timeout: 5))
         XCTAssertFalse(showTabs.exists)
+        attachScreen(app, name: "Chat tabs restored")
         transcript.swipeUp()
         XCTAssertTrue(showTabs.waitForExistence(timeout: 5))
         showTabs.tap()
