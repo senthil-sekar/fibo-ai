@@ -70,3 +70,21 @@ mcp-server/dist/
 
 # Local Xcode config overrides
 Config.local.xcconfig
+
+# Local editor settings
+.vscode/
+
+# Internal release notes & local docs
+docs/GOOGLE_VERIFICATION_ROADMAP.md
+*.local.md
+
+# Secrets, signing, and environment files
+*.p8
+*.p12
+*.pem
+*.mobileprovision
+.env
+.env.*
+!.env.example
+ExportOptions*.plist
+GoogleService-Info.plist

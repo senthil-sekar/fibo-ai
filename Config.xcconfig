@@ -12,4 +12,7 @@
 GOOGLE_OAUTH_CLIENT_ID_PREFIX = 
 GOOGLE_OAUTH_CLIENT_ID = $(GOOGLE_OAUTH_CLIENT_ID_PREFIX).apps.googleusercontent.com
 
+// Apple Developer Team ID for signing; set your own in Config.local.xcconfig (git-ignored).
+DEVELOPMENT_TEAM = 
+
 #include? "Config.local.xcconfig"

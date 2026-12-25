@@ -134,10 +134,11 @@ macOS rejects launching `Debug-iphoneos/Fibo.app` directly (`incorrect executabl
 
 ```bash
 export PATH="/Applications/Xcode.app/Contents/Developer/usr/bin:$PATH" DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+# Requires DEVELOPMENT_TEAM set in Config.local.xcconfig (git-ignored) or passed via DEVELOPMENT_TEAM=<TEAM_ID>
 xcodebuild build -project Fibo.xcodeproj -scheme Fibo -configuration Debug \
   -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath .build/mac \
-  DEVELOPMENT_TEAM=FBAZ6Z7WCS CODE_SIGN_STYLE=Automatic -allowProvisioningUpdates
+  CODE_SIGN_STYLE=Automatic -allowProvisioningUpdates
 pkill -f "Wrapper/Fibo.app/Fibo" || true
 sleep 1
 rm -rf .build/mac/Build/Products/Debug-iphoneos/FiboMac.app

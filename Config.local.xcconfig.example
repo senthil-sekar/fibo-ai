@@ -2,6 +2,10 @@
 // minus the ".apps.googleusercontent.com" suffix.
 //
 // Create one at https://console.cloud.google.com/apis/credentials with application type "iOS"
-// and bundle ID com.fibo.app. See docs/EMAIL_CONFIGURATION_GUIDE.md.
+// and bundle ID com.fibo.personalai. See docs/EMAIL_CONFIGURATION_GUIDE.md.
 
 GOOGLE_OAUTH_CLIENT_ID_PREFIX = 123456789012-abcdefghijklmnopqrstuvwxyz012345
+
+// Apple Developer Team ID used for code signing (Fibo & FiboShare).
+// Find yours at https://developer.apple.com/account under Membership Details.
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
