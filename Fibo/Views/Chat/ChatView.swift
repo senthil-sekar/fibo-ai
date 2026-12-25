@@ -12,6 +12,7 @@ import PhotosUI
 import UniformTypeIdentifiers
 
 struct ChatView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.fiboPalette) private var palette
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
@@ -144,6 +145,7 @@ struct ChatView: View {
             .toolbar(.hidden, for: .navigationBar)
             .toolbar(showsInlineNavigation ? .hidden : .visible, for: .tabBar)
             .toolbarBackground(.hidden, for: .tabBar)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: showsInlineNavigation)
             .onAppear { isChatVisible = true; ragService.refreshReadiness(); restoreConversation() }
             .task(id: replyAwaitingFollowUps?.id) {
                 if let reply = replyAwaitingFollowUps { await generateFollowUps(for: reply) }
@@ -731,7 +733,7 @@ struct ChatView: View {
             HStack(alignment: .bottom, spacing: 8) {
                 if showsInlineNavigation {
                     Button(action: showNavigation) {
-                        Image(systemName: AppState.Tab.chat.icon)
+                        Image(systemName: "line.3.horizontal")
                             .font(.system(size: 18, weight: .medium))
                             .foregroundStyle(palette.accent)
                             .frame(width: 36, height: 36)
@@ -740,6 +742,7 @@ struct ChatView: View {
                     }
                     .accessibilityLabel("Show tabs")
                     .accessibilityHint("Show Chat, Today, and Library")
+                    .transition(.scale(scale: 0.8, anchor: .leading).combined(with: .opacity))
                 }
 
                 Menu {
