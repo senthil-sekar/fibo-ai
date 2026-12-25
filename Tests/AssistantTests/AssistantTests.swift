@@ -3371,6 +3371,140 @@ final class AssistantTests: XCTestCase {
         })
     }
 
+    func testSideChatsStaySeparateFromMainAndBackupPreservesThem() throws {
+        let source = try container(), context = source.mainContext
+        let olderMain = Conversation(title: "Legacy 1", updatedAt: Date(timeIntervalSince1970: 10))
+        let latestMain = Conversation(title: "Legacy 2", updatedAt: Date(timeIntervalSince1970: 30))
+        let side = Conversation(title: "Trip Planning", updatedAt: Date(timeIntervalSince1970: 50), isSideChat: true)
+        context.insert(olderMain)
+        context.insert(latestMain)
+        context.insert(side)
+        let mainMsg = ChatMessage(content: "Main note", role: "user", timestamp: Date(timeIntervalSince1970: 15), conversationId: olderMain.id)
+        let sideMsg = ChatMessage(content: "Flight to Lisbon", role: "user", timestamp: Date(timeIntervalSince1970: 55), conversationId: side.id)
+        context.insert(mainMsg)
+        context.insert(sideMsg)
+        try context.save()
+
+        let resumed = try ContinuousChatStore.resume(in: context)
+        XCTAssertEqual(resumed.0.id, latestMain.id)
+        XCTAssertTrue(resumed.0.isMainChat)
+        XCTAssertEqual(resumed.1.map(\.content), ["Main note"])
+
+        let sideChats = try ContinuousChatStore.sideChats(in: context)
+        XCTAssertEqual(sideChats.map(\.title), ["Trip Planning"])
+        XCTAssertEqual(try ContinuousChatStore.messages(for: side, in: context).map(\.content), ["Flight to Lisbon"])
+
+        let key = BackupCrypto.makeKey()
+        let archive = try BackupService.export(from: context, key: key)
+        let destination = try container()
+        XCTAssertGreaterThanOrEqual(try BackupService.restore(archive, key: key, container: destination), 4)
+
+        let restoredMain = try ContinuousChatStore.resume(in: destination.mainContext)
+        XCTAssertEqual(restoredMain.1.map(\.content), ["Main note"])
+        let restoredSides = try ContinuousChatStore.sideChats(in: destination.mainContext)
+        XCTAssertEqual(restoredSides.count, 1)
+        XCTAssertEqual(restoredSides[0].title, "Trip Planning")
+        XCTAssertEqual(restoredSides[0].isSideChat, true)
+        XCTAssertEqual(try ContinuousChatStore.messages(for: restoredSides[0], in: destination.mainContext).map(\.content), ["Flight to Lisbon"])
+    }
+
+    func testCrossChatContextBridgesMainAndSideChatsWithoutSilos() async throws {
+        let db = try container(), context = db.mainContext
+        let main = try ContinuousChatStore.resume(in: context).0
+        main.summary = "Budget limit for Lisbon trip is $1,800."
+        let mainMsg = ChatMessage(
+            content: "We decided on Hotel Avenida for Lisbon.",
+            role: "user", timestamp: Date(timeIntervalSince1970: 100), conversationId: main.id)
+        context.insert(mainMsg)
+
+        let trip = try ContinuousChatStore.createSideChat(title: "Trip Planning", in: context)
+        let tripMsg = ChatMessage(
+            content: "Check-in for Lisbon is Friday at 3 PM.",
+            role: "user", timestamp: Date(timeIntervalSince1970: 200), conversationId: trip.id)
+        context.insert(tripMsg)
+        let packing = try ContinuousChatStore.createSideChat(title: "Packing List", in: context)
+        try context.save()
+
+        let fromMain = try XCTUnwrap(ContinuousChatStore.crossChatContext(
+            excluding: trip, for: "What is my Lisbon hotel and budget?", in: context))
+        XCTAssertTrue(fromMain.contains("[Main chat]"))
+        XCTAssertTrue(fromMain.contains("Hotel Avenida"))
+        XCTAssertTrue(fromMain.contains("$1,800"))
+
+        let fromSibling = try XCTUnwrap(ContinuousChatStore.crossChatContext(
+            excluding: packing, for: "When is check-in for Lisbon?", in: context))
+        XCTAssertTrue(fromSibling.contains("[Side chat: Trip Planning]"))
+        XCTAssertTrue(fromSibling.contains("Friday at 3 PM"))
+
+        var capturedSystem = ""
+        var capturedUser = ""
+        let rag = RAGService(provider: ScriptedProvider { system, user in
+            capturedSystem = system
+            capturedUser = user
+            return "Consistent reply."
+        })
+        rag.configure(modelContext: context)
+
+        var reply = ""
+        for try await event in rag.streamResponse(
+            to: "Let's set the Lisbon budget to $2,500",
+            otherChatsContext: fromMain
+        ) {
+            if case .token(let delta) = event { reply += delta }
+        }
+        XCTAssertEqual(reply, "Consistent reply.")
+        XCTAssertTrue(capturedUser.contains("OTHER CHATS WITH YOU"))
+        XCTAssertTrue(capturedUser.contains("[Main chat]"))
+        XCTAssertTrue(capturedSystem.contains("flag the conflict"))
+
+        // Private cross-chat notes must not be mixed into live web search prompts.
+        capturedUser = ""
+        for try await _ in rag.streamResponse(
+            to: "Lisbon weather",
+            webResults: [WebSearchResult(title: "Forecast", url: URL(string: "https://example.com")!, snippet: "Sunny 22C")],
+            otherChatsContext: fromMain
+        ) {}
+        XCTAssertFalse(capturedUser.contains("OTHER CHATS WITH YOU"))
+        XCTAssertFalse(capturedUser.contains("$1,800"))
+    }
+
+    func testDeleteSideChatRemovesOnlyThatThreadAndProtectsMainChat() throws {
+        let db = try container(), context = db.mainContext
+        let main = try ContinuousChatStore.resume(in: context).0
+        let mainMsg = ChatMessage(content: "Keep main", role: "user", conversationId: main.id)
+        let sideA = try ContinuousChatStore.createSideChat(title: "Taxes", in: context)
+        let sideAMsg = ChatMessage(content: "Tax note", role: "user", conversationId: sideA.id)
+        let sideB = try ContinuousChatStore.createSideChat(title: "Fitness", in: context)
+        let sideBMsg = ChatMessage(content: "Workout plan", role: "user", conversationId: sideB.id)
+        let memory = AssistantRecord(kind: .memory, title: "Home", content: "Boston")
+        for item in [mainMsg, sideAMsg, sideBMsg] { context.insert(item) }
+        context.insert(memory)
+        try context.save()
+
+        try ContinuousChatStore.deleteSideChat(main, in: context)
+        XCTAssertFalse(main.isDeleted)
+        XCTAssertEqual(try ContinuousChatStore.resume(in: context).1.map(\.content), ["Keep main"])
+
+        try ContinuousChatStore.deleteSideChat(sideA, in: context)
+        XCTAssertEqual(try ContinuousChatStore.sideChats(in: context).map(\.title), ["Fitness"])
+        XCTAssertEqual(try ContinuousChatStore.resume(in: context).1.map(\.content), ["Keep main"])
+        XCTAssertEqual(try ContinuousChatStore.messages(for: sideB, in: context).map(\.content), ["Workout plan"])
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<AssistantRecord>()), 1)
+    }
+
+    func testSideChatSuggestedTitleAndRename() throws {
+        let db = try container(), context = db.mainContext
+        XCTAssertEqual(ContinuousChatStore.suggestedTitle(from: "   Plan   my Lisbon   summer   vacation  "), "Plan my Lisbon summer vacation")
+        XCTAssertEqual(ContinuousChatStore.suggestedTitle(from: "  \n "), ContinuousChatStore.defaultSideChatTitle)
+        let side = try ContinuousChatStore.createSideChat(title: "", in: context)
+        XCTAssertEqual(side.title, ContinuousChatStore.defaultSideChatTitle)
+        try ContinuousChatStore.renameConversation(side, title: "Lisbon Trip", in: context)
+        XCTAssertEqual(try ContinuousChatStore.sideChats(in: context).first?.title, "Lisbon Trip")
+        let main = try ContinuousChatStore.resume(in: context).0
+        try ContinuousChatStore.renameConversation(main, title: "Should Not Change", in: context)
+        XCTAssertNotEqual(main.title, "Should Not Change")
+    }
+
 }
 
 #if !targetEnvironment(simulator)

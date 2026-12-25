@@ -74,6 +74,17 @@ struct ChatView: View {
     @State private var isReadingSources = false
     @State private var isSearchingWeb = false
     @State private var showingSettings = false
+    @State private var sideChats: [Conversation] = []
+    @State private var showingChatDrawer = false
+    @State private var showingNewSideChatAlert = false
+    @State private var newSideChatTitle = ""
+    @State private var renameTargetChat: Conversation?
+    @State private var renameChatTitle = ""
+    @State private var deleteTargetChat: Conversation?
+
+    private var isViewingSideChat: Bool {
+        currentConversation?.isMainChat == false
+    }
     @State private var companionFeedback: FiboCompanionState?
     @State private var companionFeedbackTask: Task<Void, Never>?
     @State private var feedbackTargetMessage: ChatMessage?
@@ -95,7 +106,111 @@ struct ChatView: View {
 
     var body: some View {
         NavigationStack {
-            chatWithPresentations
+            chatWithSideChatAlerts
+                .blur(radius: showingChatDrawer ? 6 : 0)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: showingChatDrawer)
+                .overlay { sideChatDrawerOverlay }
+        }
+    }
+
+    private var chatWithSideChatAlerts: some View {
+        chatWithPresentations
+            .alert("New side chat", isPresented: $showingNewSideChatAlert) {
+                TextField("Topic (optional)", text: $newSideChatTitle)
+                Button("Create") {
+                    createAndOpenSideChat(title: newSideChatTitle)
+                    newSideChatTitle = ""
+                }
+                Button("Cancel", role: .cancel) {
+                    newSideChatTitle = ""
+                }
+            } message: {
+                Text("Organize a focused discussion. Fibo keeps memories, tasks, and context connected across all chats.")
+            }
+            .alert(
+                "Rename side chat",
+                isPresented: Binding(
+                    get: { renameTargetChat != nil },
+                    set: { if !$0 { renameTargetChat = nil } }
+                )
+            ) {
+                TextField("Side chat title", text: $renameChatTitle)
+                Button("Save") {
+                    if let target = renameTargetChat {
+                        renameSideChat(target, to: renameChatTitle)
+                    }
+                    renameTargetChat = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    renameTargetChat = nil
+                }
+            }
+            .confirmationDialog(
+                "Delete side chat?",
+                isPresented: Binding(
+                    get: { deleteTargetChat != nil },
+                    set: { if !$0 { deleteTargetChat = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let target = deleteTargetChat {
+                    Button("Delete \"\(target.title)\"", role: .destructive) {
+                        deleteSideChat(target)
+                        deleteTargetChat = nil
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    deleteTargetChat = nil
+                }
+            } message: {
+                Text("This removes messages in this side chat only. Your Main chat, memories, tasks, and files stay intact.")
+            }
+    }
+
+    @ViewBuilder
+    private var sideChatDrawerOverlay: some View {
+        if showingChatDrawer {
+            ZStack(alignment: .leading) {
+                Color.black.opacity(0.48)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                            showingChatDrawer = false
+                        }
+                    }
+
+                SideChatDrawerView(
+                    sideChats: sideChats,
+                    activeConversationID: currentConversation?.id,
+                    isMainActive: !isViewingSideChat,
+                    onSelectMain: {
+                        openMainChat()
+                    },
+                    onSelectSideChat: { chat in
+                        openSideChat(chat)
+                    },
+                    onNewSideChat: {
+                        newSideChatTitle = ""
+                        showingNewSideChatAlert = true
+                    },
+                    onRenameSideChat: { chat in
+                        renameChatTitle = chat.title
+                        renameTargetChat = chat
+                    },
+                    onDeleteSideChat: { chat in
+                        deleteTargetChat = chat
+                    },
+                    onClose: {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                            showingChatDrawer = false
+                        }
+                    }
+                )
+                .frame(maxWidth: 300)
+                .frame(maxHeight: .infinity)
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+            .zIndex(20)
         }
     }
 
@@ -150,9 +265,10 @@ struct ChatView: View {
             .navigationTitle("Fibo")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
-            .toolbar(showsInlineNavigation ? .hidden : .visible, for: .tabBar)
+            .toolbar((showsInlineNavigation || showingChatDrawer) ? .hidden : .visible, for: .tabBar)
             .toolbarBackground(.hidden, for: .tabBar)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: showsInlineNavigation)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: showingChatDrawer)
             .onAppear { isChatVisible = true; ragService.refreshReadiness(); restoreConversation() }
             .task(id: replyAwaitingFollowUps?.id) {
                 if let reply = replyAwaitingFollowUps { await generateFollowUps(for: reply) }
@@ -231,7 +347,17 @@ struct ChatView: View {
             if messages.isEmpty {
                 emptyStateView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay(alignment: .topTrailing) { settingsButton }
+                    .overlay(alignment: .top) {
+                        if isViewingSideChat {
+                            topHeaderOverlay
+                        } else {
+                            HStack {
+                                sidebarButton
+                                Spacer()
+                                settingsButton
+                            }
+                        }
+                    }
             } else {
                 messageListView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -240,7 +366,11 @@ struct ChatView: View {
         }
         .background(chatBackground)
         .simultaneousGesture(TapGesture().onEnded { showNavigation() })
-        .safeAreaInset(edge: .bottom, spacing: 0) { floatingBottomDock }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            floatingBottomDock
+                .opacity(showingChatDrawer ? 0 : 1)
+                .allowsHitTesting(!showingChatDrawer)
+        }
         .ignoresSafeArea(.container, edges: tuckComposerToBottom ? .bottom : [])
     }
 
@@ -281,6 +411,8 @@ struct ChatView: View {
         actions.reset()
         attachments = []
         currentConversation = nil
+        sideChats = []
+        showingChatDrawer = false
         messages = []
         streamingBlocks = []
         sourcePresentation = nil
@@ -329,11 +461,36 @@ struct ChatView: View {
     }
 
     private var topHeaderOverlay: some View {
-        ZStack(alignment: .trailing) {
+        ZStack {
             chatHeader.frame(maxWidth: .infinity)
-            settingsButton
+            HStack {
+                sidebarButton
+                Spacer()
+                settingsButton
+            }
         }
         .background(.clear)
+    }
+
+    private var sidebarButton: some View {
+        Button {
+            showNavigation()
+            refreshSideChats()
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                showingChatDrawer.toggle()
+            }
+        } label: {
+            Image(systemName: "sidebar.left")
+                .font(.body.weight(.medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 36, height: 36)
+                .modifier(FluidGlassModifier(shape: Circle()))
+        }
+        .accessibilityLabel("Chats")
+        .accessibilityHint("Open Main chat and side chats")
+        .accessibilityIdentifier("ChatSidebarButton")
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
     }
 
     private var floatingBottomDock: some View {
@@ -364,14 +521,27 @@ struct ChatView: View {
     // The capsule has its own row; the surrounding space remains transparent.
     private var chatHeader: some View {
         HStack(spacing: 8) {
-            FiboCompanion(state: companionState, isActive: isChatVisible && scenePhase == .active)
-            Text("Fibo")
-                .font(.subheadline.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("FiboChatTitle")
+            if isViewingSideChat {
+                Image(systemName: "bubble.left.and.bubble.right.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                Text(currentConversation?.title ?? ContinuousChatStore.defaultSideChatTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("FiboChatTitle")
+            } else {
+                FiboCompanion(state: companionState, isActive: isChatVisible && scenePhase == .active)
+                Text("Fibo")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("FiboChatTitle")
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
+        .frame(maxWidth: 230)
         .modifier(FluidGlassModifier(shape: Capsule()))
         .padding(.vertical, 10)
         .accessibilityElement(children: .contain)
@@ -382,51 +552,89 @@ struct ChatView: View {
     private var emptyStateView: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 26) {
-                Spacer(minLength: 28)
+                Spacer(minLength: isViewingSideChat ? 76 : 28)
 
-                FiboCompanion(
-                    state: companionState,
-                    isActive: isChatVisible && scenePhase == .active,
-                    diameter: 88)
+                if isViewingSideChat {
+                    VStack(spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill(palette.accent.opacity(0.14))
+                                .frame(width: 72, height: 72)
+                            Image(systemName: "bubble.left.and.bubble.right")
+                                .font(.system(size: 28, weight: .medium))
+                                .foregroundStyle(palette.accent)
+                        }
 
-                VStack(spacing: 8) {
-                    Text("Your Personal AI")
-                        .font(.title2.weight(.bold))
+                        Text(currentConversation?.title ?? ContinuousChatStore.defaultSideChatTitle)
+                            .font(.title2.weight(.bold))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
 
-                    Text(
-                        "Ask anything, summarize emails or files, save memories, or plan your day. Review and confirm changes right here in chat."
-                    )
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 36)
-                }
+                        Text("Focused discussion managed by the same Fibo assistant. Memories, tasks, and key context stay shared with Main chat.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 36)
 
-                // Suggested Questions
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("TRY ASKING")
-                        .font(.caption2.weight(.semibold))
+                        Button {
+                            openMainChat()
+                        } label: {
+                            Label("Back to Main chat", systemImage: "arrow.uturn.backward")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(palette.accent)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(palette.accent.opacity(0.11), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 4)
+                    }
+                    Spacer(minLength: 80)
+                } else {
+                    FiboCompanion(
+                        state: companionState,
+                        isActive: isChatVisible && scenePhase == .active,
+                        diameter: 88)
+
+                    VStack(spacing: 8) {
+                        Text("Your Personal AI")
+                            .font(.title2.weight(.bold))
+
+                        Text(
+                            "Ask anything, summarize emails or files, save memories, or plan your day. Review and confirm changes right here in chat."
+                        )
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 4)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 36)
+                    }
 
-                    LazyVGrid(
-                        columns: [
-                            GridItem(.flexible()),
-                            GridItem(.flexible()),
-                        ], spacing: 10
-                    ) {
-                        ForEach(SuggestedQuestion.defaults.prefix(6)) { question in
-                            SuggestedQuestionCard(question: question) {
-                                inputText = question.question
-                                sendMessage()
+                    // Suggested Questions
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("TRY ASKING")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+
+                        LazyVGrid(
+                            columns: [
+                                GridItem(.flexible()),
+                                GridItem(.flexible()),
+                            ], spacing: 10
+                        ) {
+                            ForEach(SuggestedQuestion.defaults.prefix(6)) { question in
+                                SuggestedQuestionCard(question: question) {
+                                    inputText = question.question
+                                    sendMessage()
+                                }
                             }
                         }
                     }
-                }
-                .frame(maxWidth: 520)
-                .padding(.horizontal, 20)
+                    .frame(maxWidth: 520)
+                    .padding(.horizontal, 20)
 
-                Spacer(minLength: 80)
+                    Spacer(minLength: 80)
+                }
             }
             .frame(maxWidth: .infinity)
         }
@@ -889,7 +1097,15 @@ struct ChatView: View {
         showNavigation()
 
         // Conversation history (prior turns) before we append the new message.
-        let conversationSummary = ConversationMemoryAgent.summary(for: currentConversation, before: messages[...])
+        let activeConversation = currentConversation!
+        if !activeConversation.isMainChat,
+           messages.isEmpty,
+           activeConversation.title == ContinuousChatStore.defaultSideChatTitle {
+            activeConversation.title = ContinuousChatStore.suggestedTitle(from: userMessage)
+        }
+        let conversationSummary = ConversationMemoryAgent.summary(for: activeConversation, before: messages[...])
+        let otherChatsContext = (try? ContinuousChatStore.crossChatContext(
+            excluding: activeConversation, for: userMessage, in: modelContext))
         let history: [(role: String, content: String)] =
             messages
             .suffix(ConversationMemoryAgent.recentLimit)
@@ -899,7 +1115,7 @@ struct ChatView: View {
         let userChatMessage = ChatMessage(
             content: userMessage,
             role: MessageRole.user.rawValue,
-            conversationId: currentConversation!.id
+            conversationId: activeConversation.id
         )
         modelContext.insert(userChatMessage)
         userChatMessage.contextData = try? JSONEncoder().encode(sentAttachments.map {
@@ -917,7 +1133,8 @@ struct ChatView: View {
         }
 
         if !sentAttachments.isEmpty || isDirectEmailLookup { actions.reset() }
-        let conversationID = currentConversation!.id
+        let conversationID = activeConversation.id
+        refreshSideChats()
         streamAssistantReply(
             for: userMessage,
             conversationID: conversationID,
@@ -926,6 +1143,7 @@ struct ChatView: View {
             isLocalReminder: isLocalReminder,
             answersPreviousReply: answersPreviousReply,
             conversationSummary: conversationSummary,
+            otherChatsContext: otherChatsContext,
             actionContext: actionContext)
     }
 
@@ -939,6 +1157,7 @@ struct ChatView: View {
         allowChatActions: Bool = true,
         answersPreviousReply: Bool = false,
         conversationSummary: String? = nil,
+        otherChatsContext: String? = nil,
         actionContext: ActionSourceContext? = nil,
         replacing targetMessage: ChatMessage? = nil,
         insertIndex: Int? = nil
@@ -983,6 +1202,7 @@ struct ChatView: View {
                     isLocalReminder: isLocalReminder, styleAdjustment: styleAdjustment,
                     allowChatActions: allowChatActions, answersPreviousReply: answersPreviousReply,
                     conversationSummary: conversationSummary,
+                    otherChatsContext: otherChatsContext,
                     actionContext: actionContext
                 ) { event in
                     guard activeResponseRunID == runID else { return }
@@ -1150,17 +1370,97 @@ struct ChatView: View {
             currentConversation = nil
             messages = []
         }
+        refreshSideChats()
         guard currentConversation == nil, !isLoading else { return }
         do {
             let restored = try ContinuousChatStore.resume(in: modelContext)
-            currentConversation = restored.0
-            messages = restored.1
-            let ids = restored.0.activeAttachmentIDs ?? restored.1.last(where: { $0.isUser }).map { AssistantStore.references(for: $0).map(\.documentId) } ?? []
-            let documents = try modelContext.fetch(FetchDescriptor<DriveDocument>())
-            let excluded = AssistantStore.excludedIDs(in: modelContext)
-            attachments = Array(ids.prefix(4)).compactMap { id in documents.first { $0.fileId == id && !excluded.contains(id) } }
+            applyConversation(restored.0, messages: restored.1)
         } catch {
             reportCompanionError("I couldn't open your saved chat. Please try again.")
+        }
+    }
+
+    private func refreshSideChats() {
+        sideChats = (try? ContinuousChatStore.sideChats(in: modelContext)) ?? []
+    }
+
+    private func applyConversation(_ conversation: Conversation, messages loaded: [ChatMessage]) {
+        currentConversation = conversation
+        messages = loaded
+        let ids = conversation.activeAttachmentIDs ?? loaded.last(where: { $0.isUser }).map { AssistantStore.references(for: $0).map(\.documentId) } ?? []
+        let documents = (try? modelContext.fetch(FetchDescriptor<DriveDocument>())) ?? []
+        let excluded = AssistantStore.excludedIDs(in: modelContext)
+        attachments = Array(ids.prefix(4)).compactMap { id in documents.first { $0.fileId == id && !excluded.contains(id) } }
+    }
+
+    private func switchToConversation(_ target: Conversation, messages loaded: [ChatMessage]) {
+        if isLoading || followUpGeneration != nil {
+            stopGeneration()
+        }
+        voiceDraftPrefix = nil
+        speechRecognition.stopRecording(finalize: false)
+        actions.reset()
+        streamingBlocks = []
+        sourcePresentation = nil
+        nativeActionPresentation = nil
+        applyConversation(target, messages: loaded)
+        refreshSideChats()
+        showNavigation()
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+            showingChatDrawer = false
+        }
+    }
+
+    private func openMainChat() {
+        do {
+            let restored = try ContinuousChatStore.resume(in: modelContext)
+            switchToConversation(restored.0, messages: restored.1)
+        } catch {
+            reportCompanionError("I couldn't open Main chat. Please try again.")
+        }
+    }
+
+    private func openSideChat(_ conversation: Conversation) {
+        guard !conversation.isDeleted else {
+            openMainChat()
+            return
+        }
+        do {
+            let loaded = try ContinuousChatStore.messages(for: conversation, in: modelContext)
+            switchToConversation(conversation, messages: loaded)
+        } catch {
+            reportCompanionError("I couldn't open that side chat. Please try again.")
+        }
+    }
+
+    private func createAndOpenSideChat(title: String) {
+        do {
+            let created = try ContinuousChatStore.createSideChat(title: title, in: modelContext)
+            switchToConversation(created, messages: [])
+        } catch {
+            reportCompanionError("I couldn't create a side chat. Please try again.")
+        }
+    }
+
+    private func renameSideChat(_ conversation: Conversation, to title: String) {
+        do {
+            try ContinuousChatStore.renameConversation(conversation, title: title, in: modelContext)
+            refreshSideChats()
+        } catch {
+            reportCompanionError("I couldn't rename that side chat. Please try again.")
+        }
+    }
+
+    private func deleteSideChat(_ conversation: Conversation) {
+        let wasActive = currentConversation?.id == conversation.id
+        do {
+            try ContinuousChatStore.deleteSideChat(conversation, in: modelContext)
+            refreshSideChats()
+            if wasActive {
+                openMainChat()
+            }
+        } catch {
+            reportCompanionError("I couldn't delete that side chat. Please try again.")
         }
     }
 
@@ -1296,6 +1596,9 @@ struct ChatView: View {
         }
         let attachmentIDs = retryingReminder || isDirectEmailLookup ? [] : AssistantStore.references(for: messages[userIndex]).map(\.documentId)
         let conversationSummary = ConversationMemoryAgent.summary(for: currentConversation, before: messages[..<userIndex])
+        let otherChatsContext = currentConversation.flatMap {
+            try? ContinuousChatStore.crossChatContext(excluding: $0, for: userMessage, in: modelContext)
+        }
         let history: [(role: String, content: String)] = messages[..<userIndex]
             .suffix(ConversationMemoryAgent.recentLimit)
             .map { (role: $0.role, content: $0.content) }
@@ -1310,6 +1613,7 @@ struct ChatView: View {
             styleAdjustment: adjustment,
             allowChatActions: retryingReminder,
             conversationSummary: conversationSummary,
+            otherChatsContext: otherChatsContext,
             replacing: assistantMessage,
             insertIndex: assistantIndex)
     }
@@ -2603,4 +2907,212 @@ struct ContextView: View {
 #Preview {
     ChatView()
         .modelContainer(for: [ChatMessage.self, Conversation.self], inMemory: true)
+}
+
+// MARK: - Side Chat Drawer
+private struct SideChatDrawerView: View {
+    @Environment(\.fiboPalette) private var palette
+    let sideChats: [Conversation]
+    let activeConversationID: UUID?
+    let isMainActive: Bool
+    let onSelectMain: () -> Void
+    let onSelectSideChat: (Conversation) -> Void
+    let onNewSideChat: () -> Void
+    let onRenameSideChat: (Conversation) -> Void
+    let onDeleteSideChat: (Conversation) -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Chats")
+                    .font(.headline.weight(.semibold))
+                Spacer()
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 30)
+                        .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close chats")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+
+            Button(action: onSelectMain) {
+                HStack(spacing: 10) {
+                    Image(systemName: "bubble.left.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(isMainActive ? palette.accent : .secondary)
+                    Text("Main chat")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    if isMainActive {
+                        Image(systemName: "checkmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(palette.accent)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .background(
+                    isMainActive ? Color(uiColor: .tertiarySystemBackground) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 14)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14)
+                        .strokeBorder(isMainActive ? palette.accent.opacity(0.28) : Color.clear, lineWidth: 0.8)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("MainChatDrawerRow")
+            .padding(.horizontal, 12)
+
+            HStack {
+                Text("Side chats")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(action: onNewSideChat) {
+                    Image(systemName: "plus")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(palette.accent)
+                        .frame(width: 28, height: 28)
+                        .background(palette.accent.opacity(0.12), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("New side chat")
+                .accessibilityIdentifier("NewSideChatButton")
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 6)
+
+            if sideChats.isEmpty {
+                VStack(spacing: 12) {
+                    Spacer()
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.system(size: 32, weight: .regular))
+                        .foregroundStyle(.secondary)
+                    Text("Create a focused thread")
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("Spin up a separate thread for a project, trip, or plan. Fibo keeps your memories and decisions aligned with Main chat.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 18)
+                    Button(action: onNewSideChat) {
+                        Label("New side chat", systemImage: "plus")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(palette.fill, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(sideChats, id: \.id) { chat in
+                            let isActive = activeConversationID == chat.id && !isMainActive
+                            HStack(spacing: 8) {
+                                Button {
+                                    onSelectSideChat(chat)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "bubble.left.and.text.bubble.right")
+                                            .font(.subheadline)
+                                            .foregroundStyle(isActive ? palette.accent : .secondary)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(chat.title)
+                                                .font(.subheadline.weight(isActive ? .semibold : .medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text(chat.updatedAt.formatted(.relative(presentation: .named)))
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("SideChatRow-\(chat.title)")
+
+                                Menu {
+                                    Button("Rename", systemImage: "pencil") {
+                                        onRenameSideChat(chat)
+                                    }
+                                    Button("Delete", systemImage: "trash", role: .destructive) {
+                                        onDeleteSideChat(chat)
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 28, height: 28)
+                                        .contentShape(Rectangle())
+                                }
+                                .accessibilityLabel("Options for \(chat.title)")
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background(
+                                isActive ? Color(uiColor: .tertiarySystemBackground) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 12)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .strokeBorder(isActive ? palette.accent.opacity(0.28) : Color.clear, lineWidth: 0.8)
+                            )
+                            .contextMenu {
+                                Button("Rename", systemImage: "pencil") {
+                                    onRenameSideChat(chat)
+                                }
+                                Button("Delete", systemImage: "trash", role: .destructive) {
+                                    onDeleteSideChat(chat)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                }
+            }
+
+            Divider().padding(.horizontal, 16)
+
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.caption)
+                    .foregroundStyle(palette.accent)
+                    .padding(.top, 2)
+                Text("Same Fibo assistant across Main chat and side chats — memories, tasks, and key context stay connected.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background {
+            Color(uiColor: .secondarySystemGroupedBackground)
+                .ignoresSafeArea(.container, edges: .vertical)
+        }
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(width: 0.5)
+                .ignoresSafeArea(.container, edges: .vertical)
+        }
+        .shadow(color: .black.opacity(0.22), radius: 18, x: 4, y: 0)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("SideChatDrawer")
+    }
 }

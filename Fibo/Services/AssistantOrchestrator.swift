@@ -45,6 +45,7 @@ struct AssistantOrchestrator {
         isLocalReminder: Bool = false, styleAdjustment: String? = nil,
         allowChatActions: Bool = true, answersPreviousReply: Bool = false,
         conversationSummary: String? = nil,
+        otherChatsContext: String? = nil,
         actionContext: ActionSourceContext? = nil,
         onEvent: (Event) -> Void
     ) async throws -> Outcome {
@@ -83,6 +84,7 @@ struct AssistantOrchestrator {
             sources.hasPrivateSource || turn.route == .retrieve && !turn.explicitSearch)))
         try await AnswerAgent.respond(to: turn, sources: sources, research: research,
                                       styleAdjustment: styleAdjustment, conversationSummary: conversationSummary,
+                                      otherChatsContext: otherChatsContext,
                                       rag: rag, onEvent: onEvent)
         return .finished
     }
@@ -225,7 +227,8 @@ private enum PublicResearchAgent {
 private enum AnswerAgent {
     static func respond(
         to turn: AssistantTurn, sources: PrivateSourceAgent.Plan,
-        research: PublicResearchAgent.Result, styleAdjustment: String?, conversationSummary: String?, rag: RAGService,
+        research: PublicResearchAgent.Result, styleAdjustment: String?, conversationSummary: String?,
+        otherChatsContext: String? = nil, rag: RAGService,
         onEvent: (AssistantOrchestrator.Event) -> Void
     ) async throws {
         for try await event in rag.streamResponse(
@@ -233,7 +236,8 @@ private enum AnswerAgent {
             webResults: research.excerpts, styleAdjustment: styleAdjustment,
             gmailRequest: sources.gmail, driveRequest: sources.drive,
             answersPreviousReply: sources.usesPreviousReply, prefersLocalExplanation: research.prefersLocalExplanation,
-            conversationSummary: conversationSummary
+            conversationSummary: conversationSummary,
+            otherChatsContext: otherChatsContext
         ) {
             try Task.checkCancellation()
             switch event {

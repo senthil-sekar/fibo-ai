@@ -810,4 +810,43 @@ final class FiboUITests: XCTestCase {
         XCTAssertTrue(landingCompanion.waitForExistence(timeout: 5))
     }
 
+    func testSideChatDrawerCreatesSwitchesAndReturnsToMainChat() {
+        let app = launchLocalApp()
+        let sidebarButton = app.buttons["ChatSidebarButton"]
+        XCTAssertTrue(sidebarButton.waitForExistence(timeout: 10))
+        sidebarButton.tap()
+
+        XCTAssertTrue(app.otherElements["SideChatDrawer"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["MainChatDrawerRow"].exists)
+        let topic = "Trip \(UUID().uuidString.prefix(5))"
+
+        app.buttons["NewSideChatButton"].tap()
+        let topicField = app.textFields["Topic (optional)"]
+        XCTAssertTrue(topicField.waitForExistence(timeout: 5))
+        topicField.tap()
+        topicField.typeText(topic)
+        app.buttons["Create"].tap()
+
+        XCTAssertTrue(app.staticTexts[topic].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Back to Main chat"].exists)
+
+        sidebarButton.tap()
+        let topicRow = app.buttons["SideChatRow-\(topic)"]
+        XCTAssertTrue(topicRow.waitForExistence(timeout: 5))
+
+        app.buttons["MainChatDrawerRow"].tap()
+        let returnedToMain = app.staticTexts["Your Personal AI"].waitForExistence(timeout: 5)
+            || app.staticTexts["Fibo"].exists
+        XCTAssertTrue(returnedToMain)
+        XCTAssertFalse(app.buttons["Back to Main chat"].exists)
+
+        // Clean up the created side chat via its menu and verify deletion.
+        sidebarButton.tap()
+        XCTAssertTrue(topicRow.waitForExistence(timeout: 5))
+        app.buttons["Options for \(topic)"].tap()
+        app.buttons["Delete"].tap()
+        app.buttons["Delete \"\(topic)\""].tap()
+        XCTAssertFalse(topicRow.waitForExistence(timeout: 3))
+    }
+
 }

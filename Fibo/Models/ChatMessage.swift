@@ -83,6 +83,11 @@ final class Conversation {
     var summary: String?
     var summaryThroughMessageID: UUID?
     var activeAttachmentIDs: [String]? = nil
+    var isSideChat: Bool? = nil
+
+    var isMainChat: Bool {
+        isSideChat != true
+    }
     
     init(
         id: UUID = UUID(),
@@ -92,7 +97,8 @@ final class Conversation {
         isPinned: Bool = false,
         summary: String? = nil,
         summaryThroughMessageID: UUID? = nil,
-        activeAttachmentIDs: [String]? = nil
+        activeAttachmentIDs: [String]? = nil,
+        isSideChat: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -102,20 +108,34 @@ final class Conversation {
         self.summary = summary
         self.summaryThroughMessageID = summaryThroughMessageID
         self.activeAttachmentIDs = activeAttachmentIDs
+        self.isSideChat = isSideChat
     }
 }
 
-/// Consolidates older sessions without removing any message, feedback or source snapshot.
-/// All future turns use the same conversation ID, including after restoring a backup.
+/// Consolidates older main-chat sessions without removing any message, feedback or source snapshot.
+/// Side chats stay separate threads managed by the same assistant with shared cross-chat recall.
 @MainActor
 enum ContinuousChatStore {
+    static let defaultSideChatTitle = "New side chat"
+    private static let crossChatMaxCharacters = 900
+    private static let crossChatStopWords: Set<String> = [
+        "the", "and", "for", "with", "that", "this", "from", "have", "what", "when", "where",
+        "which", "about", "your", "mine", "just", "like", "into", "want", "need", "help",
+        "can", "could", "would", "should", "will", "please", "also", "more", "some", "any",
+        "are", "was", "were", "has", "had", "did", "does", "not", "but", "our", "you", "fibo",
+    ]
+
     static func resume(in context: ModelContext) throws -> (Conversation, [ChatMessage]) {
-        let conversations = try context.fetch(FetchDescriptor<Conversation>(
+        let allConversations = try context.fetch(FetchDescriptor<Conversation>(
             sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]))
-        let messages = try context.fetch(FetchDescriptor<ChatMessage>(
+        let conversations = allConversations.filter(\.isMainChat)
+        let sideChatIDs = Set(allConversations.filter { !$0.isMainChat }.map(\.id))
+        let allMessages = try context.fetch(FetchDescriptor<ChatMessage>(
             sortBy: [SortDescriptor(\.timestamp)]))
-        let conversation = conversations.first ?? Conversation(title: "Fibo")
+        let messages = allMessages.filter { !sideChatIDs.contains($0.conversationId) }
+        let conversation = conversations.first ?? Conversation(title: "Fibo", isSideChat: false)
         if conversations.isEmpty { context.insert(conversation) }
+        if conversation.isSideChat == nil { conversation.isSideChat = false }
         if messages.contains(where: { $0.conversationId != conversation.id })
             || conversation.summaryThroughMessageID.map({ id in !messages.contains(where: { $0.id == id }) }) == true {
             conversation.summary = nil
@@ -129,6 +149,149 @@ enum ContinuousChatStore {
         do { if context.hasChanges { try context.save() } }
         catch { context.rollback(); throw error }
         return (conversation, messages)
+    }
+
+    static func sideChats(in context: ModelContext) throws -> [Conversation] {
+        let all = try context.fetch(FetchDescriptor<Conversation>(
+            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]))
+        return all.filter { !$0.isMainChat && !$0.isDeleted }
+    }
+
+    static func messages(for conversation: Conversation, in context: ModelContext) throws -> [ChatMessage] {
+        let targetID = conversation.id
+        let all = try context.fetch(FetchDescriptor<ChatMessage>(
+            predicate: #Predicate<ChatMessage> { $0.conversationId == targetID },
+            sortBy: [SortDescriptor(\.timestamp)]))
+        return all.filter { !$0.isDetachedFromStore }
+    }
+
+    static func createSideChat(title: String = "", in context: ModelContext) throws -> Conversation {
+        let cleaned = normalizedTitle(title, fallback: defaultSideChatTitle)
+        let conversation = Conversation(title: cleaned, isSideChat: true)
+        context.insert(conversation)
+        do { try context.save() }
+        catch { context.rollback(); throw error }
+        return conversation
+    }
+
+    static func renameConversation(_ conversation: Conversation, title: String, in context: ModelContext) throws {
+        guard !conversation.isMainChat else { return }
+        let cleaned = normalizedTitle(title, fallback: defaultSideChatTitle)
+        conversation.title = cleaned
+        conversation.updatedAt = Date()
+        do { try context.save() }
+        catch { context.rollback(); throw error }
+    }
+
+    static func deleteSideChat(_ conversation: Conversation, in context: ModelContext) throws {
+        guard !conversation.isMainChat else { return }
+        let targetID = conversation.id
+        let existing = try context.fetch(FetchDescriptor<ChatMessage>(
+            predicate: #Predicate<ChatMessage> { $0.conversationId == targetID }))
+        for message in existing { context.delete(message) }
+        context.delete(conversation)
+        do { try context.save() }
+        catch { context.rollback(); throw error }
+    }
+
+    static func suggestedTitle(from firstMessage: String) -> String {
+        let singleLine = firstMessage
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !singleLine.isEmpty else { return defaultSideChatTitle }
+        let words = singleLine.split(separator: " ").prefix(6).joined(separator: " ")
+        let clipped = words.count > 36 ? String(words.prefix(35)).trimmingCharacters(in: .whitespaces) + "…" : words
+        return clipped.isEmpty ? defaultSideChatTitle : clipped
+    }
+
+    /// Surfaces compact, attributed notes and matching recent turns from other chats
+    /// (Main chat and sibling Side chats) so one AI agent stays consistent without silos.
+    static func crossChatContext(
+        excluding activeConversation: Conversation,
+        for query: String,
+        in context: ModelContext
+    ) throws -> String? {
+        let allConversations = try context.fetch(FetchDescriptor<Conversation>(
+            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]))
+        let others = allConversations.filter { $0.id != activeConversation.id && !$0.isDeleted }
+        guard !others.isEmpty else { return nil }
+
+        let queryTokens = Set(ConversationRouter.normalizedTokens(query))
+            .filter { $0.count >= 3 && !crossChatStopWords.contains($0) }
+        let allMessages = try context.fetch(FetchDescriptor<ChatMessage>(
+            sortBy: [SortDescriptor(\.timestamp, order: .reverse)]))
+
+        let isGlobalCheck = !queryTokens.isDisjoint(with: [
+            "main", "side", "other", "conflict", "conflicts", "earlier", "decided", "agreed", "chat", "chats",
+        ])
+
+        var snippets: [(score: Int, updated: Date, line: String)] = []
+        for other in others.prefix(8) {
+            let label = other.isMainChat ? "Main chat" : "Side chat: \(other.title)"
+            var bestScore = 0
+            var excerptParts: [String] = []
+
+            if let summary = other.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+                let summaryTokens = Set(ConversationRouter.normalizedTokens(summary))
+                let overlap = queryTokens.intersection(summaryTokens).count
+                if overlap > 0 || isGlobalCheck {
+                    bestScore += overlap * 3 + (isGlobalCheck ? 1 : 0)
+                    excerptParts.append(String(summary.prefix(240)))
+                }
+            }
+
+            let threadMessages = allMessages
+                .filter { $0.conversationId == other.id && !$0.isDetachedFromStore }
+                .prefix(20)
+            var matchedTurns: [String] = []
+            for message in threadMessages {
+                let text = message.content
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                let msgTokens = Set(ConversationRouter.normalizedTokens(text))
+                let overlap = queryTokens.intersection(msgTokens).count
+                let shouldInclude = overlap > 0 || (isGlobalCheck && matchedTurns.isEmpty)
+                if shouldInclude {
+                    bestScore += overlap * 2
+                    let speaker = message.isUser ? "User" : "Fibo"
+                    matchedTurns.append("\(speaker): \(String(text.prefix(160)))")
+                    if matchedTurns.count >= 2 { break }
+                }
+            }
+            if !matchedTurns.isEmpty {
+                excerptParts.append(matchedTurns.reversed().joined(separator: " | "))
+            }
+
+            guard !excerptParts.isEmpty else { continue }
+            // Keep one compact line per relevant conversation.
+            let line = "[\(label)] \(excerptParts.joined(separator: " — "))"
+            snippets.append((bestScore, other.updatedAt, line))
+        }
+
+        guard !snippets.isEmpty else { return nil }
+        let ordered = snippets.sorted { lhs, rhs in
+            lhs.score != rhs.score ? lhs.score > rhs.score : lhs.updated > rhs.updated
+        }
+        var total = 0
+        var selected: [String] = []
+        for item in ordered {
+            let line = String(item.line.prefix(340))
+            if total + line.count + 1 > crossChatMaxCharacters && !selected.isEmpty { break }
+            selected.append(line)
+            total += line.count + 1
+        }
+        return selected.isEmpty ? nil : selected.joined(separator: "\n")
+    }
+
+    private static func normalizedTitle(_ raw: String, fallback: String) -> String {
+        let trimmed = raw
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !trimmed.isEmpty else { return fallback }
+        return String(trimmed.prefix(48))
     }
 }
 

@@ -146,6 +146,7 @@ enum BackupService {
                         "pinned": c.isPinned, "summary": c.summary ?? NSNull() as Any,
                         "summaryThroughMessage": c.summaryThroughMessageID?.uuidString ?? NSNull() as Any,
                         "activeAttachments": c.activeAttachmentIDs ?? NSNull() as Any,
+                        "isSideChat": c.isSideChat ?? false,
                     ]))
         }
         for m in try context.fetch(FetchDescriptor<ChatMessage>()) {
@@ -303,7 +304,8 @@ enum BackupService {
                         updatedAt: f.date("updated") ?? Date(),
                         isPinned: f.bool("pinned"), summary: f["summary"] as? String,
                         summaryThroughMessageID: (f["summaryThroughMessage"] as? String).flatMap(UUID.init(uuidString:)),
-                        activeAttachmentIDs: f["activeAttachments"] as? [String]))
+                        activeAttachmentIDs: f["activeAttachments"] as? [String],
+                        isSideChat: f["isSideChat"] as? Bool))
             case "message":
                 let m = ChatMessage(
                     id: id, content: try f.required("content"), role: f.string("role"),
