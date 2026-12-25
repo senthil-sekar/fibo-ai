@@ -3505,6 +3505,147 @@ final class AssistantTests: XCTestCase {
         XCTAssertNotEqual(main.title, "Should Not Change")
     }
 
+    func testActionAuditRecordsAndUndoesCreatedSnoozedAndCompletedRecords() async throws {
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("audit-\(UUID().uuidString).json")
+        ActionAuditStore.customStorageURL = tempURL
+        defer {
+            ActionAuditStore.clear()
+            ActionAuditStore.customStorageURL = nil
+        }
+
+        let db = try container(), context = db.mainContext
+        let task = AssistantRecord(kind: .task, title: "Pay water bill", content: "Utility payment")
+        task.dueDate = Date(timeIntervalSinceNow: -3600)
+        task.isConfirmed = true
+        context.insert(task)
+        try await AssistantStore.save(task, in: context)
+
+        let createdEntry = try XCTUnwrap(ActionAuditStore.entries().first)
+        XCTAssertEqual(createdEntry.operation, .created)
+        XCTAssertTrue(createdEntry.canUndo)
+
+        // Snooze and undo snooze
+        let originalDue = task.dueDate
+        try await DailyBriefService.snooze(task, days: 1, in: context)
+        let snoozeEntry = try XCTUnwrap(ActionAuditStore.entries().first)
+        XCTAssertEqual(snoozeEntry.operation, .snoozed)
+        XCTAssertNotEqual(task.dueDate, originalDue)
+        let didUndoSnooze = try await ActionAuditStore.undo(entryID: snoozeEntry.id, in: context)
+        XCTAssertTrue(didUndoSnooze)
+        XCTAssertEqual(try XCTUnwrap(task.dueDate).timeIntervalSince1970, try XCTUnwrap(originalDue).timeIntervalSince1970, accuracy: 0.001)
+
+        // Complete and undo completion
+        try await DailyBriefService.complete(task, in: context)
+        XCTAssertTrue(task.isCompleted)
+        let completeEntry = try XCTUnwrap(ActionAuditStore.entries().first)
+        XCTAssertEqual(completeEntry.operation, .completed)
+        let didUndoComplete = try await ActionAuditStore.undo(entryID: completeEntry.id, in: context)
+        XCTAssertTrue(didUndoComplete)
+        XCTAssertFalse(task.isCompleted)
+
+        // Undo creation deletes record
+        let didUndoCreate = try await ActionAuditStore.undo(entryID: createdEntry.id, in: context)
+        XCTAssertTrue(didUndoCreate)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<AssistantRecord>()), 0)
+    }
+
+    func testConflictRadarFlagsScheduleBudgetReceiptAndOpenLoopConflicts() throws {
+        let db = try container(), context = db.mainContext
+        let base = Date().addingTimeInterval(3600)
+        let t1 = AssistantRecord(kind: .task, title: "Dentist", content: "Checkup")
+        t1.dueDate = base
+        let t2 = AssistantRecord(kind: .task, title: "Nubank call", content: "Interview")
+        t2.dueDate = base.addingTimeInterval(20 * 60)
+        context.insert(t1)
+        context.insert(t2)
+
+        let main = try ContinuousChatStore.resume(in: context).0
+        let side = try ContinuousChatStore.createSideChat(title: "Trip Planning", in: context)
+        context.insert(ChatMessage(
+            content: "My Lisbon budget cap is $1,800.",
+            role: "user", timestamp: Date().addingTimeInterval(-10 * 3600), conversationId: side.id))
+        context.insert(ChatMessage(
+            content: "The Lisbon flight booked at $2,200.",
+            role: "user", timestamp: Date().addingTimeInterval(-2 * 3600), conversationId: main.id))
+        context.insert(ChatMessage(
+            content: "I need to reply to Maya about the lease renewal.",
+            role: "user", timestamp: Date().addingTimeInterval(-12 * 3600), conversationId: main.id))
+
+        let email = EmailMessage(
+            messageId: "m-lisbon", subject: "Lisbon hotel confirmation",
+            from: "hotel@example.com", to: [], body: "Order receipt total $2,050 charged today.", date: Date())
+        context.insert(email)
+        try context.save()
+
+        let findings = ConflictRadarService.scan(in: context)
+        XCTAssertTrue(findings.contains { $0.kind == .scheduleConflict })
+        XCTAssertTrue(findings.contains { $0.kind == .budgetConflict && $0.title == "Cross-chat budget conflict" })
+        XCTAssertTrue(findings.contains { $0.kind == .budgetConflict && $0.title == "Receipt exceeds chat budget" })
+        XCTAssertTrue(findings.contains { $0.kind == .openLoop && $0.detail.contains("Maya") })
+
+        let draftWarning = try XCTUnwrap(ConflictRadarService.checkDraft(
+            "Let's spend $2,400 on Lisbon accommodation", activeConversationID: main.id, in: context))
+        XCTAssertEqual(draftWarning.kind, .budgetConflict)
+        XCTAssertNil(ConflictRadarService.checkDraft(
+            "Let's spend $900 on Lisbon accommodation", activeConversationID: main.id, in: context))
+    }
+
+    func testLifeTrackersClassifyAndRespectExcludedSources() throws {
+        let db = try container(), context = db.mainContext
+        context.insert(EmailMessage(
+            messageId: "bill-1", subject: "Electric Bill Statement",
+            from: "billing@power.example", to: [], body: "Payment due $142.50 next week", date: Date()))
+        context.insert(EmailMessage(
+            messageId: "trip-1", subject: "Flight Itinerary",
+            from: "air@example.com", to: [], body: "Flight departs Friday, check-in open.", date: Date()))
+        context.insert(EmailMessage(
+            messageId: "ship-1", subject: "Package Shipped",
+            from: "ups@example.com", to: [], body: "Tracking 1Z999 out for delivery.", date: Date()))
+        let passportDoc = DriveDocument(
+            fileId: "doc-pass", name: "Passport.pdf", mimeType: "application/pdf",
+            size: 100, modifiedTime: Date())
+        passportDoc.extractedText = "Passport expires March 2027"
+        context.insert(passportDoc)
+        let excluded = AssistantRecord(kind: .activity, title: "Excluded", content: "email:bill-1")
+        excluded.kind = "excluded"
+        context.insert(excluded)
+        try context.save()
+
+        let tracked = LifeTrackerService.extract(in: context)
+        XCTAssertFalse(tracked.contains { $0.title == "Electric Bill Statement" })
+        XCTAssertTrue(tracked.contains { $0.category == .trips })
+        XCTAssertTrue(tracked.contains { $0.category == .deliveries })
+        XCTAssertTrue(tracked.contains { $0.category == .expirations })
+    }
+
+    func testDailyBriefWidgetSnapshotAndDeepLinks() throws {
+        let suiteName = "group.com.fibo.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let db = try container(), context = db.mainContext
+        let task = AssistantRecord(kind: .task, title: "Submit taxes", content: "Annual return")
+        task.dueDate = Date().addingTimeInterval(-1800)
+        context.insert(task)
+        try context.save()
+
+        let brief = DailyBriefService.build(in: context)
+        XCTAssertEqual(brief.dueTasks.count, 1)
+        XCTAssertTrue(brief.spokenSummary.contains("Submit taxes"))
+
+        WidgetSnapshotStore.update(from: brief, defaults: defaults)
+        let loaded = WidgetSnapshotStore.load(defaults: defaults)
+        XCTAssertEqual(loaded.dueCount, 1)
+        XCTAssertTrue(loaded.topItems.contains("Submit taxes"))
+
+        XCTAssertEqual(FiboDeepLink(url: URL(string: "fibo://chat")!), .chat)
+        XCTAssertEqual(FiboDeepLink(url: URL(string: "fibo://today")!), .today)
+        XCTAssertEqual(FiboDeepLink(url: URL(string: "fibo://trackers")!), .trackers)
+        XCTAssertEqual(FiboDeepLink(url: URL(string: "fibo://history")!), .history)
+        XCTAssertEqual(FiboDeepLink(url: URL(string: "fibo://ask?prompt=Plan%20my%20day")!), .ask("Plan my day"))
+        XCTAssertNil(FiboDeepLink(url: URL(string: "https://example.com")!))
+    }
+
 }
 
 #if !targetEnvironment(simulator)

@@ -834,6 +834,18 @@ struct SettingsView: View {
             }
             .buttonStyle(.plain)
 
+            NavigationLink {
+                ActionHistoryView()
+            } label: {
+                SettingsCardRow(
+                    icon: "clock.arrow.circlepath",
+                    title: "Action History",
+                    subtitle: "Review changes Fibo made with one-tap undo",
+                    palette: palette
+                )
+            }
+            .buttonStyle(.plain)
+
             SettingsCardContainer {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 12) {

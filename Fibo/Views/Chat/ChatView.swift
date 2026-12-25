@@ -16,6 +16,7 @@ struct ChatView: View {
     @Environment(\.fiboPalette) private var palette
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var appState: AppState
     @AppStorage("localModelPath") private var selectedModelPath = ""
     @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocalMode = PrivacyPolicy.strictLocalDefault
 
@@ -41,15 +42,10 @@ struct ChatView: View {
     @StateObject private var textToSpeech = TextToSpeechService.shared
     @FocusState private var isInputFocused: Bool
     @State private var isMacInputFocused = false
-    @State private var tabsCollapsedByScroll = false
-
-    private var showsInlineNavigation: Bool {
-        isInputFocused || isMacInputFocused || tabsCollapsedByScroll
-    }
+    @State private var showingTabMenu = false
 
     private var tuckComposerToBottom: Bool {
-        showsInlineNavigation
-            && !isInputFocused
+        !isInputFocused
             && !isMacInputFocused
             && !ProcessInfo.processInfo.isiOSAppOnMac
     }
@@ -265,11 +261,13 @@ struct ChatView: View {
             .navigationTitle("Fibo")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
-            .toolbar((showsInlineNavigation || showingChatDrawer) ? .hidden : .visible, for: .tabBar)
+            .toolbar(.hidden, for: .tabBar)
             .toolbarBackground(.hidden, for: .tabBar)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: showsInlineNavigation)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: showingChatDrawer)
-            .onAppear { isChatVisible = true; ragService.refreshReadiness(); restoreConversation() }
+            .onAppear { isChatVisible = true; ragService.refreshReadiness(); restoreConversation(); consumePendingChatPrompt() }
+            .onChange(of: appState.pendingChatPrompt) { _, _ in
+                consumePendingChatPrompt()
+            }
             .task(id: replyAwaitingFollowUps?.id) {
                 if let reply = replyAwaitingFollowUps { await generateFollowUps(for: reply) }
             }
@@ -365,6 +363,18 @@ struct ChatView: View {
             }
         }
         .background(chatBackground)
+        .overlay {
+            if showingTabMenu && !showingChatDrawer {
+                Color.black.opacity(0.18)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.86)) {
+                            showingTabMenu = false
+                        }
+                    }
+                    .transition(.opacity)
+            }
+        }
         .simultaneousGesture(TapGesture().onEnded { showNavigation() })
         .safeAreaInset(edge: .bottom, spacing: 0) {
             floatingBottomDock
@@ -399,9 +409,13 @@ struct ChatView: View {
     }
 
     private func showNavigation() {
-        tabsCollapsedByScroll = false
         isInputFocused = false
         isMacInputFocused = false
+        if showingTabMenu {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88)) {
+                showingTabMenu = false
+            }
+        }
     }
 
     private func handleRecallInvalidated() {
@@ -472,6 +486,52 @@ struct ChatView: View {
         .background(.clear)
     }
 
+    private var verticalTabMenu: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(AppState.Tab.allCases, id: \.self) { tab in
+                let isSelected = appState.selectedTab == tab
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88)) {
+                        showingTabMenu = false
+                    }
+                    appState.selectedTab = tab
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: tab.icon)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isSelected ? palette.accent : .secondary)
+                            .frame(width: 22)
+                        Text(tab.rawValue)
+                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 16)
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(palette.accent)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(
+                        isSelected ? palette.accent.opacity(0.14) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 12)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("ChatTabMenu-\(tab.rawValue)")
+            }
+        }
+        .padding(8)
+        .frame(width: 190, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6))
+        .shadow(color: .black.opacity(0.24), radius: 14, x: 0, y: 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ChatVerticalTabMenu")
+    }
+
     private var sidebarButton: some View {
         Button {
             showNavigation()
@@ -494,7 +554,44 @@ struct ChatView: View {
     }
 
     private var floatingBottomDock: some View {
-        VStack(spacing: 4) {
+        VStack(alignment: .leading, spacing: 4) {
+            if showingTabMenu && !showingChatDrawer {
+                verticalTabMenu
+                    .padding(.leading, 12)
+                    .padding(.bottom, 4)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .move(edge: .bottom)
+                                .combined(with: .scale(scale: 0.88, anchor: .bottomLeading))
+                                .combined(with: .opacity)
+                    )
+            }
+            if let draftConflict = ConflictRadarService.checkDraft(
+                inputText,
+                activeConversationID: currentConversation?.id,
+                in: modelContext
+            ) {
+                HStack(spacing: 8) {
+                    Image(systemName: draftConflict.icon)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(draftConflict.title)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(draftConflict.detail)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .modifier(FluidGlassModifier(shape: RoundedRectangle(cornerRadius: 16)))
+                .padding(.horizontal, 12)
+            }
             if !ragService.isReady {
                 modelStatusBanner
             }
@@ -722,9 +819,11 @@ struct ChatView: View {
 
     private func updateNavigation(towardLatest: Bool) {
         if towardLatest {
-            tabsCollapsedByScroll = true
-        } else {
-            showNavigation()
+            if showingTabMenu {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88)) {
+                    showingTabMenu = false
+                }
+            }
         }
     }
 
@@ -947,19 +1046,26 @@ struct ChatView: View {
             }
 
             HStack(alignment: .bottom, spacing: 8) {
-                if showsInlineNavigation {
-                    Button(action: showNavigation) {
-                        Image(systemName: "line.3.horizontal")
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(palette.accent)
-                            .frame(width: 36, height: 36)
-                            .background(palette.accent.opacity(0.12), in: Circle())
-                            .contentShape(Rectangle().inset(by: -4))
+                Button {
+                    isInputFocused = false
+                    isMacInputFocused = false
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84)) {
+                        showingTabMenu.toggle()
                     }
-                    .accessibilityLabel("Show tabs")
-                    .accessibilityHint("Show Chat, Today, and Library")
-                    .transition(.scale(scale: 0.8, anchor: .leading).combined(with: .opacity))
+                } label: {
+                    Image(systemName: showingTabMenu ? "xmark" : "line.3.horizontal")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(palette.accent)
+                        .frame(width: 36, height: 36)
+                        .background(
+                            showingTabMenu ? palette.accent.opacity(0.22) : palette.accent.opacity(0.12),
+                            in: Circle()
+                        )
+                        .contentShape(Rectangle().inset(by: -4))
                 }
+                .accessibilityLabel(showingTabMenu ? "Close menu" : "Show tabs")
+                .accessibilityHint("Open AI Chat, Today, and Library")
+                .accessibilityIdentifier("ChatTabMenuButton")
 
                 Menu {
                     Button("Choose files", systemImage: "folder") { showingFileImporter = true }
@@ -1433,9 +1539,27 @@ struct ChatView: View {
         }
     }
 
+    private func consumePendingChatPrompt() {
+        guard let prompt = appState.pendingChatPrompt?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !prompt.isEmpty else { return }
+        appState.pendingChatPrompt = nil
+        inputText = prompt
+        if isViewingSideChat {
+            openMainChat()
+        }
+    }
+
     private func createAndOpenSideChat(title: String) {
         do {
             let created = try ContinuousChatStore.createSideChat(title: title, in: modelContext)
+            ActionAuditStore.record(
+                operation: .created,
+                targetKind: "sideChat",
+                targetID: created.id,
+                title: created.title,
+                detail: "Created side chat",
+                sourceLabel: "Chats"
+            )
             switchToConversation(created, messages: [])
         } catch {
             reportCompanionError("I couldn't create a side chat. Please try again.")
@@ -2906,6 +3030,7 @@ struct ContextView: View {
 
 #Preview {
     ChatView()
+        .environmentObject(AppState())
         .modelContainer(for: [ChatMessage.self, Conversation.self], inMemory: true)
 }
 

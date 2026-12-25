@@ -6,6 +6,7 @@ enum AssistantStore {
     static private(set) var recallRevision = 0
     static func invalidateRecall() {
         recallRevision += 1
+        ActionAuditStore.clear()
         NotificationCenter.default.post(name: .fiboRecallInvalidated, object: nil)
     }
     static func records(in context: ModelContext) throws -> [AssistantRecord] {
@@ -90,11 +91,30 @@ enum AssistantStore {
                 && AssistantRules.normalized($0.title) == AssistantRules.normalized(record.title)
         }
         for memory in previous { memory.isConfirmed = false }
+        let existingSnapshot: ActionAuditEntry.Snapshot? = record.persistentModelID.storeIdentifier != nil
+            ? ActionAuditStore.snapshot(of: record)
+            : nil
+        let wasInserted = record.persistentModelID.storeIdentifier == nil
         record.updatedAt = Date()
         do { try context.save() } catch {
             for memory in previous { memory.isConfirmed = true }
             throw error
         }
+        if record.kind != "excluded" && record.kind != "activity" {
+            let op: ActionAuditEntry.Operation = wasInserted
+                ? .created
+                : (record.isCompleted && existingSnapshot?.isCompleted == false ? .completed : .updated)
+            ActionAuditStore.record(
+                operation: op,
+                targetKind: record.kind,
+                targetID: record.id,
+                title: record.title,
+                detail: op == .created ? "Saved \(record.kind)" : (op == .completed ? "Marked complete" : "Updated \(record.kind)"),
+                sourceLabel: "Fibo",
+                previousState: wasInserted ? nil : existingSnapshot
+            )
+        }
+        WidgetSnapshotStore.refresh(in: context)
         for memory in previous { RAGService.shared.removeSource(memory.sourceID) }
         if record.isRecallSource {
             _ = try? await RAGService.shared.index(
@@ -130,6 +150,7 @@ enum AssistantStore {
         LocalScheduleService.cancelNotifications(for: record.id)
         for id in ids { RAGService.shared.removeSource(id) }
         invalidateRecall()
+        WidgetSnapshotStore.refresh(in: context)
     }
     static func references(for message: ChatMessage) -> [ChatContext] {
         if let data = message.contextData, let refs = try? JSONDecoder().decode([ChatContext].self, from: data) {

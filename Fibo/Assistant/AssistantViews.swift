@@ -5,10 +5,13 @@ import UniformTypeIdentifiers
 struct TodayView: View {
     @Environment(\.fiboPalette) private var palette
     @Environment(\.modelContext) private var context
+    @EnvironmentObject private var appState: AppState
     @Query(sort: \AssistantRecord.updatedAt, order: .reverse) private var records: [AssistantRecord]
     @State private var refreshed = Date()
     @State private var showingSettings = false
     @State private var runningSchedules = false
+    @State private var isRefreshingBrief = false
+    @State private var dailyBrief: DailyBriefSnapshot?
     @State private var error: String?
     private var tasks: [AssistantRecord] { records.filter { $0.kind == "task" && !$0.isCompleted } }
     private var scheduledRecords: [AssistantRecord] {
@@ -19,6 +22,24 @@ struct TodayView: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
                     statusCard
+
+                    if let dailyBrief {
+                        DailyBriefCard(
+                            brief: dailyBrief,
+                            isRefreshing: isRefreshingBrief,
+                            onRefresh: {
+                                isRefreshingBrief = true
+                                self.dailyBrief = DailyBriefService.build(in: context)
+                                refreshed = Date()
+                                isRefreshingBrief = false
+                            },
+                            onAskFibo: { prompt in
+                                appState.pendingChatPrompt = prompt
+                                appState.selectedTab = .chat
+                            },
+                            onError: { error = $0 }
+                        )
+                    }
 
                     FiboSectionGroup(title: "Due and overdue") {
                         let due = tasks.filter { AssistantRules.isDue($0.dueDate, now: refreshed) }
@@ -154,12 +175,15 @@ struct TodayView: View {
             .navigationTitle("Today")
             .refreshable {
                 _ = await LocalScheduleService.runDueSchedules(in: context, allowGeneration: true)
+                dailyBrief = DailyBriefService.build(in: context)
                 refreshed = Date()
             }
             .onAppear {
                 refreshed = Date()
+                dailyBrief = DailyBriefService.build(in: context)
                 Task {
                     _ = await LocalScheduleService.runDueSchedules(in: context, allowGeneration: true)
+                    dailyBrief = DailyBriefService.build(in: context)
                     refreshed = Date()
                 }
             }
@@ -275,6 +299,7 @@ struct TodayView: View {
 struct AssistantLibraryView: View {
     @Environment(\.fiboPalette) private var palette
     @Environment(\.modelContext) private var context
+    @EnvironmentObject private var appState: AppState
     @Query(sort: \AssistantRecord.updatedAt, order: .reverse) private var records: [AssistantRecord]
     @Query(sort: \DriveDocument.modifiedTime, order: .reverse) private var documents: [DriveDocument]
     @State private var query = ""
@@ -282,6 +307,8 @@ struct AssistantLibraryView: View {
     @State private var editorKind: RecordKind?
     @State private var showImport = false
     @State private var showWorkflow = false
+    @State private var showTrackers = false
+    @State private var showActionHistory = false
     @State private var importing = false
     @State private var error: String?
     private let filters = [
@@ -312,6 +339,22 @@ struct AssistantLibraryView: View {
                             FiboCardRow(icon: "tray.and.arrow.down.fill", title: "Shared captures", subtitle: "Review files & links sent to Fibo")
                         }
                         .buttonStyle(.plain)
+
+                        NavigationLink {
+                            LifeTrackersView()
+                        } label: {
+                            FiboCardRow(icon: "chart.bar.doc.horizontal.fill", title: "Life Trackers", subtitle: "Bills, trips, deliveries & renewals")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("LibraryLifeTrackersRow")
+
+                        NavigationLink {
+                            ActionHistoryView()
+                        } label: {
+                            FiboCardRow(icon: "clock.arrow.circlepath", title: "Action History", subtitle: "Audit log with one-tap undo")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("LibraryActionHistoryRow")
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
@@ -439,6 +482,21 @@ struct AssistantLibraryView: View {
             .background(FiboBackdrop())
             .navigationTitle("Library")
             .searchable(text: $query, prompt: "Search titles and saved text")
+            .navigationDestination(isPresented: $showTrackers) { LifeTrackersView() }
+            .navigationDestination(isPresented: $showActionHistory) { ActionHistoryView() }
+            .onAppear {
+                if let dest = appState.pendingLibraryDestination {
+                    appState.pendingLibraryDestination = nil
+                    showTrackers = dest == .trackers
+                    showActionHistory = dest == .history
+                }
+            }
+            .onChange(of: appState.pendingLibraryDestination) { _, dest in
+                guard let dest else { return }
+                appState.pendingLibraryDestination = nil
+                showTrackers = dest == .trackers
+                showActionHistory = dest == .history
+            }
             .toolbar {
                 Menu {
                     Button("Import file or scan", systemImage: "square.and.arrow.down") { showImport = true }

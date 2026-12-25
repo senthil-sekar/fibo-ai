@@ -12,6 +12,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>com.fibo.app</string>
+				<string>fibo</string>
 			</array>
 		</dict>
 		<dict>

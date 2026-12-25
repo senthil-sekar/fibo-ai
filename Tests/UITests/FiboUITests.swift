@@ -443,30 +443,36 @@ final class FiboUITests: XCTestCase {
 
     func testChatScrollFoldsTabsIntoComposerAndRestoresNavigation() {
         let app = launchLocalApp()
-        let transcript = app.scrollViews["ChatContent"].firstMatch
-        let today = app.tabBars.buttons["Today"]
-        let showTabs = app.buttons["Show tabs"]
-        XCTAssertTrue(transcript.waitForExistence(timeout: 5))
-        transcript.swipeDown()
-        transcript.swipeUp()
+        let showTabs = app.buttons["ChatTabMenuButton"]
         XCTAssertTrue(showTabs.waitForExistence(timeout: 5))
-        XCTAssertFalse(today.exists)
+        XCTAssertFalse(app.tabBars.buttons["Today"].exists)
         XCTAssertEqual(showTabs.frame.midY, app.buttons["Attach files"].frame.midY, accuracy: 4)
         let composerBottomGap = app.windows.firstMatch.frame.maxY - (app.buttons["Send message"].frame.maxY + 8)
         XCTAssertLessThanOrEqual(
             composerBottomGap, 24,
-            "Collapsed composer should sit close to the bottom edge (got \(composerBottomGap)pt gap)")
-        attachScreen(app, name: "Chat folded composer at bottom")
-        transcript.swipeDown()
-        XCTAssertTrue(today.waitForExistence(timeout: 5))
-        XCTAssertFalse(showTabs.exists)
-        attachScreen(app, name: "Chat tabs restored")
-        transcript.swipeUp()
-        XCTAssertTrue(showTabs.waitForExistence(timeout: 5))
+            "Chat composer should sit close to the bottom edge (got \(composerBottomGap)pt gap)")
+
         showTabs.tap()
-        XCTAssertTrue(today.waitForExistence(timeout: 5))
-        today.tap()
-        XCTAssertTrue(today.isSelected)
+        XCTAssertTrue(app.otherElements["ChatVerticalTabMenu"].waitForExistence(timeout: 5))
+        attachScreen(app, name: "Chat vertical raising menu")
+
+        let todayMenuItem = app.buttons["ChatTabMenu-Today"]
+        XCTAssertTrue(todayMenuItem.waitForExistence(timeout: 5))
+        todayMenuItem.tap()
+        XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 5))
+        let todayTab = app.tabBars.buttons["Today"]
+        XCTAssertTrue(todayTab.waitForExistence(timeout: 5))
+        XCTAssertTrue(todayTab.isSelected)
+        attachScreen(app, name: "Today keeps horizontal tab bar")
+
+        let libraryTab = app.tabBars.buttons["Library"]
+        libraryTab.tap()
+        XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 5))
+        XCTAssertTrue(libraryTab.exists)
+
+        app.tabBars.buttons["AI Chat"].tap()
+        XCTAssertTrue(showTabs.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.tabBars.buttons["Today"].exists)
     }
 
     func testChatAnswersBasicArithmeticWithoutAModelOrSources() {
@@ -847,6 +853,30 @@ final class FiboUITests: XCTestCase {
         app.buttons["Delete"].tap()
         app.buttons["Delete \"\(topic)\""].tap()
         XCTAssertFalse(topicRow.waitForExistence(timeout: 3))
+    }
+
+    func testDailyBriefLifeTrackersAndActionHistoryScreens() {
+        let app = launchLocalApp()
+        app.tabBars.buttons["Today"].tap()
+        XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Daily Brief"].waitForExistence(timeout: 5))
+        attachScreen(app, name: "Today Daily Brief card")
+
+        app.tabBars.buttons["Library"].tap()
+        XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 10))
+
+        let trackers = app.buttons["LibraryLifeTrackersRow"]
+        XCTAssertTrue(trackers.waitForExistence(timeout: 5))
+        trackers.tap()
+        XCTAssertTrue(app.navigationBars["Life Trackers"].waitForExistence(timeout: 5))
+        attachScreen(app, name: "Life Trackers screen")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        let history = app.buttons["LibraryActionHistoryRow"]
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        history.tap()
+        XCTAssertTrue(app.navigationBars["Action History"].waitForExistence(timeout: 5))
+        attachScreen(app, name: "Action History screen")
     }
 
 }

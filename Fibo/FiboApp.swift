@@ -13,6 +13,9 @@ import UserNotifications
 
 @main
 struct FiboApp: App {
+    static var sharedModelContainer: ModelContainer?
+    static weak var sharedAppState: AppState?
+
     let modelContainer: ModelContainer
     @StateObject private var appState = AppState()
     @AppStorage(FiboPalette.storageKey) private var palette = FiboPalette.defaultPalette
@@ -43,6 +46,7 @@ struct FiboApp: App {
                 for: schema,
                 configurations: [modelConfiguration]
             )
+            Self.sharedModelContainer = modelContainer
             try DataProtection.protectExistingFiles()
         } catch {
             fatalError("Could not initialize ModelContainer: \(error)")
@@ -79,7 +83,12 @@ struct FiboApp: App {
                 }
                 .tint(palette.accent)
                 .environment(\.fiboPalette, palette)
+                .onOpenURL { url in
+                    handleDeepLink(url)
+                }
                 .onAppear {
+                    Self.sharedAppState = appState
+                    WidgetSnapshotStore.refresh(in: modelContainer.mainContext)
                     #if DEBUG
                     if ProcessInfo.processInfo.arguments.contains("--run-golden-eval") {
                         Task { @MainActor in
@@ -129,9 +138,11 @@ struct FiboApp: App {
                     await BackgroundModelRelease.shared.becameActive()
                     _ = await LocalScheduleService.runDueSchedules(
                         in: modelContainer.mainContext, allowGeneration: true)
+                    WidgetSnapshotStore.refresh(in: modelContainer.mainContext)
                 }
             } else if newPhase == .background {
                 DiagnosticsService.shared.recordBreadcrumb("background")
+                WidgetSnapshotStore.refresh(in: modelContainer.mainContext)
                 BackgroundModelRelease.shared.enteredBackground()
                 SpeechRecognitionService.shared.stopRecording()
                 TextToSpeechService.shared.stop()
@@ -142,6 +153,28 @@ struct FiboApp: App {
                     Self.scheduleBackgroundRefresh(in: modelContainer.mainContext)
                 }
             }
+        }
+    }
+
+    @MainActor
+    private func handleDeepLink(_ url: URL) {
+        guard let link = FiboDeepLink(url: url) else { return }
+        switch link {
+        case .chat:
+            appState.selectedTab = .chat
+        case .today:
+            appState.selectedTab = .today
+        case .library:
+            appState.selectedTab = .library
+        case .trackers:
+            appState.pendingLibraryDestination = .trackers
+            appState.selectedTab = .library
+        case .history:
+            appState.pendingLibraryDestination = .history
+            appState.selectedTab = .library
+        case .ask(let prompt):
+            appState.pendingChatPrompt = prompt
+            appState.selectedTab = .chat
         }
     }
 
@@ -180,8 +213,15 @@ final class FiboNotificationDelegate: NSObject, UNUserNotificationCenterDelegate
 // MARK: - App State
 @MainActor
 class AppState: ObservableObject {
+    enum LibraryDestination: Equatable {
+        case trackers
+        case history
+    }
+
     @Published var isOnboarded: Bool = UserDefaults.standard.bool(forKey: "isOnboarded")
     @Published var selectedTab: Tab = .chat
+    @Published var pendingChatPrompt: String?
+    @Published var pendingLibraryDestination: LibraryDestination?
 
     enum Tab: String, CaseIterable {
         case chat = "AI Chat"
