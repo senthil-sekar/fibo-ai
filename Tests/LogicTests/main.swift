@@ -49,8 +49,13 @@ check(GmailReadRequest("Check my inbox")?.isInboxOverview == true, "inbox checks
 check(GmailReadRequest("Check my inbox")?.limit == 8, "inbox briefing checks a bounded batch")
 for prompt in ["summarize my emal", "summarize my email", "Summarise my emails", "Can you summarize my emial?", "check my emai"] {
     let request = GmailReadRequest(prompt)
-    check(request?.isInboxOverview == true && request?.query == "in:inbox -category:promotions -category:social -category:forums", "focused inbox summary: \(prompt)")
+    check(request?.isInboxOverview == true && request?.query == "in:inbox category:primary newer_than:7d", "focused inbox summary: \(prompt)")
     check(ConversationRouter.intentPlan(for: prompt).kind == .emailLookup, "mailbox routing: \(prompt)")
+}
+check(GmailReadRequest("re-summarize my emails")?.resummarize == true, "resummarize bypasses seen filter")
+check(GmailReadRequest("Summarize my emails from today")?.query == "in:inbox category:primary" || GmailReadRequest("Summarize my emails from today")?.query.contains("after:") == true, "explicit date range keeps custom window")
+for s in ["What is the gold rate today in my area?", "What is the gold price in the dollar", "bitcoin price today", "gas price near me", "exchange rate USD to INR"] {
+    check(ConversationRouter.needsCurrentInformation(s), "live rate/price query requires live web search: \(s)")
 }
 for prompt in ["What is my email address?", "Draft my emal", "summarize my meal", "summarize my emal address"] {
     check(GmailReadRequest(prompt) == nil, "avoid accidental inbox access: \(prompt)")
@@ -277,6 +282,11 @@ check(ChatChartSpec.inferred(
     rows: [["Alpha", "2024"], ["Beta", "2025"]]
 ) == nil,
       "ChatChartSpec does not plot plain year columns")
+check(ChatChartSpec.parse(
+    language: "fibo-chart",
+    body: #"{"type":"bar","title":"Gold Price in the Dollar","unit":"troy ounces","points":[{"label":"Example Value","value":42}]}"#
+) == nil,
+      "ChatChartSpec rejects placeholder example-value charts")
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
 if failures > 0 { exit(1) }

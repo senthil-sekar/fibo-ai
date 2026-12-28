@@ -83,6 +83,7 @@ struct GmailReadRequest {
     let isLatestLookup: Bool
     let isInboxOverview: Bool
     let filtersInboxNoise: Bool
+    let resummarize: Bool
     let primaryOnly: Bool
     let listPrimary: Bool
     var canAnswerWithoutModel: Bool { isLatestLookup || listPrimary }
@@ -93,7 +94,7 @@ struct GmailReadRequest {
     // Accept common transpositions and missing letters only in a complete inbox request.
     private static func isOverview(_ message: String) -> Bool {
         contains(
-            #"^(?:(?:please|can you|could you|would you|fibo)[ ,:]+)*(?:check|summari[sz]e|catch me up on|what['’]s new in|what is new in)\s+(?:all\s+)?(?:my|the)\s+(?:inbox|(?:recent\s+)?(?:g-?mail|(?:e-?mail|emal|emial|emai)s?))(?:\s+(?:from\s+)?(?:today|yesterday|this week|last week))?(?:,?\s+(?:including|include)\s+(?:promotions|everything))?(?:\s+please)?[?!.]*$"#,
+            #"^(?:(?:please|can you|could you|would you|fibo)[ ,:]+)*(?:check|re-?summari[sz]e|summari[sz]e|catch me up on|what['’]s new in|what is new in)\s+(?:all\s+)?(?:my|the)\s+(?:inbox|(?:recent\s+|primary\s+)?(?:g-?mail|(?:e-?mail|emal|emial|emai)s?))(?:\s+(?:from\s+)?(?:today|yesterday|this week|last week))?(?:\s+again)?(?:,?\s+(?:including|include)\s+(?:promotions|everything))?(?:\s+please)?[?!.]*$"#,
             in: message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
@@ -122,6 +123,7 @@ struct GmailReadRequest {
         self.isLatestLookup = false
         self.isInboxOverview = false
         self.filtersInboxNoise = false
+        self.resummarize = false
         self.primaryOnly = false
         self.listPrimary = false
         self.since = nil
@@ -170,6 +172,8 @@ struct GmailReadRequest {
         since = start
         until = end
         isInboxOverview = Self.isOverview(text)
+        resummarize = Self.contains(
+            #"\b(?:re-?summari[sz]e|from scratch|already summari[sz]ed)\b|\bagain[?!.]*$"#, in: text)
         filtersInboxNoise = isInboxOverview && !Self.contains(
             #"\ball (?:my|the)\b|\b(?:including|include) (?:promotions|everything)\b"#, in: text)
         // Identifying the latest message is a lookup, not a request to summarize its body.
@@ -187,7 +191,12 @@ struct GmailReadRequest {
         if Self.contains(#"\bstarred\b"#, in: text) { filters.append("is:starred") }
         if isInboxOverview {
             filters.append("in:inbox")
-            if filtersInboxNoise { filters += ["-category:promotions", "-category:social", "-category:forums"] }
+            if filtersInboxNoise {
+                filters.append("category:primary")
+                if start == nil && end == nil {
+                    filters.append("newer_than:7d")
+                }
+            }
         } else if primaryOnly {
             filters += ["in:inbox", "category:primary"]
         } else if Self.contains(#"\bsent (?:mail|e-?mails?)\b|\be-?mails? (?:that )?i sent\b"#, in: text) {
@@ -504,11 +513,17 @@ enum ConversationRouter {
             "search the web", "search online", "web search", "live search",
             "look up online", "look it up online", "find online",
             "latest ", "stock price", "share price", "stock market",
-            "current price", "current score", "current president", "current ceo",
+            "current price", "current rate", "current score", "current president", "current ceo",
             "who is the president", "who is the ceo", "live score", "live scores",
             "live stream", "live updates", "today's weather", "weather today",
             "today's news", "news today", "tonight's game", "tonight's score",
             "right now",
+            "gold rate", "gold price", "silver rate", "silver price",
+            "oil price", "gas price", "fuel price", "bitcoin price", "btc price",
+            "eth price", "crypto price", "exchange rate", "currency rate",
+            "spot price", "market price", "price today", "rate today",
+            "price in the dollar", "price in usd", "price per ounce", "price per gram",
+            "in my area", "near me",
         ]
         return livePhrases.contains(where: text.contains)
     }
@@ -936,6 +951,19 @@ struct ChatChartSpec: Codable, Equatable {
             !$0.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.value.isFinite
         }
         guard !validPoints.isEmpty, validPoints.count <= 24 else { return nil }
+        let placeholderLabels: Set<String> = [
+            "example", "example value", "sample", "sample value", "placeholder",
+            "your label", "category name", "title", "metric",
+        ]
+        if validPoints.allSatisfy({ placeholderLabels.contains($0.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }) {
+            return nil
+        }
+        if validPoints.count == 1 {
+            let only = validPoints[0].label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if only.contains("example") || only.contains("sample") || ["value", "label", "item"].contains(only) {
+                return nil
+            }
+        }
         if decoded.type == .pie, validPoints.contains(where: { $0.value < 0 }) {
             return nil
         }

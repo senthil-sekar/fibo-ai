@@ -890,6 +890,12 @@ struct ChatView: View {
     private func skipsSuggestedFollowUps(_ reply: ChatMessage) -> Bool {
         // The starter asks for input, including in older conversations that stored generated suggestions.
         if reply.content == ConversationRouter.draftIntakeReply { return true }
+        if reply.content == ReminderTiming.expiredReply
+            || reply.content.contains("What future date and time should I use?")
+            || reply.content.contains("What should I remind you about")
+            || reply.content.contains("I couldn't safely work out that action") {
+            return true
+        }
         guard let prompt = lastUserMessage else { return false }
         if ConversationRouter.isGreeting(prompt) || ConversationRouter.isCapabilitiesQuestion(prompt) {
             return false
@@ -2230,6 +2236,9 @@ enum ChatMarkdownParser {
                     continue
                 }
             }
+            if trimmed.range(of: #"^(?:#{1,6}\s+|\*\*)?sender\s*[—–\-]\s*short\s+subject(?:\*\*)?$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                continue
+            }
             result.append(line)
         }
         return result.joined(separator: "\n")
@@ -2306,7 +2315,12 @@ enum ChatMarkdownParser {
             defer { index += 1 }
             if let delimiter = fence {
                 if trimmed.hasPrefix(delimiter), trimmed.dropFirst(delimiter.count).allSatisfy({ $0 == delimiter.first || $0.isWhitespace }) {
-                    result.append(Block(text: code.joined(separator: "\n"), style: .code, language: fenceLanguage))
+                    let body = code.joined(separator: "\n")
+                    if let uiTable = parseUITableJSON(body) {
+                        result.append(uiTable)
+                    } else if !isSuppressedUIPayloadJSON(language: fenceLanguage, body: body) {
+                        result.append(Block(text: body, style: .code, language: fenceLanguage))
+                    }
                     code = []; fence = nil; fenceLanguage = nil
                 } else { code.append(line) }
                 continue
@@ -2318,6 +2332,37 @@ enum ChatMarkdownParser {
                 fence = delim
                 let info = trimmed.dropFirst(delim.count).trimmingCharacters(in: .whitespaces)
                 fenceLanguage = info.isEmpty ? nil : info.split(whereSeparator: \.isWhitespace).first.map(String.init)
+            } else if trimmed == "{" || (trimmed.hasPrefix("{") && trimmed.contains(#""type""#)) {
+                // Capture unfenced raw JSON UI payloads (e.g. {"type":"table","rows":[...]}) so they never render as raw JSON.
+                var depth = 0
+                var jsonLines: [String] = []
+                var scan = index
+                var closed = false
+                while scan < lines.count {
+                    let candidate = lines[scan]
+                    jsonLines.append(candidate)
+                    for ch in candidate {
+                        if ch == "{" { depth += 1 }
+                        else if ch == "}" { depth -= 1 }
+                    }
+                    if depth == 0 { closed = true; break }
+                    if scan - index > 80 { break }
+                    scan += 1
+                }
+                let rawJSON = jsonLines.joined(separator: "\n")
+                if closed, let uiTable = parseUITableJSON(rawJSON) {
+                    flushParagraph()
+                    result.append(uiTable)
+                    index = scan
+                } else if closed, isSuppressedUIPayloadJSON(language: "json", body: rawJSON) {
+                    flushParagraph()
+                    index = scan
+                } else if !closed, isSuppressedUIPayloadJSON(language: "json", body: rawJSON) {
+                    flushParagraph()
+                    index = scan
+                } else {
+                    paragraph.append(line)
+                }
             } else if trimmed.isEmpty {
                 flushParagraph()
             } else if isDivider(trimmed) {
@@ -2372,8 +2417,115 @@ enum ChatMarkdownParser {
         }
         flushParagraph()
         // A streaming reply may not have delivered its closing fence yet.
-        if fence != nil { result.append(Block(text: code.joined(separator: "\n"), style: .code, language: fenceLanguage)) }
-        return result
+        if fence != nil {
+            let body = code.joined(separator: "\n")
+            if let uiTable = parseUITableJSON(body) {
+                result.append(uiTable)
+            } else if !isSuppressedUIPayloadJSON(language: fenceLanguage, body: body) {
+                result.append(Block(text: body, style: .code, language: fenceLanguage))
+            }
+        }
+        return deduplicateBlocks(result)
+    }
+
+    private struct UITableJSONPayload: Decodable {
+        let type: String
+        let headers: [String]?
+        let rows: [[String]]?
+    }
+
+    private static func parseUITableJSON(_ body: String) -> Block? {
+        var cleaned = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        cleaned = cleaned.replacingOccurrences(of: #",\s*([}\]])"#, with: "$1", options: .regularExpression)
+        guard let data = cleaned.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(UITableJSONPayload.self, from: data),
+              payload.type.lowercased() == "table",
+              let rawRows = payload.rows, !rawRows.isEmpty else { return nil }
+        let headers: [String]
+        let rows: [[String]]
+        if let explicitHeaders = payload.headers, !explicitHeaders.isEmpty {
+            headers = explicitHeaders
+            rows = rawRows
+        } else if rawRows.count >= 2 {
+            headers = rawRows[0]
+            rows = Array(rawRows.dropFirst())
+        } else {
+            return nil
+        }
+        guard headers.count >= 2 else { return nil }
+        let normalizedRows = rows.map { row -> [String] in
+            var padded = Array(row.prefix(headers.count))
+            while padded.count < headers.count { padded.append("") }
+            return padded
+        }
+        return Block(text: headers.joined(separator: " | "), style: .table(headers: headers, rows: normalizedRows))
+    }
+
+    private static func isSuppressedUIPayloadJSON(language: String?, body: String) -> Bool {
+        let lang = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["fibo-chart", "chart", "fibo-graph", "graph"].contains(lang) {
+            return ChatChartSpec.parse(language: lang, body: body) == nil
+        }
+        if trimmed.hasPrefix("{"),
+           trimmed.range(of: #""type"\s*:\s*"(?:table|chart|fibo-chart|graph|fibo-graph)""#, options: [.regularExpression, .caseInsensitive]) != nil {
+            return ChatChartSpec.parse(json: body) == nil
+        }
+        return false
+    }
+
+    /// Removes duplicate tables and key-value sections that repeat the exact same row labels as a table.
+    static func deduplicateBlocks(_ blocks: [Block]) -> [Block] {
+        func normalizeKey(_ text: String) -> String {
+            text.lowercased()
+                .replacingOccurrences(of: "**", with: "")
+                .trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        }
+        var seenTables: Set<String> = []
+        var allTableRowKeys: [Set<String>] = []
+        var uniqueBlocks: [Block] = []
+        for block in blocks {
+            if case let .table(headers, rows) = block.style {
+                let rowKeys = Set(rows.compactMap { $0.first.map(normalizeKey) }.filter { !$0.isEmpty })
+                let sig = (headers.map(normalizeKey) + rows.flatMap { $0.map(normalizeKey) }).joined(separator: "|")
+                if !seenTables.insert(sig).inserted { continue }
+                if !rowKeys.isEmpty && allTableRowKeys.contains(rowKeys) { continue }
+                if !rowKeys.isEmpty { allTableRowKeys.append(rowKeys) }
+            }
+            uniqueBlocks.append(block)
+        }
+        guard !allTableRowKeys.isEmpty else { return uniqueBlocks }
+
+        // Group runs of .keyValue blocks; drop any run that duplicates a table's column-0 row keys.
+        var output: [Block] = []
+        var i = 0
+        while i < uniqueBlocks.count {
+            if case .keyValue = uniqueBlocks[i].style {
+                var j = i
+                var labels: [String] = []
+                while j < uniqueBlocks.count, case let .keyValue(label, _) = uniqueBlocks[j].style {
+                    labels.append(normalizeKey(label))
+                    j += 1
+                }
+                let labelSet = Set(labels.filter { !$0.isEmpty })
+                let duplicatesTable = labelSet.count >= 2 && allTableRowKeys.contains { rowKeys in
+                    let overlap = labelSet.intersection(rowKeys).count
+                    return overlap >= 2 && overlap * 5 >= labelSet.count * 3
+                }
+                if duplicatesTable {
+                    if case .heading(let level) = output.last?.style, level >= 2 {
+                        output.removeLast()
+                    }
+                } else {
+                    output.append(contentsOf: uniqueBlocks[i..<j])
+                }
+                i = j
+            } else {
+                output.append(uniqueBlocks[i])
+                i += 1
+            }
+        }
+        return output
     }
 
     /// Converts sanitized Markdown (including tables and fibo-chart blocks) into clean copyable plain text.
@@ -2545,7 +2697,9 @@ struct ChatMarkdown: View {
                                             .accessibilityAddTraits(.isHeader)
                                     }
                                 }
-                                blockStack(section.blocks)
+                                MaxHeightScrollPanel(maxHeight: 360) {
+                                    blockStack(section.blocks)
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(12)
@@ -2660,24 +2814,51 @@ private struct MemoizedInlineMarkdown: View, Equatable {
 }
 
 struct CollapsibleInlineText: View {
-    @Environment(\.fiboPalette) private var palette
     let text: String
     var linkCitations: Bool = false
-    @State private var expanded = false
-
-    private var isLong: Bool { text.count > 140 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            MemoizedInlineMarkdown(text: text, linkCitations: linkCitations).equatable()
-                .lineLimit(isLong && !expanded ? 2 : nil)
-            if isLong {
-                Button(expanded ? "Show less" : "Show more") {
-                    withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
+        MemoizedInlineMarkdown(text: text, linkCitations: linkCitations).equatable()
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct PanelHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// Renders content normally when compact and switches to an inner scroll view
+/// only once it exceeds `maxHeight`, avoiding both `Show more` truncation and scroll hijacking.
+struct MaxHeightScrollPanel<Content: View>: View {
+    let maxHeight: CGFloat
+    @ViewBuilder let content: () -> Content
+    @State private var measuredHeight: CGFloat = 0
+
+    var body: some View {
+        let needsScroll = measuredHeight > maxHeight
+        Group {
+            if needsScroll {
+                ScrollView(.vertical, showsIndicators: true) {
+                    content()
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(palette.accent)
-                .buttonStyle(.borderless)
+                .frame(height: maxHeight)
+            } else {
+                content()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear.preference(key: PanelHeightKey.self, value: geo.size.height)
+                        }
+                    )
+            }
+        }
+        .onPreferenceChange(PanelHeightKey.self) { height in
+            if height > 0 && abs(height - measuredHeight) > 1 {
+                measuredHeight = height
             }
         }
     }
@@ -2694,43 +2875,56 @@ struct ChatTableBlockView: View {
         showsInferredChart ? ChatChartSpec.inferred(fromTable: headers, rows: rows) : nil
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 0) {
-                    GridRow {
-                        ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
-                            Text(ChatMarkdownParser.displayInline(header, linkCitations: linkCitations))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .padding(.vertical, 8)
-                                .padding(.horizontal, 10)
-                        }
-                    }
-                    .background(palette.accent.opacity(0.10))
+    private var tableGrid: some View {
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 0) {
+            GridRow {
+                ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
+                    Text(ChatMarkdownParser.displayInline(header, linkCitations: linkCitations))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: headers.count <= 3 ? .infinity : nil, alignment: .leading)
+                        .padding(.vertical, 8)
+                        .padding(.horizontal, 8)
+                }
+            }
+            .background(palette.accent.opacity(0.10))
 
-                    ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
-                        GridRow {
-                            ForEach(Array(row.enumerated()), id: \.offset) { colIndex, cell in
-                                Text(ChatMarkdownParser.displayInline(cell, linkCitations: linkCitations))
-                                    .font(colIndex == 0 ? .caption.weight(.medium) : .caption)
-                                    .foregroundStyle(.primary)
-                                    .padding(.vertical, 7)
-                                    .padding(.horizontal, 10)
-                            }
-                        }
-                        .background(rowIndex.isMultiple(of: 2) ? Color.clear : Color.primary.opacity(0.03))
-                        if rowIndex < rows.count - 1 {
-                            Divider()
-                        }
+            ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+                GridRow {
+                    ForEach(Array(row.enumerated()), id: \.offset) { colIndex, cell in
+                        Text(ChatMarkdownParser.displayInline(cell, linkCitations: linkCitations))
+                            .font(colIndex == 0 ? .caption.weight(.medium) : .caption)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: headers.count <= 3 ? .infinity : nil, alignment: .leading)
+                            .padding(.vertical, 7)
+                            .padding(.horizontal, 8)
                     }
                 }
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                )
+                .background(rowIndex.isMultiple(of: 2) ? Color.clear : Color.primary.opacity(0.03))
+                if rowIndex < rows.count - 1 {
+                    Divider()
+                }
+            }
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if headers.count <= 3 {
+                tableGrid
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollView(.horizontal, showsIndicators: true) {
+                    tableGrid
+                }
             }
 
             if let chart = inferredChart {

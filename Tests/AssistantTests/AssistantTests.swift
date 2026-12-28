@@ -1124,8 +1124,8 @@ final class AssistantTests: XCTestCase {
         ]
         let context = RAGService.buildContextBlock(messages, maxChars: 300, balanceAcrossSources: true)
         XCTAssertLessThanOrEqual(context.count, 300)
-        XCTAssertTrue(context.contains("[1] Email — \"Return received\" from Merchant"))
-        XCTAssertTrue(context.contains("[2] Email — \"Refund pending\" from Card issuer"))
+        XCTAssertTrue(context.contains("[1] From: Merchant | Subject: \"Return received\""))
+        XCTAssertTrue(context.contains("[2] From: Card issuer | Subject: \"Refund pending\""))
         XCTAssertTrue(context.contains("the refund has not posted yet"))
     }
 
@@ -1397,6 +1397,15 @@ final class AssistantTests: XCTestCase {
             question: "Summarize my emails",
             answer: screenshotReply,
             canRetry: true).allSatisfy(\.retriesPreviousRequest))
+
+        XCTAssertFalse(FollowUpAgent.isInAppAction("Switch to DuckDuckGo as your default search engine"))
+        XCTAssertFalse(FollowUpAgent.isInAppAction("Review DuckDuckGo's privacy policy to understand how they handle user data"))
+        XCTAssertTrue(FollowUpAgent.isInAppAction("Set a reminder tomorrow at 9 AM to pay the electric bill"))
+        let scoped = FollowUpAgent.groundedSuggestions(
+            from: "ACT: Switch to DuckDuckGo as your default search engine\nACT: Review DuckDuckGo's privacy policy to understand how they handle user data\nASK: How does DuckDuckGo handle tracking?",
+            question: "What is the difference between DuckDuckGo and Google Search?",
+            answer: "DuckDuckGo focuses on privacy and avoids tracking compared to Google Search.")
+        XCTAssertTrue(scoped.allSatisfy { !$0.isAction })
 
         XCTAssertEqual(FollowUpAgent.lookupTerms(from: "Add the new appointment to the calendar for Edward Cowen, MD"), ["Edward", "Cowen"])
         XCTAssertEqual(FollowUpAgent.lookupTerms(from: "Check the updated shipment information"), ["shipment"])
@@ -2933,6 +2942,8 @@ final class AssistantTests: XCTestCase {
 
     func testFocusedGmailBriefingFiltersNoiseAndPrioritizesBillsBeforeRoutineUpdates() async throws {
         UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        SummarizedEmailStore.reset()
+        defer { SummarizedEmailStore.reset() }
         let database = try container()
         let fixtures: [(String, String, String, [String])] = [
             ("deal", "Weekend flash sale", "Save big today.", ["CATEGORY_PROMOTIONS"]),
@@ -2968,6 +2979,53 @@ final class AssistantTests: XCTestCase {
             XCTAssertEqual(answer.contains("Weekend flash sale"), !request.filtersInboxNoise)
             XCTAssertTrue(answer.contains("Payment due June 14."))
         }
+        // Idempotency: a second focused overview skips already-summarized Primary messages.
+        let repeatReq = try XCTUnwrap(GmailReadRequest("Summarize my emails"))
+        var repeatSources: [ChatContext] = []
+        var repeatAnswer = ""
+        for try await event in rag.streamResponse(to: "Summarize my emails", gmailRequest: repeatReq) {
+            switch event {
+            case .sources(let sources): repeatSources = sources
+            case .token(let text): repeatAnswer += text
+            }
+        }
+        XCTAssertTrue(repeatSources.isEmpty)
+        XCTAssertTrue(repeatAnswer.contains("caught up"), repeatAnswer)
+
+        // Explicit re-summarize bypasses the seen filter.
+        let resummarizeReq = try XCTUnwrap(GmailReadRequest("Re-summarize my emails"))
+        var resummarizeSources: [String] = []
+        for try await event in rag.streamResponse(to: "Re-summarize my emails", gmailRequest: resummarizeReq) {
+            if case .sources(let sources) = event { resummarizeSources = sources.map(\.documentId) }
+        }
+        XCTAssertEqual(resummarizeSources, ["bill", "receipt", "routine"])
+    }
+
+    func testBuild11TitlelessRemindersAndExpiredSuggestions() async throws {
+        let database = try container()
+        let session = ChatActionSession()
+        let neverPlanner: ChatActionSession.Planner = { _, _ in
+            XCTFail("Title-less reminder should not invoke the flaky LLM planner")
+            return "{}"
+        }
+        let todayReply = try await session.respond(to: "Set a reminder for today", in: database.mainContext, planner: neverPlanner)
+        XCTAssertTrue(todayReply?.text.contains("What should I remind you about today?") == true, todayReply?.text ?? "nil")
+        XCTAssertNotEqual(todayReply?.text, ReminderTiming.expiredReply)
+
+        session.reset()
+        let futureHour = Calendar.current.component(.hour, from: Date()) < 22 ? "11 PM" : nil
+        if let futureHour {
+            let askTitle = try await session.respond(to: "Set a reminder for today at \(futureHour)", in: database.mainContext, planner: neverPlanner)
+            XCTAssertTrue(askTitle?.text.contains("What should I remind you about today at 11:00") == true, askTitle?.text ?? "nil")
+            let preview = try await session.respond(to: "Call dentist", in: database.mainContext, planner: neverPlanner)
+            XCTAssertTrue(preview?.text.contains("Call dentist") == true, preview?.text ?? "nil")
+            XCTAssertTrue(preview?.text.contains("confirm") == true, preview?.text ?? "nil")
+        }
+
+        session.reset()
+        let expired = try await session.respond(to: "Set a reminder for January 1, 2020 at 9 AM", in: database.mainContext, planner: neverPlanner)
+        XCTAssertEqual(expired?.text, ReminderTiming.expiredReply)
+        XCTAssertTrue(session.suggestedReplies?.contains { $0.label == "Tomorrow at 9 AM" } == true)
     }
 
     func testOrchestratorLetsActionSpecialistClarifyBeforeSaving() async throws {
@@ -3034,7 +3092,7 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(block.contains("Acme Power"))
         XCTAssertFalse(block.contains("billing@acmepower.com"))
         XCTAssertFalse(block.contains("Type: BILL / PAYMENT"))
-        XCTAssertTrue(block.contains("Amounts mentioned: $142.50"))
+        XCTAssertTrue(block.contains("Amounts: $142.50"))
         XCTAssertTrue(block.contains("$142.50"))
 
         let chip = try XCTUnwrap(
@@ -3128,6 +3186,44 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(copied.contains("Status: Out for delivery [1]"), copied)
         XCTAssertTrue(copied.contains("Item\tCost\nFilament\t$24.99"), copied)
         XCTAssertTrue(copied.contains("Spend\n• Power: $142"), copied)
+
+        // Build 11: strip placeholder headings, convert/hide raw table JSON, deduplicate KV vs table.
+        let placeholder = ChatMarkdownParser.sanitizeForDisplay("## Important updates\n### Sender — short subject\n- Real item [1]")
+        XCTAssertFalse(placeholder.lowercased().contains("short subject"), placeholder)
+        XCTAssertTrue(placeholder.contains("Real item [1]"), placeholder)
+
+        let dupWithJSON = """
+        ### Key Differences
+        **Tracking:** Google tracks you; DuckDuckGo does not.
+        **Privacy:** DuckDuckGo is private.
+        **Ad Display:** Google shows targeted ads.
+
+        ### Table Comparison
+        | Feature | DuckDuckGo | Google Search |
+        | --- | --- | --- |
+        | Tracking | No | Yes |
+        | Privacy | Private | Collects data |
+        | Ad Display | No Ads | Targeted ads |
+
+        {
+          "type": "table",
+          "title": "DuckDuckGo vs. Google Search",
+          "rows": [
+            ["Feature", "DuckDuckGo", "Google Search"],
+            ["Tracking", "No", "Yes"],
+            ["Privacy", "Private", "Collects data"],
+            ["Ad Display", "No Ads", "Targeted ads"]
+          ]
+        }
+        """
+        let deduped = ChatMarkdownParser.blocks(ChatMarkdownParser.sanitizeForDisplay(dupWithJSON))
+        XCTAssertFalse(deduped.contains { $0.style == .code }, "Raw table JSON must never render as code")
+        XCTAssertEqual(deduped.filter { if case .table = $0.style { return true }; return false }.count, 1)
+        XCTAssertFalse(deduped.contains { if case .keyValue = $0.style { return true }; return false },
+                       "Duplicate key-value section matching the table should be dropped")
+
+        let brokenChart = ChatMarkdownParser.blocks("```fibo-chart\n{\"type\":\"bar\",\"points\":[{\"label\":\"Example Value\",\"value\":42}]}\n```")
+        XCTAssertTrue(brokenChart.isEmpty, "Rejected placeholder chart JSON must not render as raw code")
     }
 
     func testSetupGuidePagesCoverSetupPrivacyAndUsage() {

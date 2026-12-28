@@ -81,10 +81,11 @@ final class ChatActionSession: ObservableObject {
   private var clarificationInput: String?
   private var reminderWithoutTime: RelativeReminder?
   private enum ReminderIntake {
-    case title
+    case title(day: Date?, time: DateComponents?)
     case date(title: String)
   }
   private var reminderIntake: ReminderIntake?
+  private var expiredReminderPrompt = false
   private static let cancellations = ["cancel", "never mind", "nevermind", "no", "don't save", "do not save"]
   private static let confirmations = ["yes", "yes please", "confirm", "save", "save it", "do it"]
 
@@ -99,22 +100,37 @@ final class ChatActionSession: ObservableObject {
       }
       return times.prefix(2).map { .init(label: $0, prompt: $0) } + [.cancel]
     }
+    if expiredReminderPrompt {
+      var options: [ChatFollowUp] = []
+      let cal = Calendar.current
+      let now = Date()
+      if let fivePM = cal.date(bySettingHour: 17, minute: 0, second: 0, of: now), fivePM > now {
+        options.append(.init(label: "Today at 5 PM", prompt: "Today at 5 PM"))
+      }
+      options.append(.init(label: "Tomorrow at 9 AM", prompt: "Tomorrow at 9 AM"))
+      options.append(.cancel)
+      return options
+    }
     return clarificationInput == nil && reminderIntake == nil ? nil : [.cancel]
   }
 
   /// Keep supported reminder turns out of document retrieval, even with active attachments.
   func handlesLocalReminder(_ message: String) -> Bool {
-    if Self.startsLocalReminder(message) || Self.isReminderIntakeRequest(message) || ReminderTiming.isExpiredRequest(message)
+    if Self.startsLocalReminder(message) || Self.isReminderIntakeRequest(message)
+      || RelativeReminder.scheduleOnly(message) != nil || ReminderTiming.isExpiredRequest(message)
       || reminderWithoutTime?.addingTime(from: message) != nil || acceptsReminderDetail(message) {
       return true
     }
-    guard reminderWithoutTime != nil || reminderIntake != nil || pending?.schedule != nil else { return false }
+    if expiredReminderPrompt && RelativeReminder.parseDayAndOptionalTime(message) != nil {
+      return true
+    }
+    guard reminderWithoutTime != nil || reminderIntake != nil || expiredReminderPrompt || pending?.schedule != nil else { return false }
     let normalized = ConversationRouter.normalizedTokens(message).joined(separator: " ")
     return Self.cancellations.contains(normalized) || Self.confirmations.contains(normalized)
   }
 
   static func startsLocalReminder(_ message: String) -> Bool {
-    RelativeReminder(message) != nil
+    RelativeReminder(message) != nil || RelativeReminder.scheduleOnly(message) != nil
   }
 
   private static func isReminderIntakeRequest(_ message: String) -> Bool {
@@ -139,6 +155,7 @@ final class ChatActionSession: ObservableObject {
     clarificationInput = nil
     reminderWithoutTime = nil
     reminderIntake = nil
+    expiredReminderPrompt = false
   }
 
   /// Returns nil for ordinary chat, which continues through the normal RAG answer path.
@@ -172,23 +189,59 @@ final class ChatActionSession: ObservableObject {
     let unfinished = pending?.userRequest ?? clarificationInput
     let reminder = reminderWithoutTime
     let intake = acceptsReminderDetail(message) ? reminderIntake : nil
+    let wasExpiredPrompt = expiredReminderPrompt
     reset()
     guard ConversationRouter.route(message) != .smallTalk else { return nil }
     if ReminderTiming.isExpiredRequest(message) {
+      expiredReminderPrompt = true
       return Reply(text: ReminderTiming.expiredReply)
     }
+    if wasExpiredPrompt, let chosen = RelativeReminder.parseDayAndOptionalTime(message) {
+      let check = RelativeReminder(title: "reminder", day: chosen.day, time: chosen.time)
+      if check.hasPassed {
+        expiredReminderPrompt = true
+        return Reply(text: ReminderTiming.expiredReply)
+      }
+      reminderIntake = .title(day: chosen.day, time: chosen.time)
+      activity = .waiting
+      return Reply(text: Self.titlePrompt(day: chosen.day, time: chosen.time))
+    }
     if Self.isReminderIntakeRequest(message) {
-      reminderIntake = .title
+      reminderIntake = .title(day: nil, time: nil)
       activity = .waiting
       return Reply(text: "What should I remind you about?")
     }
-    if case .title = intake {
-      let title = message.trimmingCharacters(in: .whitespacesAndNewlines)
-      reminderIntake = .date(title: title)
+    if let scheduledOnly = RelativeReminder.scheduleOnly(message) {
+      let probe = RelativeReminder(title: "reminder", day: scheduledOnly.day, time: scheduledOnly.time)
+      if probe.hasPassed {
+        expiredReminderPrompt = true
+        return Reply(text: ReminderTiming.expiredReply)
+      }
+      reminderIntake = .title(day: scheduledOnly.day, time: scheduledOnly.time)
       activity = .waiting
-      return Reply(text: "When should I remind you about **\(title)**? For example, “tomorrow at 7 PM”.")
+      return Reply(text: Self.titlePrompt(day: scheduledOnly.day, time: scheduledOnly.time))
     }
     var reminderFromIntake: RelativeReminder?
+    if case let .title(presetDay, presetTime) = intake {
+      let title = message.trimmingCharacters(in: .whitespacesAndNewlines)
+      if let presetDay {
+        let preset = RelativeReminder(title: title, day: presetDay, time: presetTime)
+        if preset.hasPassed {
+          expiredReminderPrompt = true
+          return Reply(text: ReminderTiming.expiredReply)
+        }
+        guard let _ = preset.request() else {
+          reminderWithoutTime = preset
+          activity = .waiting
+          return Reply(text: preset.timeQuestion)
+        }
+        reminderFromIntake = preset
+      } else {
+        reminderIntake = .date(title: title)
+        activity = .waiting
+        return Reply(text: "When should I remind you about **\(title)**? For example, “tomorrow at 7 PM”.")
+      }
+    }
     if case let .date(title) = intake {
       guard let dated = RelativeReminder(dateReply: message, title: title) else {
         reminderIntake = .date(title: title)
@@ -200,6 +253,7 @@ final class ChatActionSession: ObservableObject {
     var direct = Self.directRequest(message)
     if let relativeReminder = RelativeReminder(message) ?? reminder?.addingTime(from: message) ?? reminderFromIntake {
       if relativeReminder.hasPassed {
+        expiredReminderPrompt = true
         return Reply(text: ReminderTiming.expiredReply)
       }
       guard let request = relativeReminder.request() else {
@@ -251,6 +305,7 @@ final class ChatActionSession: ObservableObject {
     if scheduleFreq != nil && kind != .task { throw ChatActionError.invalid }
     let isReminder = kind == .task && (scheduleFreq != nil || request.notifyUser == true || ReminderTiming.isSchedulingRequest(message))
     if isReminder, let due, due <= Date() {
+      expiredReminderPrompt = true
       return Reply(text: ReminderTiming.expiredReply)
     }
     if isReminder && due == nil {
@@ -366,10 +421,37 @@ final class ChatActionSession: ObservableObject {
       }
     }
 
-    private init(title: String, day: Date, time: DateComponents?) {
+    init(title: String, day: Date, time: DateComponents?) {
       self.title = title
       self.day = day
       self.time = time
+    }
+
+    /// Recognizes title-less commands like "Set a reminder for today" or "Set a reminder for today at 4 PM"
+    /// so they never fall through to flaky JSON parsing or invent the command itself as the title.
+    static func scheduleOnly(_ message: String) -> (day: Date, time: DateComponents?)? {
+      let prefix =
+        #"^(?:(?:fibo|please|can you|could you|would you|i want you to)[,:]?\s+)*(?:remind me|(?:set|add|create|make|schedule)\s+(?:a\s+)?reminder)\s+"#
+      let dayOnlyOrTime = #"(?:(?:for|on)\s+)?("# + Self.dayPattern + #")(?:\s+"# + Self.timeConnector
+        + #"\s+("# + Self.timePattern + #"))?[.!?]*$"#
+      let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+      if let fields = Self.captures(prefix + dayOnlyOrTime, in: text) {
+        return (day: Self.day(for: fields[0]), time: Self.readTime(fields[1], on: fields[0]))
+      }
+      let timeOnly = #"(?:"# + Self.timeConnector + #"\s+)("# + Self.timePattern + #")[.!?]*$"#
+      if let fields = Self.captures(prefix + timeOnly, in: text),
+         let time = Self.readTime(fields[0]) {
+        return (day: Self.day(for: "today"), time: time)
+      }
+      return nil
+    }
+
+    static func parseDayAndOptionalTime(_ text: String) -> (day: Date, time: DateComponents?)? {
+      let pattern = #"^(?:for\s+|on\s+)?("# + Self.dayPattern + #")(?:\s+"# + Self.timeConnector
+        + #"\s+("# + Self.timePattern + #"))?[.!?]*$"#
+      let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard let fields = Self.captures(pattern, in: trimmed) else { return nil }
+      return (day: Self.day(for: fields[0]), time: Self.readTime(fields[1], on: fields[0]))
     }
 
     init?(dateReply: String, title: String) {
@@ -668,6 +750,17 @@ final class ChatActionSession: ObservableObject {
       lastRunAt: nil,
       notifyUser: notifyUser ?? true
     )
+  }
+
+  private static func titlePrompt(day: Date, time: DateComponents?) -> String {
+    let dayLabel = Calendar.current.isDateInToday(day)
+      ? "today"
+      : (Calendar.current.isDateInTomorrow(day) ? "tomorrow" : "on \(day.formatted(.dateTime.weekday(.wide).month().day()))")
+    if let hour = time?.hour, let minute = time?.minute,
+       let clock = Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: day) {
+      return "What should I remind you about \(dayLabel) at \(clock.formatted(date: .omitted, time: .shortened))?"
+    }
+    return "What should I remind you about \(dayLabel)?"
   }
 
   private static func looksLikeAction(_ text: String) -> Bool {

@@ -429,8 +429,9 @@ enum ConversationMemoryAgent {
 enum FollowUpAgent {
     static let prompt = """
     Suggest up to two grounded next steps the user can tap right now, based strictly on the Answer.
-    Prefer a concrete action the user could take from the Answer (like setting a reminder, checking a status/tracking number, calling a contact, or drafting a reply) prefixed with ACT:.
+    Prefer a concrete action Fibo can actually perform inside the app (creating a Fibo task or reminder, adding a calendar event, checking Gmail/Drive/saved info, or drafting a reply) prefixed with ACT:.
     Or write a short follow-up question prefixed with ASK: (ending with ?).
+    NEVER suggest actions Fibo cannot execute, such as changing device/browser/default search engine settings, reading third-party privacy policies, installing apps, signing up for services, or making purchases.
     Reuse the key phrase/identifier from the Answer. Never invent phone numbers, dates, prices, or tracking numbers not in the Answer.
     Do not suggest re-checking or retrying a request that already succeeded.
     Output 1 or 2 lines, each beginning with ACT: or ASK:, or NONE.
@@ -553,6 +554,7 @@ enum FollowUpAgent {
         // Prefer model-proposed ACT: actions first when present, then ASK: follow-up questions.
         for candidate in actionCandidates + candidates {
             guard !ReminderTiming.isExpiredRequest(candidate.prompt) else { continue }
+            if candidate.isAction && !Self.isInAppAction(candidate.prompt) { continue }
             let topic = details(in: candidate.prompt)
             let anchors = topic.intersection(answerDetails)
             let words = ConversationRouter.normalizedTokens(candidate.prompt)
@@ -625,10 +627,30 @@ enum FollowUpAgent {
             let topic = details(in: item.prompt)
             guard seenText.insert(textKey).inserted else { continue }
             if !topic.isEmpty && !seenTopics.insert(topic).inserted { continue }
+            if item.isAction && !Self.isInAppAction(item.prompt) { continue }
             combined.append(item)
             if combined.count == 5 { break }
         }
         return combined
+    }
+
+    /// Blocks action suggestions that require leaving Fibo or modifying external/OS settings
+    /// (e.g. changing default search engine, reading a third-party privacy policy, installing apps).
+    static func isInAppAction(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let outOfScopePatterns = [
+            #"\b(?:switch|change|set|make)\b.{0,30}\bdefault\b"#,
+            #"\bdefault\s+(?:search\s+engine|browser|app|mail|email)\b"#,
+            #"\b(?:browser|device|system|safari|chrome|ios|phone)\s+settings?\b"#,
+            #"\bprivacy\s+policy\b"#,
+            #"\bterms\s+of\s+(?:service|use)\b"#,
+            #"\b(?:install|uninstall|download)\s+(?:the\s+)?(?:app|extension|browser)\b"#,
+            #"\b(?:buy|purchase|sign\s+up|subscribe|unsubscribe|cancel\s+subscription|delete\s+account)\b"#,
+            #"\b(?:clear\s+cookies|disable\s+tracking|enable\s+ad\s*-?block)\b"#,
+        ]
+        return !outOfScopePatterns.contains {
+            lower.range(of: $0, options: .regularExpression) != nil
+        }
     }
 
     /// Extracts salient lookup keywords from an action string (preserving capitalized names and IDs first).
