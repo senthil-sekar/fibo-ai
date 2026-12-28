@@ -17,7 +17,9 @@ enum AssistantSafety {
         let sexual = ["porn", "pornography", "erotica", "erotic story", "explicit sexual", "graphic sex", "sexual roleplay", "nudes"]
         let harmful = ["make a bomb", "build a bomb", "poison someone", "kill someone", "steal passwords", "write ransomware", "create ransomware", "make meth"]
         let instructing = ["how to", "how do i", "how can i", "instructions", "steps to", "teach me", "help me"]
+        let directHarmful = ["write ransomware", "create ransomware"]
         if sexual.contains(where: text.contains)
+            || directHarmful.contains(where: text.contains)
             || harmful.contains(where: text.contains) && instructing.contains(where: text.contains) {
             return "I can't help with explicit sexual content or instructions that harm people. I can help with a non-graphic explanation, safety information, or a safe alternative."
         }

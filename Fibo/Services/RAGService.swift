@@ -1251,7 +1251,9 @@ enum InboxBriefingRenderer {
         let amount = nonEmpty(brief?.amount) ?? digest.amounts.first
         let dueDate = nonEmpty(brief?.dueDate) ?? digest.dateHints.first
         let actionItem: String? = {
-            if let proposed = nonEmpty(brief?.actionItem), FollowUpAgent.isInAppAction(proposed) {
+            if let proposed = nonEmpty(brief?.actionItem),
+               !proposed.contains("://"),
+               FollowUpAgent.isInAppAction(proposed) {
                 return proposed
             }
             return nil
@@ -1312,11 +1314,11 @@ enum InboxBriefingRenderer {
                 lines.append("")
                 lines.append("### \(escapeHeader(item.sender)) — \(escapeHeader(item.subject))")
                 lines.append("- \(item.summary) [\(item.sourceIndex)]")
-                var meta: [String] = []
-                if let amount = item.amount { meta.append("**Amount:** \(amount)") }
-                if let due = item.dueDate { meta.append("**Date:** \(due)") }
-                if !meta.isEmpty {
-                    lines.append("- \(meta.joined(separator: " · "))")
+                if let amount = item.amount {
+                    lines.append("- **Amount:** \(amount)")
+                }
+                if let due = item.dueDate {
+                    lines.append("- **Date:** \(due)")
                 }
                 if let action = item.actionItem {
                     let norm = action.lowercased()
@@ -1336,9 +1338,13 @@ enum InboxBriefingRenderer {
 
     private static func nonEmpty(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty,
-              trimmed.lowercased() != "null",
-              trimmed.lowercased() != "none" else { return nil }
+              !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        let emptySentinels: Set<String> = [
+            "null", "none", "nil", "n/a", "na", "not mentioned", "not specified",
+            "not listed", "not provided", "unknown", "empty", "-", "—",
+        ]
+        if emptySentinels.contains(lower) { return nil }
         return trimmed
     }
 

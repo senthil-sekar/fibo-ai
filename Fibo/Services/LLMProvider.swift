@@ -487,13 +487,13 @@ struct StructuredEmailBrief: Codable, Equatable, Sendable {
         @Guide(description: "Exactly one category: action, billing, meeting, or update.")
         var category: String
 
-        @Guide(description: "Exact payment amount mentioned in this email, or nil if none.")
+        @Guide(description: "Exact payment amount mentioned in this email, or empty/null if none. Never write 'nil' or 'N/A'.")
         var amount: String?
 
-        @Guide(description: "Exact due date or event date mentioned in this email, or nil if none.")
+        @Guide(description: "Exact due date or event date mentioned in this email, or empty/null if none. Never write 'nil' or 'N/A'.")
         var dueDate: String?
 
-        @Guide(description: "Short actionable follow-up Fibo can turn into a task/reminder (e.g. 'Set a reminder to pay the electric bill'), or nil if no action is needed.")
+        @Guide(description: "Short actionable follow-up Fibo can turn into a task or reminder (under 12 words, no URLs), or empty/null if no action is needed.")
         var actionItem: String?
     }
 

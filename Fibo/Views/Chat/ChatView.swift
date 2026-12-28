@@ -2836,44 +2836,35 @@ struct CollapsibleInlineText: View {
     }
 }
 
-private struct PanelHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 /// Renders content normally when compact and switches to an inner scroll view
-/// only once it exceeds `maxHeight`, avoiding both `Show more` truncation and scroll hijacking.
+/// only once it exceeds `maxHeight`, continuously re-measuring so cards never leave blank space.
 struct MaxHeightScrollPanel<Content: View>: View {
     let maxHeight: CGFloat
     @ViewBuilder let content: () -> Content
     @State private var measuredHeight: CGFloat = 0
 
     var body: some View {
-        let needsScroll = measuredHeight > maxHeight
+        let needsScroll = measuredHeight > maxHeight + 16
         Group {
             if needsScroll {
                 ScrollView(.vertical, showsIndicators: true) {
-                    content()
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    measuredContent
                 }
                 .frame(height: maxHeight)
             } else {
-                content()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        GeometryReader { geo in
-                            Color.clear.preference(key: PanelHeightKey.self, value: geo.size.height)
-                        }
-                    )
+                measuredContent
             }
         }
-        .onPreferenceChange(PanelHeightKey.self) { height in
-            if height > 0 && abs(height - measuredHeight) > 1 {
-                measuredHeight = height
+    }
+
+    private var measuredContent: some View {
+        content()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { height in
+                if height > 0 && abs(height - measuredHeight) > 1 {
+                    measuredHeight = height
+                }
             }
-        }
     }
 }
 

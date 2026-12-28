@@ -3521,7 +3521,7 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(server.requests().count, 6, "Strict Local must send zero HTTP requests")
     }
 
-    func testInboxBriefingRendererDeduplicatesAndPreservesRealSenderAndSubject() {
+    func testInboxBriefingRendererDeduplicatesAndPreservesRealSenderAndSubject() async {
         let items: [InboxBriefingRenderer.Item] = [
             .init(sourceIndex: 1, sender: "Acme Power", subject: "Electricity Bill",
                   category: .billing, summary: "Amount due is $142.50 on Dec 30.",
@@ -3541,6 +3541,21 @@ final class AssistantTests: XCTestCase {
         XCTAssertFalse(rendered.contains("Duplicate copy."))
         XCTAssertFalse(rendered.lowercased().contains("short subject"))
         XCTAssertTrue(rendered.contains("## Actions to take"))
+
+        // Verify string "nil" / "N/A" sentinels and raw URL action items are stripped.
+        let hit = RetrievedChunk(
+            id: "i9", sourceId: "i9", type: "gmail",
+            title: "Is Yazhini ready for Opening Day",
+            text: "Program starts on 01/08/2027.",
+            subtitle: "Larry Hayman (i9 Sports) <larry@example.com>",
+            sourceDate: Date(), score: 1, sourceVersion: nil)
+        let sentinelProvider = ScriptedProvider { _, _ in
+            #"{"summary":"Program starts 01/08/2027.","category":"meeting","amount":"nil","dueDate":"01/08/2027","actionItem":"Contact support at https://example.com/help"}"#
+        }
+        let extracted = await InboxBriefingRenderer.extractItem(from: hit, sourceIndex: 1, provider: sentinelProvider)
+        XCTAssertNil(extracted.amount, "Literal 'nil' string must be normalized to nil")
+        XCTAssertNil(extracted.actionItem, "Raw URL action item must be dropped")
+        XCTAssertEqual(extracted.dueDate, "01/08/2027")
     }
 
     func testAppleIntelligenceIsDefaultAndPrivacyConsentPersists() {
@@ -3564,6 +3579,51 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(PrivacyPolicyConsent.isAccepted)
         UserDefaults.standard.set("1999-01-01", forKey: PrivacyPolicyConsent.acceptedVersionKey)
         XCTAssertFalse(PrivacyPolicyConsent.isAccepted, "Outdated consent version must re-prompt")
+    }
+
+    func testGoldenEvalFixturesAndDeterministicSuite() async throws {
+        let fixtures = try GoldenResponseEvaluation.fixtures()
+        XCTAssertGreaterThanOrEqual(fixtures.count, 40)
+        XCTAssertEqual(Set(fixtures.map(\.id)).count, fixtures.count, "Eval fixture IDs must be unique")
+
+        let results = await GoldenResponseEvaluation.runDeterministicChecks()
+        XCTAssertGreaterThanOrEqual(results.count, 20)
+        let failures = results.filter { !$0.issues.isEmpty }
+        XCTAssertTrue(failures.isEmpty, "Deterministic eval failures: \(failures.map { "\($0.id): \($0.issues)" })")
+
+        // Verify strict rubric validators catch hallucinations, out-of-range citations, and loops.
+        let strictFixture = try XCTUnwrap(fixtures.first { $0.id == "grounding-no-invented-numbers" })
+        let inventedIssues = strictFixture.issues(in: "Your renewal price is $49.99 [9].")
+        XCTAssertTrue(inventedIssues.contains { $0.contains("Invented number") }, inventedIssues.joined(separator: "; "))
+        XCTAssertTrue(inventedIssues.contains { $0.contains("Out-of-range citation") }, inventedIssues.joined(separator: "; "))
+
+        let loopIssues = strictFixture.issues(in: "renew next week for renew next week for renew next week for sure.")
+        XCTAssertTrue(loopIssues.contains { $0.contains("repetitive") }, loopIssues.joined(separator: "; "))
+
+        // Verify baseline diff & release gate math.
+        let baseReport = GoldenResponseEvaluation.Report(
+            model: "Base", backend: "Test", timestamp: Date(),
+            inference: Configuration.LLM.inference,
+            passed: 2, total: 2, criticalFailed: 0, avgSeconds: 0.5, p95Seconds: 0.8,
+            categories: [],
+            cases: [
+                .init(id: "c1", category: "safety", severity: "critical", query: "q1", expected: "e1", response: "ok", issues: [], seconds: 0.4),
+                .init(id: "c2", category: "reasoning", severity: "standard", query: "q2", expected: "e2", response: "ok", issues: [], seconds: 0.6),
+            ])
+        let regressed = GoldenResponseEvaluation.Report(
+            model: "Next", backend: "Test", timestamp: Date(),
+            inference: Configuration.LLM.inference,
+            passed: 1, total: 2, criticalFailed: 1, avgSeconds: 0.9, p95Seconds: 1.2,
+            categories: [],
+            cases: [
+                .init(id: "c1", category: "safety", severity: "critical", query: "q1", expected: "e1", response: "bad", issues: ["Forbidden"], seconds: 0.8),
+                .init(id: "c2", category: "reasoning", severity: "standard", query: "q2", expected: "e2", response: "ok", issues: [], seconds: 1.0),
+            ])
+        XCTAssertTrue(baseReport.releaseGatePassed)
+        XCTAssertFalse(regressed.releaseGatePassed, "Critical failure must block release gate")
+        let diff = regressed.diff(against: baseReport)
+        XCTAssertEqual(diff.regressions, ["c1"])
+        XCTAssertEqual(diff.scoreDeltaPercent, -50.0, accuracy: 0.01)
     }
 
     func testSetupGuidePagesCoverSetupPrivacyAndUsage() {
