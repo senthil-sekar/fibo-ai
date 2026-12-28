@@ -114,7 +114,7 @@ enum ModelCatalog {
             approxSizeGB: 1.8,
             description: "Best speed-quality balance. Ideal for journal reflection and RAG queries.",
             tier: .balanced,
-            isRecommended: true
+            isRecommended: false
         ),
         CatalogModel(
             id: "mlx-community/Phi-4-mini-instruct-4bit",
@@ -132,9 +132,9 @@ enum ModelCatalog {
             family: "Qwen",
             parameters: "4B",
             approxSizeGB: 2.3,
-            description: "Alibaba's Qwen 3 4B model. High capability for detailed chat and analysis.",
+            description: "Recommended default: Alibaba's Qwen 3 4B model with strong tool calling, JSON accuracy, and reasoning on iPhone.",
             tier: .balanced,
-            isRecommended: false
+            isRecommended: true
         ),
         CatalogModel(
             id: "mlx-community/Qwen2.5-3B-Instruct-4bit",

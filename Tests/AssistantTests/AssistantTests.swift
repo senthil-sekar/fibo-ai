@@ -2913,7 +2913,7 @@ final class AssistantTests: XCTestCase {
             }
             XCTAssertTrue(inbox.contains("Invoice \(round)-0"))
             XCTAssertTrue(inbox.contains("$142.50"))
-            XCTAssertTrue(inbox.contains("Summarize the inbox messages above"))
+            XCTAssertTrue(inbox.contains("## "))
             XCTAssertFalse(inbox.contains("my emal"))
             XCTAssertFalse(inbox.contains(marker))
 
@@ -3224,6 +3224,303 @@ final class AssistantTests: XCTestCase {
 
         let brokenChart = ChatMarkdownParser.blocks("```fibo-chart\n{\"type\":\"bar\",\"points\":[{\"label\":\"Example Value\",\"value\":42}]}\n```")
         XCTAssertTrue(brokenChart.isEmpty, "Rejected placeholder chart JSON must not render as raw code")
+    }
+
+    func testCloudLLMProviderParsingAndStrictLocalFallback() {
+        XCTAssertEqual(
+            CloudLLMProvider.parseOpenAISSELine(#"data: {"choices":[{"delta":{"content":"Hello"}}]}"#),
+            "Hello")
+        XCTAssertNil(CloudLLMProvider.parseOpenAISSELine("data: [DONE]"))
+        XCTAssertEqual(
+            CloudLLMProvider.parseAnthropicSSELine(#"data: {"type":"content_block_delta","delta":{"text":"Hi"}}"#),
+            "Hi")
+        XCTAssertNotNil(CloudLLMProvider.validatedEndpointURL("https://api.openai.com/v1", path: "/chat/completions"))
+        XCTAssertNotNil(CloudLLMProvider.validatedEndpointURL("http://127.0.0.1:1234/v1", path: "/chat/completions"))
+        XCTAssertNil(CloudLLMProvider.validatedEndpointURL("http://example.com/v1", path: "/chat/completions"))
+
+        let oldStrict = UserDefaults.standard.object(forKey: PrivacyPolicy.strictLocalKey)
+        let oldBackend = UserDefaults.standard.object(forKey: LLMService.backendKey)
+        defer {
+            if let oldStrict { UserDefaults.standard.set(oldStrict, forKey: PrivacyPolicy.strictLocalKey) }
+            else { UserDefaults.standard.removeObject(forKey: PrivacyPolicy.strictLocalKey) }
+            if let oldBackend { UserDefaults.standard.set(oldBackend, forKey: LLMService.backendKey) }
+            else { UserDefaults.standard.removeObject(forKey: LLMService.backendKey) }
+        }
+        UserDefaults.standard.set(true, forKey: PrivacyPolicy.strictLocalKey)
+        UserDefaults.standard.set(AIBackend.cloudAPI.rawValue, forKey: LLMService.backendKey)
+        XCTAssertNotEqual(LLMService.resolvedBackend, .cloudAPI, "Strict Local must never route to Cloud API")
+    }
+
+    /// Spins up a real loopback HTTP/1.1 server to verify CloudLLMProvider end-to-end
+    /// over NetworkAccess.shared.bytes(for:): headers, JSON bodies, SSE streaming,
+    /// Anthropic/OpenAI/OpenRouter wire formats, 401/429/500 errors, and Keychain routing.
+    func testCloudLLMProviderEndToEndLoopbackSimulation() async throws {
+        final class LoopbackServer: @unchecked Sendable {
+            let port: UInt16
+            private let listenFD: Int32
+            private let queue = DispatchQueue(label: "fibo.test.loopback")
+            private let lock = NSLock()
+            private var capturedRequests: [String] = []
+            private var responseQueue: [(status: String, contentType: String, body: String)] = []
+            private var stopped = false
+
+            init() throws {
+                let fd = socket(AF_INET, SOCK_STREAM, 0)
+                guard fd >= 0 else { throw NSError(domain: "Loopback", code: 1) }
+                var reuse: Int32 = 1
+                setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+                var addr = sockaddr_in()
+                addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                addr.sin_family = sa_family_t(AF_INET)
+                addr.sin_port = 0
+                addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+                let bound = withUnsafePointer(to: &addr) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+                guard bound == 0, listen(fd, 8) == 0 else {
+                    close(fd)
+                    throw NSError(domain: "Loopback", code: 2)
+                }
+                var actual = sockaddr_in()
+                var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let ok = withUnsafeMutablePointer(to: &actual) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        getsockname(fd, $0, &len)
+                    }
+                }
+                guard ok == 0 else {
+                    close(fd)
+                    throw NSError(domain: "Loopback", code: 3)
+                }
+                self.listenFD = fd
+                self.port = UInt16(bigEndian: actual.sin_port)
+                startAcceptLoop()
+            }
+
+            func enqueue(status: String, contentType: String = "text/event-stream", body: String) {
+                lock.withLock { responseQueue.append((status, contentType, body)) }
+            }
+
+            func requests() -> [String] {
+                lock.withLock { capturedRequests }
+            }
+
+            func stop() {
+                lock.withLock { stopped = true }
+                close(listenFD)
+            }
+
+            private func startAcceptLoop() {
+                queue.async { [weak self] in
+                    while let self {
+                        let isStopped = self.lock.withLock { self.stopped }
+                        if isStopped { break }
+                        let client = accept(self.listenFD, nil, nil)
+                        if client < 0 { break }
+                        self.handle(client)
+                    }
+                }
+            }
+
+            private func handle(_ client: Int32) {
+                defer { close(client) }
+                var raw = Data()
+                var buf = [UInt8](repeating: 0, count: 4096)
+                var headerEnd: Range<Data.Index>?
+                var expectedTotal: Int?
+                let separator = Data("\r\n\r\n".utf8)
+                while true {
+                    let n = recv(client, &buf, buf.count, 0)
+                    if n <= 0 { break }
+                    raw.append(contentsOf: buf[0..<n])
+                    if headerEnd == nil, let found = raw.range(of: separator) {
+                        headerEnd = found
+                        let hdrText = String(data: raw[..<found.lowerBound], encoding: .utf8) ?? ""
+                        let contentLen = hdrText.components(separatedBy: "\r\n")
+                            .first { $0.lowercased().hasPrefix("content-length:") }
+                            .flatMap { Int($0.split(separator: ":")[1].trimmingCharacters(in: .whitespaces)) } ?? 0
+                        expectedTotal = found.upperBound + contentLen
+                    }
+                    if let expectedTotal, raw.count >= expectedTotal { break }
+                }
+                let text = String(data: raw, encoding: .utf8) ?? ""
+                let next = lock.withLock { () -> (status: String, contentType: String, body: String) in
+                    capturedRequests.append(text)
+                    return responseQueue.isEmpty ? ("500 Internal Server Error", "text/plain", "empty") : responseQueue.removeFirst()
+                }
+                let bodyData = Data(next.body.utf8)
+                let head = "HTTP/1.1 \(next.status)\r\nContent-Type: \(next.contentType)\r\nContent-Length: \(bodyData.count)\r\nConnection: close\r\n\r\n"
+                let responseData = Data(head.utf8) + bodyData
+                responseData.withUnsafeBytes { ptr in
+                    guard let base = ptr.baseAddress else { return }
+                    var sent = 0
+                    while sent < responseData.count {
+                        let written = send(client, base.advanced(by: sent), responseData.count - sent, 0)
+                        if written <= 0 { break }
+                        sent += written
+                    }
+                }
+            }
+        }
+
+        let server = try LoopbackServer()
+        defer { server.stop() }
+        let baseURL = "http://127.0.0.1:\(server.port)/v1"
+
+        let oldStrict = UserDefaults.standard.object(forKey: PrivacyPolicy.strictLocalKey)
+        let oldBackend = UserDefaults.standard.object(forKey: LLMService.backendKey)
+        let oldPreset = UserDefaults.standard.object(forKey: LLMService.cloudPresetKey)
+        let oldModel = UserDefaults.standard.object(forKey: LLMService.cloudModelKey)
+        let oldURL = UserDefaults.standard.object(forKey: LLMService.cloudCustomURLKey)
+        defer {
+            if let oldStrict { UserDefaults.standard.set(oldStrict, forKey: PrivacyPolicy.strictLocalKey) }
+            else { UserDefaults.standard.removeObject(forKey: PrivacyPolicy.strictLocalKey) }
+            if let oldBackend { UserDefaults.standard.set(oldBackend, forKey: LLMService.backendKey) }
+            else { UserDefaults.standard.removeObject(forKey: LLMService.backendKey) }
+            if let oldPreset { UserDefaults.standard.set(oldPreset, forKey: LLMService.cloudPresetKey) }
+            else { UserDefaults.standard.removeObject(forKey: LLMService.cloudPresetKey) }
+            if let oldModel { UserDefaults.standard.set(oldModel, forKey: LLMService.cloudModelKey) }
+            else { UserDefaults.standard.removeObject(forKey: LLMService.cloudModelKey) }
+            if let oldURL { UserDefaults.standard.set(oldURL, forKey: LLMService.cloudCustomURLKey) }
+            else { UserDefaults.standard.removeObject(forKey: LLMService.cloudCustomURLKey) }
+            try? KeychainService.shared.deleteAPIKey(for: CloudProviderPreset.custom.keychainAccount)
+        }
+        UserDefaults.standard.set(false, forKey: PrivacyPolicy.strictLocalKey)
+
+        // 1. OpenAI-compatible SSE streaming + Authorization Bearer header + history
+        server.enqueue(status: "200 OK", body: """
+        data: {"choices":[{"delta":{"role":"assistant"}}]}
+
+        data: {"choices":[{"delta":{"content":"Gold is "}}]}
+
+        data: {"choices":[{"delta":{"content":"rising."}}]}
+
+        data: [DONE]
+
+        """)
+        let openAIProvider = CloudLLMProvider(config: CloudLLMConfig(
+            preset: .openRouter, baseURL: baseURL, model: "openai/gpt-4o-mini", apiKey: "sk-test-openrouter"))
+        let openAIResult = try await openAIProvider.complete(
+            systemPrompt: "Be concise.",
+            userMessage: "Summarize status",
+            history: [["role": "user", "content": "Hi"], ["role": "assistant", "content": "Hello"]])
+        XCTAssertEqual(openAIResult, "Gold is rising.")
+
+        // 2. Anthropic Messages API SSE streaming + x-api-key + anthropic-version
+        server.enqueue(status: "200 OK", body: """
+        event: message_start
+        data: {"type":"message_start","message":{"id":"msg_1"}}
+
+        event: content_block_delta
+        data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Claude "}}
+
+        event: content_block_delta
+        data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"works."}}
+
+        event: message_stop
+        data: {"type":"message_stop"}
+
+        """)
+        let anthropicProvider = CloudLLMProvider(config: CloudLLMConfig(
+            preset: .anthropic, baseURL: baseURL, model: "claude-sonnet-4-20250514", apiKey: "sk-ant-test"))
+        let anthropicResult = try await anthropicProvider.complete(
+            systemPrompt: "Be concise.", userMessage: "Ping", history: [])
+        XCTAssertEqual(anthropicResult, "Claude works.")
+
+        // 3. Error mapping: 401 -> unauthorized, 429 -> rateLimited, 500 -> httpFailure(500)
+        server.enqueue(status: "401 Unauthorized", contentType: "application/json", body: #"{"error":"bad key"}"#)
+        do {
+            _ = try await openAIProvider.complete(systemPrompt: "s", userMessage: "u", history: [])
+            XCTFail("Expected 401 to throw CloudLLMError.unauthorized")
+        } catch let err as CloudLLMError {
+            XCTAssertEqual(err, .unauthorized)
+        }
+
+        server.enqueue(status: "429 Too Many Requests", contentType: "application/json", body: #"{"error":"rate limit"}"#)
+        do {
+            _ = try await openAIProvider.complete(systemPrompt: "s", userMessage: "u", history: [])
+            XCTFail("Expected 429 to throw CloudLLMError.rateLimited")
+        } catch let err as CloudLLMError {
+            XCTAssertEqual(err, .rateLimited)
+        }
+
+        server.enqueue(status: "503 Service Unavailable", contentType: "application/json", body: #"{"error":"down"}"#)
+        do {
+            _ = try await openAIProvider.complete(systemPrompt: "s", userMessage: "u", history: [])
+            XCTFail("Expected 503 to throw CloudLLMError.httpFailure(503)")
+        } catch let err as CloudLLMError {
+            XCTAssertEqual(err, .httpFailure(503))
+        }
+
+        // 4. Full Keychain -> LLMService.activeProvider -> RAGService.streamResponse wiring
+        try KeychainService.shared.saveAPIKey("sk-keychain-demo", for: CloudProviderPreset.custom.keychainAccount)
+        UserDefaults.standard.set(AIBackend.cloudAPI.rawValue, forKey: LLMService.backendKey)
+        UserDefaults.standard.set(CloudProviderPreset.custom.rawValue, forKey: LLMService.cloudPresetKey)
+        UserDefaults.standard.set("demo-model", forKey: LLMService.cloudModelKey)
+        UserDefaults.standard.set(baseURL, forKey: LLMService.cloudCustomURLKey)
+        XCTAssertEqual(LLMService.resolvedBackend, .cloudAPI)
+        XCTAssertTrue(RAGService.shared.isReady)
+
+        server.enqueue(status: "200 OK", body: """
+        data: {"choices":[{"delta":{"content":"Routed via Keychain."}}]}
+
+        data: [DONE]
+
+        """)
+        var ragOutput = ""
+        for try await event in RAGService.shared.streamResponse(to: "Explain photosynthesis briefly") {
+            if case .token(let delta) = event { ragOutput += delta }
+        }
+        XCTAssertEqual(ragOutput, "Routed via Keychain.")
+
+        // Verify exact wire headers and paths sent to the server
+        let captured = server.requests()
+        guard captured.count == 6 else {
+            return XCTFail("Expected 6 HTTP requests, got \(captured.count)")
+        }
+        XCTAssertTrue(captured[0].hasPrefix("POST /v1/chat/completions "))
+        XCTAssertTrue(captured[0].lowercased().contains("authorization: bearer sk-test-openrouter"))
+        XCTAssertTrue(captured[0].lowercased().contains("x-title: fibo ios assistant"))
+        XCTAssertTrue(captured[0].contains(#""stream":true"#))
+        XCTAssertTrue(captured[1].hasPrefix("POST /v1/messages "))
+        XCTAssertTrue(captured[1].lowercased().contains("x-api-key: sk-ant-test"))
+        XCTAssertTrue(captured[1].lowercased().contains("anthropic-version: 2023-06-01"))
+        XCTAssertTrue(captured[5].lowercased().contains("authorization: bearer sk-keychain-demo"))
+        XCTAssertTrue(captured[5].contains(#""model":"demo-model""#))
+
+        // 5. Strict Local blocks actual CloudLLMProvider request BEFORE hitting the network
+        UserDefaults.standard.set(true, forKey: PrivacyPolicy.strictLocalKey)
+        do {
+            _ = try await openAIProvider.complete(systemPrompt: "s", userMessage: "u", history: [])
+            XCTFail("Expected Strict Local to block CloudLLMProvider before transport")
+        } catch is PrivacyPolicy.PolicyError {
+            // Expected
+        }
+        XCTAssertEqual(server.requests().count, 6, "Strict Local must send zero HTTP requests")
+    }
+
+    func testInboxBriefingRendererDeduplicatesAndPreservesRealSenderAndSubject() {
+        let items: [InboxBriefingRenderer.Item] = [
+            .init(sourceIndex: 1, sender: "Acme Power", subject: "Electricity Bill",
+                  category: .billing, summary: "Amount due is $142.50 on Dec 30.",
+                  amount: "$142.50", dueDate: "Dec 30", actionItem: "Set a reminder to pay Acme Power"),
+            .init(sourceIndex: 2, sender: "Acme Power", subject: "Electricity Bill",
+                  category: .billing, summary: "Duplicate copy.",
+                  amount: "$142.50", dueDate: "Dec 30", actionItem: nil),
+            .init(sourceIndex: 3, sender: "Alex", subject: "Interview confirmed",
+                  category: .action, summary: "Please confirm your 2 PM slot.",
+                  amount: nil, dueDate: "2 PM", actionItem: "Reply to Alex confirming 2 PM"),
+        ]
+        let rendered = InboxBriefingRenderer.render(items: items)
+        XCTAssertTrue(rendered.contains("## Action needed"))
+        XCTAssertTrue(rendered.contains("## Bills and dates"))
+        XCTAssertTrue(rendered.contains("### Acme Power — Electricity Bill"))
+        XCTAssertTrue(rendered.contains("### Alex — Interview confirmed"))
+        XCTAssertFalse(rendered.contains("Duplicate copy."))
+        XCTAssertFalse(rendered.lowercased().contains("short subject"))
+        XCTAssertTrue(rendered.contains("## Actions to take"))
     }
 
     func testSetupGuidePagesCoverSetupPrivacyAndUsage() {

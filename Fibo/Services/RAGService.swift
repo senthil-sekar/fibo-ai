@@ -86,6 +86,13 @@ final class RAGService: ObservableObject {
                 systemPrompt: systemPrompt, userMessage: userMessage, history: history,
                 maxOutputTokens: maxOutputTokens, temperature: temperature)
         }
+        #if canImport(FoundationModels)
+            if #available(iOS 26.0, macOS 26.0, *), let fm = active as? FoundationModelsProvider {
+                return try await fm.complete(
+                    systemPrompt: systemPrompt, userMessage: userMessage, history: history,
+                    temperature: temperature)
+            }
+        #endif
         return try await active.complete(
             systemPrompt: systemPrompt, userMessage: userMessage, history: history)
     }
@@ -119,7 +126,9 @@ final class RAGService: ObservableObject {
 
     /// Model files alone do not make generation available (e.g. in Simulator).
     var isReady: Bool {
-        LocalModelRuntime.supportsInference && localModelAssessment == .available
+        if provider != nil { return true }
+        if LLMService.isNonMLXBackendReady { return true }
+        return LocalModelRuntime.supportsInference && localModelAssessment == .available
     }
 
     // MARK: - Indexing
@@ -660,6 +669,25 @@ final class RAGService: ObservableObject {
                     } else {
                         nil
                     }
+                    if let gmailRequest, gmailRequest.isInboxOverview, !usedHits.isEmpty {
+                        let active = provider ?? LLMService.activeProvider
+                        var briefs: [InboxBriefingRenderer.Item] = []
+                        for (offset, hit) in usedHits.enumerated() {
+                            try Task.checkCancellation()
+                            let item = await InboxBriefingRenderer.extractItem(
+                                from: hit, sourceIndex: offset + 1, provider: active)
+                            briefs.append(item)
+                        }
+                        let rendered = InboxBriefingRenderer.render(items: briefs)
+                        guard recallRevision == AssistantStore.recallRevision else { throw CancellationError() }
+                        continuation.yield(.token(rendered))
+                        if gmailRequest.filtersInboxNoise, !gmailRequest.resummarize,
+                           gmailRequest.since == nil, gmailRequest.until == nil {
+                            SummarizedEmailStore.markSummarized(usedHits.map(\.sourceId))
+                        }
+                        continuation.finish()
+                        return
+                    }
                     let stream = (provider ?? LLMService.activeProvider).streamComplete(
                         systemPrompt: systemPrompt,
                         userMessage: contextPrefix + userMessage,
@@ -1151,5 +1179,171 @@ enum SummarizedEmailStore {
 
     static func reset() {
         UserDefaults.standard.removeObject(forKey: key)
+    }
+}
+
+// MARK: - Typed Single-Email Extraction & Native Swift Inbox Briefing Renderer
+
+/// Runs one tiny focused extraction per email (using Apple `@Generable` guided generation
+/// when available) and renders the final Markdown briefing deterministically in Swift so
+/// the model can never invent senders, subjects, duplicate rows, or fake bills.
+enum InboxBriefingRenderer {
+    struct Item: Equatable, Sendable {
+        let sourceIndex: Int
+        let sender: String
+        let subject: String
+        let category: EmailDigest.Category
+        let summary: String
+        let amount: String?
+        let dueDate: String?
+        let actionItem: String?
+    }
+
+    static func extractItem(
+        from hit: RetrievedChunk, sourceIndex: Int, provider: any LLMProvider
+    ) async -> Item {
+        let digest = EmailDigest.extract(subject: hit.title, sender: hit.subtitle, body: hit.text)
+        let sender = digest.senderName.isEmpty ? "Unknown sender" : digest.senderName
+        let subject = hit.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "(No subject)" : hit.title.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var brief: StructuredEmailBrief?
+        #if canImport(FoundationModels)
+            if #available(iOS 26.0, macOS 26.0, *), let fm = provider as? FoundationModelsProvider {
+                brief = try? await fm.extractEmailBrief(subject: subject, sender: sender, body: hit.text)
+            }
+        #endif
+        if brief == nil {
+            let prompt = """
+            Summarize ONE email as a single JSON object only:
+            {"summary":"One concise factual sentence from the email text.","category":"action|billing|meeting|update","amount":null,"dueDate":null,"actionItem":null}
+            Never invent facts, amounts, dates, or tasks not in the email. Use null when absent.
+            """
+            let input = "From: \(sender)\nSubject: \(subject)\n\n\(String(hit.text.prefix(1_800)))"
+            if let raw = try? await provider.complete(systemPrompt: prompt, userMessage: input, history: []) {
+                brief = decodeBrief(raw)
+            }
+        }
+
+        let category: EmailDigest.Category = {
+            guard let raw = brief?.category.lowercased() else { return digest.category }
+            switch raw {
+            case "action", "action needed": return .action
+            case "billing", "bill", "payment": return .billing
+            case "meeting", "event", "appointment": return .meeting
+            default: return digest.category == .update ? .update : digest.category
+            }
+        }()
+
+        let cleanedBody = hit.text
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackSummary = cleanedBody.isEmpty ? subject : String(cleanedBody.prefix(180))
+        let summaryText: String = {
+            guard let candidate = brief?.summary.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !candidate.isEmpty,
+                  !candidate.lowercased().contains("sender — short subject"),
+                  !candidate.lowercased().contains("sender - short subject") else {
+                return fallbackSummary
+            }
+            return candidate
+        }()
+
+        let amount = nonEmpty(brief?.amount) ?? digest.amounts.first
+        let dueDate = nonEmpty(brief?.dueDate) ?? digest.dateHints.first
+        let actionItem: String? = {
+            if let proposed = nonEmpty(brief?.actionItem), FollowUpAgent.isInAppAction(proposed) {
+                return proposed
+            }
+            return nil
+        }()
+
+        return Item(
+            sourceIndex: sourceIndex,
+            sender: sender,
+            subject: subject,
+            category: category,
+            summary: summaryText,
+            amount: amount,
+            dueDate: dueDate,
+            actionItem: actionItem
+        )
+    }
+
+    static func decodeBrief(_ raw: String) -> StructuredEmailBrief? {
+        var json = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let start = json.firstIndex(of: "{"), let end = json.lastIndex(of: "}"), start <= end {
+            json = String(json[start...end])
+        }
+        guard let data = json.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(StructuredEmailBrief.self, from: data) else {
+            return nil
+        }
+        return decoded
+    }
+
+    static func render(items: [Item]) -> String {
+        guard !items.isEmpty else {
+            return "No recent Primary inbox emails to summarize."
+        }
+        var seenSubjects: Set<String> = []
+        var uniqueItems: [Item] = []
+        for item in items {
+            let key = "\(item.sender.lowercased())|\(item.subject.lowercased())"
+            if seenSubjects.insert(key).inserted {
+                uniqueItems.append(item)
+            }
+        }
+
+        let groups: [(title: String, matches: (EmailDigest.Category) -> Bool)] = [
+            ("Action needed", { $0 == .action }),
+            ("Bills and dates", { $0 == .billing || $0 == .meeting }),
+            ("Important updates", { $0 == .update }),
+        ]
+
+        var sections: [String] = []
+        var actions: [String] = []
+        var seenActions: Set<String> = []
+
+        for group in groups {
+            let groupItems = uniqueItems.filter { group.matches($0.category) }
+            guard !groupItems.isEmpty else { continue }
+            var lines: [String] = ["## \(group.title)"]
+            for item in groupItems {
+                lines.append("")
+                lines.append("### \(escapeHeader(item.sender)) — \(escapeHeader(item.subject))")
+                lines.append("- \(item.summary) [\(item.sourceIndex)]")
+                var meta: [String] = []
+                if let amount = item.amount { meta.append("**Amount:** \(amount)") }
+                if let due = item.dueDate { meta.append("**Date:** \(due)") }
+                if !meta.isEmpty {
+                    lines.append("- \(meta.joined(separator: " · "))")
+                }
+                if let action = item.actionItem {
+                    let norm = action.lowercased()
+                    if seenActions.insert(norm).inserted {
+                        actions.append("- \(action)")
+                    }
+                }
+            }
+            sections.append(lines.joined(separator: "\n"))
+        }
+
+        if !actions.isEmpty {
+            sections.append((["## Actions to take", ""] + actions.prefix(4)).joined(separator: "\n"))
+        }
+        return sections.joined(separator: "\n\n")
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed.lowercased() != "null",
+              trimmed.lowercased() != "none" else { return nil }
+        return trimmed
+    }
+
+    private static func escapeHeader(_ value: String) -> String {
+        value.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

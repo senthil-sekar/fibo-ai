@@ -46,6 +46,9 @@ final class NetworkAccess: @unchecked Sendable {
     func data(from url: URL) async throws -> (Data, URLResponse) {
         try await data(for: URLRequest(url: url))
     }
+    func bytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        try await connectedSession().bytes(for: request)
+    }
 }
 
 @MainActor

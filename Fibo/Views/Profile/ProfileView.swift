@@ -783,7 +783,20 @@ struct SettingsView: View {
     // MARK: - Model status
 
     private var localModelSection: some View {
-        SettingsSectionGroup(title: "On-Device Model") {
+        SettingsSectionGroup(title: "AI Engine & Model") {
+            NavigationLink {
+                AIProviderSettingsView()
+            } label: {
+                SettingsCardRow(
+                    icon: "sparkles",
+                    title: "AI Engine",
+                    subtitle: LLMService.activeBackendLabel,
+                    palette: palette,
+                    trailingCheck: rag.isReady
+                )
+            }
+            .buttonStyle(.plain)
+
             NavigationLink {
                 ModelBrowserView()
             } label: {
@@ -1168,6 +1181,176 @@ private struct ConnectionStatusLabel: View {
     var body: some View {
         Label(title, systemImage: isConnected ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
             .foregroundStyle(isConnected ? .green : .orange)
+    }
+}
+
+// MARK: - AI Engine Settings (MLX / Apple Intelligence / Opt-in BYO Cloud)
+
+struct AIProviderSettingsView: View {
+    @Environment(\.fiboPalette) private var palette
+    @AppStorage(LLMService.backendKey) private var selectedBackendRaw = AIBackend.localMLX.rawValue
+    @AppStorage(LLMService.cloudPresetKey) private var presetRaw = CloudProviderPreset.openAI.rawValue
+    @AppStorage(LLMService.cloudModelKey) private var modelID = ""
+    @AppStorage(LLMService.cloudCustomURLKey) private var customBaseURL = ""
+    @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocal = PrivacyPolicy.strictLocalDefault
+
+    @State private var apiKeyInput = ""
+    @State private var hasSavedKey = false
+    @State private var statusBanner: String?
+
+    private var selectedBackend: AIBackend {
+        AIBackend(rawValue: selectedBackendRaw) ?? .localMLX
+    }
+
+    private var selectedPreset: CloudProviderPreset {
+        CloudProviderPreset(rawValue: presetRaw) ?? .openAI
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(AIBackend.allCases) { backend in
+                    Button {
+                        selectedBackendRaw = backend.rawValue
+                        statusBanner = nil
+                        RAGService.shared.refreshReadiness()
+                    } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: selectedBackend == backend ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(selectedBackend == backend ? palette.accent : .secondary)
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(backend.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text(backendSubtitle(for: backend))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                Text("Active Engine")
+            } footer: {
+                Text("Retrieval, reminders, journals, and Keychain secrets always stay on your device. Apple Intelligence uses iOS 26+ guided generation with zero download.")
+            }
+
+            if selectedBackend == .appleIntelligence {
+                Section("Apple Intelligence Status") {
+                    Label(
+                        FoundationModelsRuntime.statusDescription,
+                        systemImage: FoundationModelsRuntime.isAvailable ? "checkmark.seal.fill" : "info.circle"
+                    )
+                    .font(.subheadline)
+                    .foregroundStyle(FoundationModelsRuntime.isAvailable ? .green : .secondary)
+                }
+            }
+
+            if selectedBackend == .cloudAPI {
+                if strictLocal {
+                    Section {
+                        Label(
+                            "Strict Local is ON — Cloud API requests are blocked and Fibo falls back to on-device AI. Turn off Strict Local in Privacy to use your key.",
+                            systemImage: "lock.shield.fill"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    }
+                }
+
+                Section("Cloud Provider (BYO Key)") {
+                    Picker("Provider", selection: $presetRaw) {
+                        ForEach(CloudProviderPreset.allCases) { preset in
+                            Text(preset.title).tag(preset.rawValue)
+                        }
+                    }
+                    .onChange(of: presetRaw) { _, _ in
+                        loadKeyStatus()
+                        if modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || CloudProviderPreset.allCases.map(\.defaultModel).contains(modelID) {
+                            modelID = selectedPreset.defaultModel
+                        }
+                        RAGService.shared.refreshReadiness()
+                    }
+
+                    if selectedPreset == .custom {
+                        TextField("Base URL (e.g. http://127.0.0.1:1234/v1)", text: $customBaseURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                    }
+
+                    TextField("Model ID", text: $modelID)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
+                Section {
+                    SecureField(hasSavedKey ? "Key saved in Keychain — enter to replace" : "Paste API key", text: $apiKeyInput)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    HStack {
+                        Button("Save Key") {
+                            let clean = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !clean.isEmpty else { return }
+                            do {
+                                try KeychainService.shared.saveAPIKey(clean, for: selectedPreset.keychainAccount)
+                                apiKeyInput = ""
+                                hasSavedKey = true
+                                statusBanner = "Saved securely in Keychain."
+                                RAGService.shared.refreshReadiness()
+                            } catch {
+                                statusBanner = "Couldn't save key: \(error.localizedDescription)"
+                            }
+                        }
+                        .disabled(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        Spacer()
+
+                        if hasSavedKey {
+                            Button("Remove Key", role: .destructive) {
+                                try? KeychainService.shared.deleteAPIKey(for: selectedPreset.keychainAccount)
+                                hasSavedKey = false
+                                statusBanner = "API key removed from Keychain."
+                                RAGService.shared.refreshReadiness()
+                            }
+                        }
+                    }
+
+                    if let statusBanner {
+                        Text(statusBanner)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("API Key")
+                } footer: {
+                    Text("Stored strictly in the iOS Keychain on this device. Never synced, backed up, or logged.")
+                }
+            }
+        }
+        .navigationTitle("AI Engine")
+        .onAppear {
+            if modelID.isEmpty { modelID = selectedPreset.defaultModel }
+            loadKeyStatus()
+        }
+    }
+
+    private func backendSubtitle(for backend: AIBackend) -> String {
+        switch backend {
+        case .appleIntelligence:
+            return FoundationModelsRuntime.statusDescription
+        default:
+            return backend.subtitle
+        }
+    }
+
+    private func loadKeyStatus() {
+        hasSavedKey = !LLMService.cloudAPIKey(for: selectedPreset).isEmpty
     }
 }
 

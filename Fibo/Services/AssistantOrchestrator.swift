@@ -34,10 +34,15 @@ struct AssistantOrchestrator {
     /// Run after the streamed reply is saved, so follow-ups never delay its first token.
     static func suggestFollowUps(question: String, answer: String, modelPath: String,
                                  recent: [(role: String, content: String)] = [], canRetry: Bool = false) async -> [ChatFollowUp] {
-        let provider = LocalLLMProvider(modelPath: modelPath)
+        let provider: any LLMProvider = LLMService.resolvedBackend == .localMLX
+            ? LocalLLMProvider(modelPath: modelPath)
+            : LLMService.activeProvider
         return await FollowUpAgent.suggest(question: question, answer: answer, recent: recent, canRetry: canRetry) { prompt, input, history in
-            try await provider.complete(systemPrompt: prompt, userMessage: input, history: history,
-                                        maxOutputTokens: 160, temperature: 0)
+            if let local = provider as? LocalLLMProvider {
+                return try await local.complete(systemPrompt: prompt, userMessage: input, history: history,
+                                                maxOutputTokens: 160, temperature: 0)
+            }
+            return try await provider.complete(systemPrompt: prompt, userMessage: input, history: history)
         }
     }
 
@@ -249,9 +254,12 @@ private enum PublicResearchAgent {
 
         let writingTurn = ConversationRouter.isWritingTurn(turn.route, after: turn.previousUser)
         let personalFollowUp = turn.route == .followUp && turn.previousUser.map { ConversationRouter.route($0) == .retrieve } == true
-        let planner = LocalLLMProvider(modelPath: Configuration.LocalModel.path)
+        let activePlanner = LLMService.activeProvider
         let plan: (String, String) async throws -> String = { prompt, input in
-            try await planner.complete(systemPrompt: prompt, userMessage: input, history: [], maxOutputTokens: 48, temperature: 0)
+            if let local = activePlanner as? LocalLLMProvider {
+                return try await local.complete(systemPrompt: prompt, userMessage: input, history: [], maxOutputTokens: 48, temperature: 0)
+            }
+            return try await activePlanner.complete(systemPrompt: prompt, userMessage: input, history: [])
         }
         var mode = WebSearchService.savedMode
         let query: String
