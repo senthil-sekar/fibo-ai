@@ -29,6 +29,7 @@ struct AssistantOrchestrator {
     let rag: RAGService
     let actions: ChatActionSession
     let context: ModelContext
+    var webTransport: WebSearchService.Transport = { try await NetworkAccess.shared.data(for: $0) }
 
     /// Run after the streamed reply is saved, so follow-ups never delay its first token.
     static func suggestFollowUps(question: String, answer: String, modelPath: String,
@@ -53,6 +54,24 @@ struct AssistantOrchestrator {
         if let refusal = AssistantSafety.refusal(for: message) {
             actions.reset()
             onEvent(.reply(refusal))
+            return .finished
+        }
+
+        // A suggested question may bypass both action planners and go straight to RAG.
+        if ReminderTiming.isExpiredRequest(message) {
+            actions.reset()
+            onEvent(.reply(ReminderTiming.expiredReply))
+            return .finished
+        }
+
+        let command = WebSearchService.SearchCommand(message)
+        if command != nil || (ConversationRouter.currentOffice(in: message) != nil && attachmentIDs.isEmpty
+                              && !PrivateSourceAgent.mentionsConnector(message)) {
+            actions.reset()
+            try await PublicResearchAgent.answerPublicRequest(
+                message, command: command, history: history,
+                hasAttachments: !attachmentIDs.isEmpty || actionContext?.contexts.isEmpty == false,
+                rag: rag, transport: webTransport, onEvent: onEvent)
             return .finished
         }
 
@@ -103,7 +122,7 @@ struct AssistantTurn {
         self.history = history
         route = ConversationRouter.route(message)
         previousUser = history.last(where: { $0.role == MessageRole.user.rawValue })?.content
-        isReminder = ConversationRouter.isReminderCommand(message)
+        isReminder = ReminderTiming.isSchedulingRequest(message)
         explicitSearch = ConversationRouter.isExplicitSearchRequest(message)
     }
 }
@@ -126,7 +145,8 @@ enum PrivateSourceAgent {
         let previousAnswer = turn.history.last(where: { $0.role == MessageRole.assistant.rawValue })?.content
         let followsDraftIntake = attachmentIDs.isEmpty && ConversationRouter.answersDraftIntake(turn.message, after: previousAnswer)
         let mail = GmailReadRequest(turn.message, previous: turn.previousUser)
-        let usesPreviousReply = !isLocalReminder && !turn.isReminder && mail?.primaryOnly != true && mail?.isInboxOverview != true
+        let usesPreviousReply = !isLocalReminder && !turn.isReminder && !ConversationRouter.isJokeRequest(turn.message)
+            && mail?.primaryOnly != true && mail?.isInboxOverview != true
             && (answersPreviousReply || followsDraftIntake)
         let canUseConnectors = !isLocalReminder && !turn.isReminder && !usesPreviousReply && attachmentIDs.isEmpty
         let drive = canUseConnectors ? DriveReadRequest(turn.message) : nil
@@ -167,6 +187,55 @@ private enum PublicResearchAgent {
     struct Result {
         var excerpts: [WebSearchResult] = []
         var prefersLocalExplanation = false
+    }
+
+    /// Resolve the subject before searching. Neither the provider command nor
+    /// the last assistant response (often a setup error) is the user's question.
+    static func answerPublicRequest(
+        _ message: String, command: WebSearchService.SearchCommand?,
+        history: [(role: String, content: String)], hasAttachments: Bool,
+        rag: RAGService, transport: @escaping WebSearchService.Transport,
+        onEvent: (AssistantOrchestrator.Event) -> Void
+    ) async throws {
+        var mode = WebSearchService.savedMode
+        var notice = ""
+        if command == .switchToReference {
+            UserDefaults.standard.set(WebSearchService.SearchMode.reference.rawValue, forKey: WebSearchService.modeKey)
+            notice = "Switched to Free reference (Wikipedia & DuckDuckGo).\n\n"
+        }
+        if command == .switchToReference || command == .useReference { mode = .reference }
+        guard !PrivacyPolicy.isStrict else {
+            onEvent(.reply(notice + "Strict Local keeps web access off. I can’t verify that online while it’s enabled."))
+            return
+        }
+        guard !hasAttachments, let question = command == nil ? message : WebSearchService.previousPublicQuestion(in: history) else {
+            onEvent(.reply(notice + "What public question would you like me to look up?"))
+            return
+        }
+        let office = ConversationRouter.currentOffice(in: question)
+        let key = mode == .reference ? "" : (try? KeychainService.shared.retrieveAPIKey(for: WebSearchService.tavilyKeyAccount)) ?? ""
+        if mode == .automatic && key.isEmpty { mode = .reference }
+        let results: [WebSearchResult]
+        onEvent(.researching(true))
+        do {
+            defer { onEvent(.researching(false)) }
+            results = try await WebSearchService.search(query: office ?? question, intent: question, mode: mode,
+                                                        key: key, transport: transport)
+        } catch {
+            try Task.checkCancellation()
+            onEvent(.reply(notice + "I couldn’t verify that online. " + error.localizedDescription))
+            return
+        }
+        try Task.checkCancellation()
+        if let office {
+            onEvent(.reply(notice + WebSearchService.officeReply(office: office, results: results)))
+            return
+        }
+        if !notice.isEmpty { onEvent(.token(notice)) }
+        let turn = AssistantTurn(message: question, history: [])
+        try await AnswerAgent.respond(to: turn, sources: .init(attachmentIDs: [], gmail: nil, drive: nil, usesPreviousReply: false),
+                                      research: Result(excerpts: results), styleAdjustment: nil, conversationSummary: nil,
+                                      rag: rag, onEvent: onEvent)
     }
 
     static func research(
@@ -231,13 +300,14 @@ private enum AnswerAgent {
         otherChatsContext: String? = nil, rag: RAGService,
         onEvent: (AssistantOrchestrator.Event) -> Void
     ) async throws {
+        let standaloneJoke = ConversationRouter.isJokeRequest(turn.message) && !sources.hasPrivateSource
         for try await event in rag.streamResponse(
-            to: turn.message, history: turn.history, attachmentIDs: sources.attachmentIDs,
+            to: turn.message, history: standaloneJoke ? [] : turn.history, attachmentIDs: sources.attachmentIDs,
             webResults: research.excerpts, styleAdjustment: styleAdjustment,
             gmailRequest: sources.gmail, driveRequest: sources.drive,
             answersPreviousReply: sources.usesPreviousReply, prefersLocalExplanation: research.prefersLocalExplanation,
-            conversationSummary: conversationSummary,
-            otherChatsContext: otherChatsContext
+            conversationSummary: standaloneJoke ? nil : conversationSummary,
+            otherChatsContext: standaloneJoke ? nil : otherChatsContext
         ) {
             try Task.checkCancellation()
             switch event {
@@ -256,6 +326,16 @@ private enum AnswerAgent {
 @MainActor
 enum ConversationMemoryAgent {
     static let recentLimit = 10
+    static func history(for question: String, before messages: ArraySlice<ChatMessage>) -> [(role: String, content: String)] {
+        var recent = messages.suffix(recentLimit)
+        if WebSearchService.SearchCommand(question) != nil,
+           let boundary = recent.lastIndex(where: { !AssistantStore.references(for: $0).isEmpty }) {
+            // Never retry an attachment or private-source turn as a public query.
+            recent = recent[recent.index(after: boundary)...]
+        }
+        return recent.map { (role: $0.role, content: $0.content) }
+    }
+
     private static let batchSize = 8
     private static let summaryLimit = 1_200
 
@@ -472,6 +552,7 @@ enum FollowUpAgent {
         let maxAccepted = actionCandidates.isEmpty ? 2 : 4
         // Prefer model-proposed ACT: actions first when present, then ASK: follow-up questions.
         for candidate in actionCandidates + candidates {
+            guard !ReminderTiming.isExpiredRequest(candidate.prompt) else { continue }
             let topic = details(in: candidate.prompt)
             let anchors = topic.intersection(answerDetails)
             let words = ConversationRouter.normalizedTokens(candidate.prompt)
@@ -512,7 +593,8 @@ enum FollowUpAgent {
                     .replacingOccurrences(of: "__", with: "")
                     .replacingOccurrences(of: "`", with: "")
                     .trimmingCharacters(in: CharacterSet(charactersIn: ". \t"))
-                guard let candidate = ChatFollowUp.predictedAction(from: "ACT: \(cleaned)") else { continue }
+                guard let candidate = ChatFollowUp.predictedAction(from: "ACT: \(cleaned)"),
+                      !ReminderTiming.isExpiredRequest(candidate.prompt) else { continue }
                 let key = ConversationRouter.normalizedTokens(cleaned).joined(separator: " ")
                 guard seen.insert(key).inserted else { continue }
                 results.append(candidate)
@@ -720,7 +802,7 @@ enum ActionExecutionAgent {
         },
         onEvent: (AssistantOrchestrator.Event) -> Void
     ) async throws {
-        if ReminderTiming.isSchedulingRequest(action), ReminderTiming.hasPastExplicitDate(in: action, now: now) {
+        if ReminderTiming.isExpiredRequest(action, now: now) {
             onEvent(.reply(ReminderTiming.expiredReply))
             return
         }

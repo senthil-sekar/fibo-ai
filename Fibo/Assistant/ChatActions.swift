@@ -104,7 +104,7 @@ final class ChatActionSession: ObservableObject {
 
   /// Keep supported reminder turns out of document retrieval, even with active attachments.
   func handlesLocalReminder(_ message: String) -> Bool {
-    if Self.startsLocalReminder(message) || Self.isReminderIntakeRequest(message)
+    if Self.startsLocalReminder(message) || Self.isReminderIntakeRequest(message) || ReminderTiming.isExpiredRequest(message)
       || reminderWithoutTime?.addingTime(from: message) != nil || acceptsReminderDetail(message) {
       return true
     }
@@ -174,7 +174,7 @@ final class ChatActionSession: ObservableObject {
     let intake = acceptsReminderDetail(message) ? reminderIntake : nil
     reset()
     guard ConversationRouter.route(message) != .smallTalk else { return nil }
-    if ReminderTiming.isSchedulingRequest(message), ReminderTiming.hasPastExplicitDate(in: message) {
+    if ReminderTiming.isExpiredRequest(message) {
       return Reply(text: ReminderTiming.expiredReply)
     }
     if Self.isReminderIntakeRequest(message) {
@@ -314,8 +314,9 @@ final class ChatActionSession: ObservableObject {
       preview += schedule.notifyUser ? " · Notification on" : " · Silent"
     }
     if request.operation == .delete {
-      preview +=
-        "\n\nThis permanently deletes the record and clears chat history and generated outputs that may contain it."
+      preview += kind == .goal || kind == .task
+        ? "\n\nThis deletes only the \(kind.rawValue). Your chats and saved outputs are kept."
+        : "\n\nThis permanently deletes the record and clears chat history and generated outputs that may contain it."
     }
     preview += "\n\nSay “yes” to confirm, or “cancel”. Nothing has changed yet."
     return Reply(text: preview)
@@ -585,7 +586,10 @@ final class ChatActionSession: ObservableObject {
           item = existing
         }
         if r.operation == .delete {
-          try AssistantStore.forget(item, in: context)
+          try AssistantStore.deleteRecord(item, in: context)
+          if kind != .memory {
+            return Reply(text: "Deleted the \(kind.rawValue).", didPerformAction: true)
+          }
           return Reply(
             text: "Deleted the \(kind.rawValue) and cleared related recall history.",
             clearedRecall: true, didPerformAction: true)

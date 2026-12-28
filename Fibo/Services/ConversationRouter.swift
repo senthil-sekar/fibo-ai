@@ -397,7 +397,13 @@ enum ConversationRouter {
         }
         let commands = ["draft ", "write ", "compose ", "rewrite ", "rephrase ", "shorten ", "proofread ",
                         "make it shorter", "make it more formal", "make it friendlier"]
-        return commands.contains(where: request.hasPrefix)
+        return commands.contains(where: request.hasPrefix) || isJokeRequest(request)
+    }
+
+    static func isJokeRequest(_ message: String) -> Bool {
+        normalizedTokens(message).joined(separator: " ").range(
+            of: #"^(?:(?:please|can you|could you|would you|fibo) )*(?:(?:tell|give|share|make up|write) (?:me )?)?(?:(?:a|an|another|some|funny|good|short|clean|bad|best|your|the|\d+) )*(?:dad )?jokes?(?: |$)"#,
+            options: .regularExpression) != nil
     }
 
     static func isWritingTurn(_ route: Route, after previousUserMessage: String?) -> Bool {
@@ -460,7 +466,33 @@ enum ConversationRouter {
         return !isWritingRequest(text) && phrases.contains(where: text.contains)
     }
 
+    /// Only a standalone, present-tense question about a named public office.
+    /// Never turn a personal or historical question into a current lookup.
+    static func currentOffice(in message: String) -> String? {
+        guard !message.contains("@"), !message.contains("://"), !message.contains(where: \.isNewline) else { return nil }
+        let words = normalizedTokens(message)
+        guard words.count <= 16, Set(words).isDisjoint(with: ["my", "our", "your", "previous", "former", "first", "in", "before", "after"]),
+              !words.contains(where: { $0.contains(where: \.isNumber) }) else { return nil }
+        let text = words.joined(separator: " ")
+        guard let prefix = text.range(of: #"^(?:who is|who's|who serves as|who is serving as) (?:the )?(?:current |incumbent )?"#, options: .regularExpression) else { return nil }
+        let office = String(text[prefix.upperBound...])
+            .replacingOccurrences(of: #" (?:today|now|right now)$"#, with: "", options: .regularExpression)
+        guard office.range(of: #"^(?:prime minister|president|governor|mayor|chancellor) of [\p{L}']+(?: [\p{L}']+){0,5}$"#, options: .regularExpression) != nil else { return nil }
+        return office
+    }
+
+    static func isPublicTransitStatus(_ message: String) -> Bool {
+        let tokens = normalizedTokens(message)
+        let words = Set(tokens)
+        return ["is", "are", "was", "were"].contains(tokens.first ?? "")
+            && words.isDisjoint(with: ["my", "our", "me", "your", "private"])
+            && !words.isDisjoint(with: ["bridge", "tunnel", "highway", "airport", "ferry", "subway", "motorway"])
+            && !words.isDisjoint(with: ["open", "closed", "blocked", "running", "delayed", "suspended"])
+    }
+
     static func needsCurrentInformation(_ message: String) -> Bool {
+        if currentOffice(in: message) != nil { return true }
+        if isPublicTransitStatus(message) { return true }
         let tokens = normalizedTokens(message)
         let words = Set(tokens)
         let alwaysLiveWords: Set<String> = [

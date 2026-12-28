@@ -38,6 +38,40 @@ enum WebSearchService {
         case tavily
     }
 
+    enum SearchCommand {
+        case retry, useReference, switchToReference
+
+        init?(_ message: String) {
+            let text = ConversationRouter.normalizedTokens(message).joined(separator: " ")
+                .replacingOccurrences(of: #"^(?:please |can you |could you )+"#, with: "", options: .regularExpression)
+            if text.range(of: #"^(?:search online|search the web|look it up online|web search|search again)(?: (?:to answer |for )?(?:my |the )?(?:previous |last |original )?question| again)?$"#, options: .regularExpression) != nil {
+                self = .retry
+            } else if text.range(of: #"^(?:switch to|use|try) (?:free reference(?: wikipedia duckduckgo)?|duck ?duck ?go|wikipedia)(?: for online search| instead)?$"#, options: .regularExpression) != nil {
+                self = text.hasPrefix("switch to ") ? .switchToReference : .useReference
+            } else {
+                return nil
+            }
+        }
+    }
+
+    /// Resolve control-only turns without ever sending assistant answers, connector
+    /// results, or a summary to the network. A private turn is a boundary, not a skip.
+    static func previousPublicQuestion(in history: [(role: String, content: String)]) -> String? {
+        for turn in history.reversed() where turn.role == "user" {
+            let text = turn.content
+            if SearchCommand(text) != nil { continue }
+            let words = ConversationRouter.normalizedTokens(text)
+            guard let first = words.first, text.count <= 400, !text.contains("@"), !text.contains("://"),
+                  !text.contains(where: \.isNewline), AssistantSafety.refusal(for: text) == nil,
+                  Set(words).isDisjoint(with: ["my", "mine", "our", "i", "me", "attached", "attachment", "password", "private", "secret"]),
+                  [.general, .webSearch].contains(ConversationRouter.intentPlan(for: text).kind),
+                  ["who", "who's", "what", "what's", "when", "where", "why", "how", "which", "is", "are", "do", "does", "did", "can", "will"].contains(first)
+                    || ConversationRouter.isExplicitSearchRequest(text) else { return nil }
+            return text
+        }
+        return nil
+    }
+
     enum SearchError: LocalizedError, Equatable {
         case setup, invalidQuery, unavailable, noResults
         var errorDescription: String? {
@@ -74,7 +108,7 @@ enum WebSearchService {
 
     // MARK: - Requests
 
-    static func wikipediaRequest(query: String) throws -> URLRequest {
+    static func wikipediaRequest(query: String, fullIntro: Bool = false) throws -> URLRequest {
         try PrivacyPolicy.requireConnection()
         let clean = try validatedQuery(query)
         var components = URLComponents(string: "https://en.wikipedia.org/w/api.php")!
@@ -86,10 +120,10 @@ enum WebSearchService {
             .init(name: "prop", value: "extracts|info"),
             .init(name: "exintro", value: "1"),
             .init(name: "explaintext", value: "1"),
-            .init(name: "exsentences", value: "3"),
             .init(name: "inprop", value: "url"),
             .init(name: "format", value: "json"),
         ]
+        if !fullIntro { components.queryItems?.append(.init(name: "exsentences", value: "3")) }
         var request = URLRequest(url: components.url!)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
@@ -177,7 +211,7 @@ enum WebSearchService {
         return output
     }
 
-    static func decodeWikipedia(_ data: Data) throws -> [WebSearchResult] {
+    static func decodeWikipedia(_ data: Data, office: String? = nil) throws -> [WebSearchResult] {
         struct Envelope: Decodable {
             struct Query: Decodable {
                 struct Page: Decodable {
@@ -196,10 +230,48 @@ enum WebSearchService {
             .sorted { ($0.index ?? Int.max) < ($1.index ?? Int.max) }
         let results = deduplicated(sorted.prefix(10).compactMap { page in
             guard let title = page.title, let url = page.fullurl, let extract = page.extract else { return nil }
+            // Office pages often list past holders first; the incumbent can be
+            // near the end of the introduction, beyond the normal snippet cap.
+            if let office {
+                guard let match = incumbent(in: extract, office: office) else { return nil }
+                return sanitizedResult(title: title, rawURL: url, snippet: match.excerpt)
+            }
             return sanitizedResult(title: title, rawURL: url, snippet: extract)
         })
         guard !results.isEmpty else { throw SearchError.noResults }
         return results
+    }
+
+    /// Extract only an explicit current-tense attribution for the requested office.
+    /// A page mentioning a historical holder or a related office isn't evidence.
+    private static func incumbent(in text: String, office: String) -> (name: String, excerpt: String)? {
+        let role = NSRegularExpression.escapedPattern(for: office)
+        let name = #"(\p{Lu}[\p{L}’'-]+(?: \p{Lu}[\p{L}’'-]+){0,5})"#
+        let patterns = [
+            #"(?i:\b(?:current|incumbent) \#(role) is )\#(name)\b"#,
+            #"\b\#(name)(?i:(?:, who)? is (?:the )?(?:current|incumbent) \#(role)(?=[.,;:]|$| since | serving ))"#,
+            #"\b\#(name)(?i: (?:has been serving as|has served as|has been) (?:the )?\#(role) since \d+)"#,
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let range = Range(match.range(at: 1), in: text),
+                  let excerpt = Range(match.range, in: text) else { continue }
+            return (String(text[range]), String(text[excerpt]))
+        }
+        return nil
+    }
+
+    static func officeReply(office: String, results: [WebSearchResult]) -> String {
+        let matches = results.compactMap { result in
+            incumbent(in: result.snippet, office: office).map { ($0.name, result) }
+        }
+        if let (name, source) = matches.first, matches.allSatisfy({ $0.0 == name }) {
+            let title = office.capitalized.replacingOccurrences(of: " Of ", with: " of ")
+                .replacingOccurrences(of: " The ", with: " the ")
+            return "The current \(title) is **\(name)** [1]." + sourceLinks([source])
+        }
+        return "I couldn’t verify who currently holds the office of \(office). I don’t want to guess."
     }
 
     static func decodeDuckDuckGo(_ data: Data, fallbackTitle: String = "DuckDuckGo Instant Answer") throws -> [WebSearchResult] {
@@ -306,20 +378,21 @@ enum WebSearchService {
             let request = try tavilyRequest(query: cleanQuery, key: key)
             return try await perform(request, transport: transport, decode: decodeTavily)
         case .reference:
+            let office = intent.flatMap(ConversationRouter.currentOffice)
             let ddgRequest = try duckDuckGoRequest(query: cleanQuery)
-            let wikiRequest = try wikipediaRequest(query: cleanQuery)
+            let wikiRequest = try wikipediaRequest(query: cleanQuery, fullIntro: office != nil)
             async let ddgAttempt: Result<[WebSearchResult], Error> = {
                 do { return .success(try await perform(ddgRequest, transport: transport) { try decodeDuckDuckGo($0, fallbackTitle: cleanQuery) }) }
                 catch { return .failure(error) }
             }()
             async let wikiAttempt: Result<[WebSearchResult], Error> = {
-                do { return .success(try await perform(wikiRequest, transport: transport, decode: decodeWikipedia)) }
+                do { return .success(try await perform(wikiRequest, transport: transport) { try decodeWikipedia($0, office: office) }) }
                 catch { return .failure(error) }
             }()
             let (ddgResult, wikiResult) = await (ddgAttempt, wikiAttempt)
             var combined: [WebSearchResult] = []
             if case .success(let hits) = ddgResult { combined.append(contentsOf: hits) }
-            if case .success(let hits) = wikiResult { combined.append(contentsOf: hits) }
+            if case .success(let hits) = wikiResult { combined.insert(contentsOf: hits, at: office == nil ? combined.count : 0) }
             let merged = deduplicated(combined)
             if !merged.isEmpty { return merged }
             if case .failure(let error) = wikiResult, case .failure(let ddgError) = ddgResult {
@@ -346,31 +419,30 @@ enum WebSearchService {
               !message.contains("@"),
               [.general, .followUp].contains(ConversationRouter.intentPlan(for: message).kind) else { return nil }
         let prompt = """
-        Choose whether answering the user's question needs a public lookup. Do not answer the question.
-        Reply on exactly one line: LOCAL, REFERENCE: <short public search query>, or LIVE: <short public search query>.
+        You are a classifier, not a question answering assistant. Output exactly one label: LOCAL, REFERENCE or LIVE.
         Use LOCAL for general explanations, reasoning, writing, and personal questions. A date alone does not make a question live.
         Use REFERENCE for specific public facts that need verification, such as the author of an obscure paper.
         Use LIVE for actual conditions or events at a specific time, such as weather, closures, delays, news, or current prices. Use LIVE even if the user did not say "search" or "latest".
-        Examples:
-        Why is the sky blue on Thursday, December 24, 2026? → LOCAL
-        Is the Bay Bridge open this evening? → LIVE: Bay Bridge traffic closures this evening
-        Did it rain in Boston yesterday? → LIVE: Boston rainfall yesterday
         """
         let input = """
-        Classify the question, do not answer it. Use LIVE: <public query> for actual conditions at a specific time, REFERENCE: <public query> for a fact that needs verification, or LOCAL for an explanation.
-
-        Question: \(message)
-        Decision (one line):
+        Request: \(String(reflecting: message))
+        Which category does this request belong to?
+        LOCAL (general explanation), REFERENCE (public fact), LIVE (time-sensitive status).
+        Respond with one word only.
         """
         guard let output = try? await planner(prompt, input), !Task.isCancelled else { return nil }
         let line = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !line.contains(where: \.isNewline) else { return nil }
-        let decision = line.hasPrefix("Decision:") ? line.dropFirst("Decision:".count).trimmingCharacters(in: .whitespaces) : line
+        let decision = line.replacingOccurrences(of: #"^(?:Decision|Label):\s*"#, with: "", options: .regularExpression)
         if decision == "LOCAL" { return .local }
         let live = decision == "LIVE" || decision.hasPrefix("LIVE:")
         let reference = decision == "REFERENCE" || decision.hasPrefix("REFERENCE:")
         // Use the user's public question, not entities or details invented by the planner.
-        guard live || reference, let query = try? validatedQuery(message) else { return nil }
+        guard let query = try? validatedQuery(message) else { return nil }
+        guard !line.contains(where: \.isNewline), live || reference else {
+            // A small model can answer instead of classifying. Never present an
+            // invented closure or delay as a verified transport status.
+            return ConversationRouter.isPublicTransitStatus(message) ? .search(query: query, live: true) : nil
+        }
         return .search(query: query, live: live)
     }
 

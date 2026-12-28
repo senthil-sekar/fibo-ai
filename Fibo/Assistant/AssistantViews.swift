@@ -833,12 +833,7 @@ struct RecordDetailView: View {
         ) {
             Button("Delete", role: .destructive) {
                 do {
-                    if record.isRecallSource {
-                        try AssistantStore.forget(record, in: context)
-                    } else {
-                        context.delete(record)
-                        try context.save()
-                    }
+                    try AssistantStore.deleteRecord(record, in: context)
                     dismiss()
                 } catch { self.error = error.localizedDescription }
             }
@@ -847,7 +842,7 @@ struct RecordDetailView: View {
                 record.kind == "memory"
                     ? "This removes the memory, excludes its linked originals from AI search, and clears chat history and generated outputs that may repeat it. Original journals and imported files are kept."
                     : (record.isRecallSource
-                        ? "This removes the record from the library and AI search, and clears chat history and generated outputs that may repeat it."
+                        ? "This removes the record from the library and AI search. Your chats and saved outputs are kept."
                         : "This removes the local record."))
         }
     }

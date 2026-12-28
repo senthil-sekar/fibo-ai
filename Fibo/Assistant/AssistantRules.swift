@@ -185,6 +185,11 @@ enum ResponseFeedbackOption: String, CaseIterable, Identifiable {
 
 enum ReminderTiming {
     static let expiredReply = "That reminder date or time has already passed. Nothing was saved. What future date and time should I use?"
+    private static let dateDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue)
+
+    static func isExpiredRequest(_ message: String, now: Date = .now) -> Bool {
+        isSchedulingRequest(message) && hasPastExplicitDate(in: message, now: now)
+    }
 
     static func isSchedulingRequest(_ message: String) -> Bool {
         if ConversationRouter.isReminderCommand(message) { return true }
@@ -195,12 +200,12 @@ enum ReminderTiming {
     }
 
     static func hasPastExplicitDate(in message: String, now: Date = .now, calendar: Calendar = .current) -> Bool {
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue) else { return false }
+        guard let detector = dateDetector else { return false }
         let text = String(message.prefix(2_000))
         for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             guard let date = match.date, let range = Range(match.range, in: text) else { continue }
             let preceding = text[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard preceding.isEmpty || preceding.range(of: #"\b(?:for|on|at)$"#, options: [.regularExpression, .caseInsensitive]) != nil else { continue }
+            guard preceding.isEmpty || preceding.range(of: #"(?:^mark|\bfor|\bon|\bat)$"#, options: [.regularExpression, .caseInsensitive]) != nil else { continue }
             let matched = String(text[range])
             guard matched.range(of: #"\b(?:19|20)\d{2}\b"#, options: .regularExpression) != nil else { continue }
             var localCalendar = calendar

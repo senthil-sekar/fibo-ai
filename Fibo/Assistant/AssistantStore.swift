@@ -126,7 +126,40 @@ enum AssistantStore {
         }
         await LocalScheduleService.syncNotifications(for: record)
     }
+    /// Removing a task or goal is not a request to forget the conversation that created it.
+    static func deleteRecord(_ record: AssistantRecord, in context: ModelContext) throws {
+        if record.kind == "memory" {
+            try forget(record, in: context)
+            return
+        }
+        let id = record.id
+        let kind = record.kind
+        let title = record.title
+        let sourceID = record.sourceID
+        if kind == "goal" {
+            for step in try records(in: context) where step.parentID == id {
+                step.parentID = nil
+            }
+        }
+        context.delete(record)
+        try context.save()
+        if kind != "excluded" && kind != "activity" {
+            ActionAuditStore.record(
+                operation: .deleted,
+                targetKind: kind,
+                targetID: id,
+                title: title,
+                detail: "Deleted \(kind)",
+                sourceLabel: "Fibo"
+            )
+        }
+        LocalScheduleService.cancelNotifications(for: id)
+        RAGService.shared.removeSource(sourceID)
+        WidgetSnapshotStore.refresh(in: context)
+    }
+
     static func forget(_ record: AssistantRecord, in context: ModelContext) throws {
+        let recordID = record.id
         let ids = Set([record.sourceID] + record.references.map(\.documentId))
         for id in ids {
             let tombstone = AssistantRecord(kind: .activity, title: "Excluded source", content: id)
@@ -147,7 +180,7 @@ enum AssistantStore {
         }
         context.delete(record)
         try context.save()
-        LocalScheduleService.cancelNotifications(for: record.id)
+        LocalScheduleService.cancelNotifications(for: recordID)
         for id in ids { RAGService.shared.removeSource(id) }
         invalidateRecall()
         WidgetSnapshotStore.refresh(in: context)

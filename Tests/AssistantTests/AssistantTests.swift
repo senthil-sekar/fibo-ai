@@ -7,6 +7,16 @@ import XCTest
 
 @MainActor
 final class AssistantTests: XCTestCase {
+    func testDisplayPreferencesFollowSystemAndAllowIndependentOverrides() {
+        XCTAssertNil(FiboAppearance.system.colorScheme)
+        XCTAssertEqual(FiboAppearance.light.colorScheme, .light)
+        XCTAssertEqual(FiboAppearance.dark.colorScheme, .dark)
+        XCTAssertEqual(FiboTextSize.system.resolved(system: .accessibility4), .accessibility4)
+        XCTAssertEqual(FiboTextSize.system.resolved(system: .small), .small)
+        XCTAssertEqual(FiboTextSize.allCases.dropFirst().map { $0.resolved(system: .large) },
+                       [.small, .medium, .large, .xLarge, .xxLarge])
+    }
+
     #if DEBUG
     func testGoldenDatasetAndScoring() throws {
         let cases = try GoldenResponseEvaluation.fixtures()
@@ -347,6 +357,40 @@ final class AssistantTests: XCTestCase {
         ) { error in
             XCTAssertTrue(error is NativeActionService.ActionError)
         }
+    }
+
+    func testGoalAndTaskDeletionPreserveBothChatsAndSavedOutputs() async throws {
+        let db = try container(), context = db.mainContext
+        RAGService.shared.configure(modelContext: context)
+        let main = try ContinuousChatStore.resume(in: context).0
+        let side = try ContinuousChatStore.createSideChat(title: "Reading", in: context)
+        context.insert(ChatMessage(content: "Main note", role: "user", conversationId: main.id))
+        context.insert(ChatMessage(content: "Side note", role: "assistant", conversationId: side.id))
+        let goal = AssistantRecord(kind: .goal, title: "Lisbon history")
+        let task = AssistantRecord(kind: .task, title: "Lisbon reading")
+        let output = AssistantRecord(kind: .output, title: "Keep this")
+        task.parentID = goal.id
+        task.isCompleted = true
+        for item in [goal, task, output] { context.insert(item) }
+        try await AssistantStore.save(goal, in: context)
+        try await AssistantStore.save(task, in: context)
+        let revision = AssistantStore.recallRevision
+        try AssistantStore.deleteRecord(goal, in: context)
+        XCTAssertNil(task.parentID)
+        let hits = try await VectorDBService.shared.search(query: "Lisbon", type: "goal")
+        XCTAssertTrue(hits.isEmpty)
+        let session = ChatActionSession()
+        let remove = try planned(.init(operation: .delete, kind: .task, target: "Lisbon reading"))
+        let preview = try await session.respond(to: "Delete task Lisbon reading", in: context, planner: remove)
+        XCTAssertTrue(preview?.text.contains("chats and saved outputs are kept") == true)
+        let result = try await session.respond(to: "Yes", in: context, planner: remove)
+        XCTAssertEqual(result?.clearedRecall, false)
+        XCTAssertEqual(result?.didPerformAction, true)
+        XCTAssertFalse(try AssistantStore.records(in: context).contains { ["goal", "task"].contains($0.kind) })
+        XCTAssertEqual(AssistantStore.recallRevision, revision)
+        XCTAssertEqual(try ContinuousChatStore.resume(in: context).1.map(\.content), ["Main note"])
+        XCTAssertEqual(try ContinuousChatStore.messages(for: side, in: context).map(\.content), ["Side note"])
+        XCTAssertTrue(try AssistantStore.records(in: context).contains { $0.title == "Keep this" })
     }
 
     func testConfirmedGoalsAndTaskCompletionAreSearchable() async throws {
@@ -1363,6 +1407,23 @@ final class AssistantTests: XCTestCase {
             .createTask)
     }
 
+    func testExpiredSuggestedQuestionNeverFallsThroughToRetrieval() async throws {
+        let db = try container()
+        let rag = RAGService(provider: ScriptedProvider { _, _ in XCTFail("Unexpected model call"); return "" })
+        let assistant = AssistantOrchestrator(rag: rag, actions: ChatActionSession(), context: db.mainContext)
+        let action = "Mark the interview with Nubank as a reminder for Dec 23, 2020, 4pm-4:45pm Eastern Time"
+        var reply = ""
+        _ = try await assistant.respond(to: action, history: [("user", "Summarize my emails")],
+                                        attachmentIDs: ["private"], answersPreviousReply: true) { event in
+            if case .reply(let text) = event { reply = text } else { XCTFail("Unexpected side effect") }
+        }
+        XCTAssertEqual(reply, ReminderTiming.expiredReply)
+        XCTAssertTrue(FollowUpAgent.displayActions(saved: ["ACT: \(action)"], question: "Summarize my emails",
+                                                   answer: "Next steps:\n- \(action)").isEmpty)
+        XCTAssertTrue(ReminderTiming.isExpiredRequest("Mark May 25, 2022 as a reminder to review the tenure"))
+        XCTAssertEqual(try db.mainContext.fetchCount(FetchDescriptor<AssistantRecord>()), 0)
+    }
+
     func testTappedReminderRejectsExpiredExplicitDateBeforePlanning() async throws {
         let database = try container(), context = database.mainContext
         let now = try XCTUnwrap(ActionExecutionAgent.parseISO8601("2026-12-24T15:55:00-05:00"))
@@ -1655,6 +1716,114 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<EmailAccount>()), 1)
     }
 
+    func testDadJokeDoesNotLookUpFamilyOrUsePrivateContext() async throws {
+        let db = try container()
+        let rag = RAGService(provider: ScriptedProvider { system, input in
+            XCTAssertTrue(input.contains("Tell me a dad joke"))
+            XCTAssertFalse((system + input).contains("PRIVATE"))
+            return "What do you call a fake noodle? An impasta."
+        })
+        let assistant = AssistantOrchestrator(rag: rag, actions: ChatActionSession(), context: db.mainContext)
+        var reply = ""
+        _ = try await assistant.respond(to: "Tell me a dad joke", history: [("user", "Where is my PRIVATE file?")],
+                                        attachmentIDs: [], answersPreviousReply: true,
+                                        conversationSummary: "PRIVATE", otherChatsContext: "PRIVATE") { event in
+            if case .sources(let refs) = event { XCTAssertTrue(refs.isEmpty) }
+            if case .token(let text) = event { reply += text }
+        }
+        XCTAssertTrue(reply.contains("impasta"), reply)
+    }
+
+    func testWebControlsRetryOriginalPublicQuestionAndRespectStrictLocal() async throws {
+        let db = try container()
+        let previousMode = UserDefaults.standard.object(forKey: WebSearchService.modeKey)
+        defer { UserDefaults.standard.set(previousMode, forKey: WebSearchService.modeKey) }
+        UserDefaults.standard.set("tavily", forKey: WebSearchService.modeKey)
+        let rag = RAGService(provider: ScriptedProvider { _, _ in XCTFail("Do not guess the incumbent"); return "" })
+        let assistant = AssistantOrchestrator(rag: rag, actions: ChatActionSession(), context: db.mainContext,
+            webTransport: { request in
+                let url = try XCTUnwrap(request.url)
+                XCTAssertTrue(["api.duckduckgo.com", "en.wikipedia.org"].contains(url.host))
+                let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                XCTAssertEqual(items.first { ["q", "gsrsearch"].contains($0.name) }?.value, "prime minister of india")
+                guard url.host == "en.wikipedia.org" else { throw URLError(.timedOut) }
+                XCTAssertFalse(items.contains { $0.name == "exsentences" })
+                let data = Data(#"{"query":{"pages":{"1":{"title":"Prime Minister of India","extract":"History of other holders, and Example Person, who is the current prime minister of India, serving since 2014.","fullurl":"https://en.wikipedia.org/wiki/Prime_Minister_of_India"}}}}"#.utf8)
+                return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            })
+        let question = "Who is the prime minister of india?"
+        var history: [(role: String, content: String)] = []
+        func send(_ message: String) async throws -> String {
+            var reply = ""
+            _ = try await assistant.respond(to: message, history: history, attachmentIDs: [], answersPreviousReply: true) { event in
+                if case .reply(let text) = event { reply = text }
+            }
+            return reply
+        }
+        let blocked = try await send(question)
+        XCTAssertTrue(blocked.contains("Strict Local"))
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        history = [("user", question), ("assistant", "Wrong historical answer"), ("user", "Search online"),
+                   ("assistant", "Please add a Tavily API key")]
+        for message in ["Switch to Free reference (Wikipedia & DuckDuckGo) for online search",
+                        "Search online to answer my previous question", "Use duckduck go", question] {
+            let reply = try await send(message)
+            XCTAssertTrue(reply.contains("Example Person"), reply)
+            XCTAssertTrue(reply.contains("https://en.wikipedia.org/wiki/Prime_Minister_of_India"))
+            XCTAssertEqual(WebSearchService.savedMode, .reference)
+            history += [("user", message), ("assistant", reply)]
+        }
+        for text in ["Summarize my email", "What's my dad's birthday?", "Who is person@example.com?", "Find my passport", "Continue"] {
+            history = [("user", question), ("user", text), ("user", "Search online")]
+            let reply = try await send("Use DuckDuckGo")
+            XCTAssertTrue(reply.contains("What public question"), reply)
+        }
+        let unrelated = WebSearchResult(title: "Other offices", url: URL(string: "https://example.com")!,
+            snippet: "Former Official was prime minister of India. Other Person is the current president of India.")
+        XCTAssertTrue(WebSearchService.officeReply(office: "prime minister of india", results: [unrelated]).contains("couldn’t verify"))
+    }
+
+    func testOnlineRetryStopsAtPrivateSourceBoundary() throws {
+        let id = UUID()
+        let request = ChatMessage(content: "What is the closing date?", role: "user", conversationId: id)
+        request.contextData = try JSONEncoder().encode([ChatContext(documentId: "private", documentType: "document",
+            title: "Agreement", snippet: "", relevanceScore: 1, date: nil)])
+        let previous = [request, ChatMessage(content: "Search online", role: "user", conversationId: id)]
+        let history = ConversationMemoryAgent.history(for: "Use DuckDuckGo", before: previous[...])
+        XCTAssertNil(WebSearchService.previousPublicQuestion(in: history))
+        XCTAssertEqual(ConversationMemoryAgent.history(for: "Explain the date", before: previous[...]).count, 2)
+    }
+
+    func testSearchRetryUsesOriginalQuestionForBothLookupAndAnswer() async throws {
+        let db = try container()
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        let question = "Who discovered penicillin?"
+        let mode = WebSearchService.savedMode
+        let rag = RAGService(provider: ScriptedProvider { _, input in
+            XCTAssertTrue(input.contains(question))
+            XCTAssertTrue(input.contains("Fleming"))
+            XCTAssertFalse(input.contains("PRIVATE"))
+            return "Alexander Fleming [1]."
+        })
+        let assistant = AssistantOrchestrator(rag: rag, actions: ChatActionSession(), context: db.mainContext,
+            webTransport: { request in
+                let url = try XCTUnwrap(request.url)
+                let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                XCTAssertEqual(items.first { ["q", "gsrsearch"].contains($0.name) }?.value, question)
+                guard url.host == "en.wikipedia.org" else { throw URLError(.timedOut) }
+                let data = Data(#"{"query":{"pages":{"1":{"title":"Penicillin","extract":"Discovered by Alexander Fleming.","fullurl":"https://en.wikipedia.org/wiki/Penicillin"}}}}"#.utf8)
+                return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            })
+        var reply = ""
+        _ = try await assistant.respond(to: "Use duckduck go", history: [("user", question), ("assistant", "PRIVATE"),
+            ("user", "Search online"), ("assistant", "Add a key")], attachmentIDs: [], answersPreviousReply: true) { event in
+            if case .token(let text) = event { reply += text }
+        }
+        XCTAssertTrue(reply.contains("Alexander Fleming [1]."))
+        XCTAssertTrue(reply.contains("**Web sources**"))
+        XCTAssertEqual(WebSearchService.savedMode, mode)
+    }
+
     func testWebSearchStrictLocalBlocksBeforeTransport() async throws {
         UserDefaults.standard.set(true, forKey: "strictLocalMode")
         var calls = 0
@@ -1711,7 +1880,10 @@ final class AssistantTests: XCTestCase {
             XCTAssertEqual(decision, expected, output)
         }
 
-        for message in ["Summarize my email", "Find my passport number", "Find someone@example.com"] {
+        let status = "Is the downtown ferry running tonight?"
+        let fallback = await WebSearchService.decideLookup(for: status) { _, _ in "The ferry is cancelled." }
+        XCTAssertEqual(fallback, .search(query: status, live: true))
+        for message in ["Summarize my email", "Find my passport number", "Find someone@example.com", "Is my ferry running tonight?"] {
             let decision = await WebSearchService.decideLookup(for: message) { _, _ in
                 XCTFail("Private questions must not reach web planning")
                 return "LIVE: test"

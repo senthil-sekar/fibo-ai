@@ -7,6 +7,56 @@ import SwiftData
 import SwiftUI
 import UIKit
 
+enum FiboAppearance: String, CaseIterable {
+    case system, light, dark
+    static let storageKey = "fiboAppearance"
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
+enum FiboTextSize: String, CaseIterable {
+    case system, small, medium, large, extraLarge, extraExtraLarge
+    static let storageKey = "fiboTextSize"
+
+    var title: String {
+        switch self {
+        case .extraLarge: "Extra large"
+        case .extraExtraLarge: "Extra extra large"
+        default: rawValue.capitalized
+        }
+    }
+
+    func resolved(system: DynamicTypeSize) -> DynamicTypeSize {
+        switch self {
+        case .system: system
+        case .small: .small
+        case .medium: .medium
+        case .large: .large
+        case .extraLarge: .xLarge
+        case .extraExtraLarge: .xxLarge
+        }
+    }
+}
+
+struct FiboDisplayPreferences: ViewModifier {
+    @AppStorage(FiboAppearance.storageKey) private var appearance = FiboAppearance.system
+    @AppStorage(FiboTextSize.storageKey) private var textSize = FiboTextSize.system
+
+    func body(content: Content) -> some View {
+        content
+            .transformEnvironment(\.dynamicTypeSize) { size in
+                size = textSize.resolved(system: size)
+            }
+            .preferredColorScheme(appearance.colorScheme)
+    }
+}
+
 enum FiboPalette: String, CaseIterable, Identifiable {
     case indigo, ocean, forest, berry
     case sky, teal, violet, ruby, amber, slate

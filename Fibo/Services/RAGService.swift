@@ -577,6 +577,12 @@ final class RAGService: ObservableObject {
                         userMessage = intentPlan.goalLine(for: query)
                         switch (route, retrievalFailed) {
                         case (.smallTalk, _): basePrompt = Configuration.LLM.conversationPrompt(for: query)
+                        case (.writing, _) where ConversationRouter.isJokeRequest(query):
+                            basePrompt = Configuration.LLM.persona + """
+
+                            Tell a short family-friendly joke. Include BOTH the setup and the punchline in this reply.
+                            Do not wait for the user to guess or ask them a follow-up question.
+                            """
                         case (.writing, _):
                             basePrompt = Configuration.LLM.persona + """
 

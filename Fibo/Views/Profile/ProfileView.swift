@@ -363,6 +363,8 @@ struct SettingsView: View {
 
     @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocal = PrivacyPolicy.strictLocalDefault
     @AppStorage(FiboPalette.storageKey) private var palette = FiboPalette.defaultPalette
+    @AppStorage(FiboAppearance.storageKey) private var appearance = FiboAppearance.system
+    @AppStorage(FiboTextSize.storageKey) private var textSize = FiboTextSize.system
     @AppStorage("appLockEnabled") private var appLockEnabled = false
     @State private var confirmConnected = false
     @State private var isUpdatingAppLock = false
@@ -406,6 +408,7 @@ struct SettingsView: View {
                     if !loaded { unloadRequested = false }
                 }
         }
+        .modifier(FiboDisplayPreferences())
     }
 
     private var settingsBackground: some View {
@@ -428,7 +431,8 @@ struct SettingsView: View {
     }
 
     private var settingsHeaderOverlay: some View {
-        ZStack(alignment: .trailing) {
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
             HStack(spacing: 8) {
                 FiboCompanion(
                     state: .idle,
@@ -438,14 +442,17 @@ struct SettingsView: View {
                     allowsStylePicker: false,
                     accessibilityIdentifier: nil
                 )
-                Text("Settings & Privacy")
-                    .font(.subheadline.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
+                ViewThatFits(in: .horizontal) {
+                    Text("Settings & Privacy")
+                    Text("Settings")
+                }
+                .font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             .modifier(FluidGlassModifier(shape: Capsule()))
-            .frame(maxWidth: .infinity)
+            Spacer(minLength: 0)
 
             Button {
                 dismiss()
@@ -457,8 +464,9 @@ struct SettingsView: View {
                     .padding(.vertical, 8)
                     .modifier(FluidGlassModifier(shape: Capsule()))
             }
-            .padding(.trailing, 16)
+            .fixedSize()
         }
+        .padding(.horizontal, 16)
         .padding(.vertical, 10)
     }
 
@@ -698,6 +706,10 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         SettingsSectionGroup(title: "Appearance") {
+            displayPicker("Appearance", icon: "circle.lefthalf.filled", id: "SettingsAppearance",
+                          selection: $appearance, title: { $0.rawValue.capitalized })
+            displayPicker("Text size", icon: "textformat.size", id: "SettingsTextSize",
+                          selection: $textSize, title: { $0.title })
             Menu {
                 Picker("Color palette", selection: $palette) {
                     ForEach(FiboPalette.allCases) { option in
@@ -746,6 +758,26 @@ struct SettingsView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("SettingsFiboAvatarRow")
         }
+    }
+
+    private func displayPicker<Option: CaseIterable & Hashable>(
+        _ label: String, icon: String, id: String, selection: Binding<Option>, title: @escaping (Option) -> String
+    ) -> some View {
+        let value = title(selection.wrappedValue)
+        return Menu {
+            Picker(label, selection: selection) {
+                ForEach(Array(Option.allCases), id: \.self) { option in
+                    Text(title(option)).tag(option)
+                }
+            }
+        } label: {
+            SettingsCardRow(icon: icon, title: label, subtitle: value, palette: palette,
+                            chevron: "chevron.up.chevron.down")
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityValue(value)
+        .accessibilityIdentifier(id)
     }
 
     // MARK: - Model status
@@ -1015,6 +1047,7 @@ private struct SettingsCardRow: View {
     let subtitle: String
     let palette: FiboPalette
     var trailingCheck: Bool = false
+    var chevron = "chevron.right"
 
     var body: some View {
         SettingsCardContainer {
@@ -1035,7 +1068,7 @@ private struct SettingsCardRow: View {
                         .font(.subheadline)
                         .foregroundStyle(.green)
                 }
-                Image(systemName: "chevron.right")
+                Image(systemName: chevron)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }

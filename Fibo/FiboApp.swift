@@ -83,6 +83,7 @@ struct FiboApp: App {
                 }
                 .tint(palette.accent)
                 .environment(\.fiboPalette, palette)
+                .modifier(FiboDisplayPreferences())
                 .onOpenURL { url in
                     handleDeepLink(url)
                 }

@@ -334,6 +334,9 @@ struct ChatView: View {
         !((inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty)
             || isLoading || followUpGeneration != nil || isImportingAttachments
             || !(ragService.isReady || actions.handlesLocalReminder(inputText)
+                || WebSearchService.SearchCommand(inputText) != nil
+                || (ConversationRouter.currentOffice(in: inputText) != nil
+                    && attachments.isEmpty && !PrivateSourceAgent.mentionsConnector(inputText))
                 || GmailReadRequest(inputText, previous: lastUserMessage)?.canAnswerWithoutModel == true
                 || ConversationRouter.isWakeScheduleQuestion(inputText)
                 || ConversationRouter.isDayPlanRequest(inputText)
@@ -344,25 +347,14 @@ struct ChatView: View {
         ZStack {
             if messages.isEmpty {
                 emptyStateView
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay(alignment: .top) {
-                        if isViewingSideChat {
-                            topHeaderOverlay
-                        } else {
-                            HStack {
-                                sidebarButton
-                                Spacer()
-                                settingsButton
-                            }
-                        }
-                    }
             } else {
                 messageListView
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay(alignment: .top) { topHeaderOverlay }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(chatBackground)
+        .simultaneousGesture(TapGesture().onEnded { showNavigation() })
+        .overlay(alignment: .top) { topHeaderOverlay }
         .overlay {
             if showingTabMenu && !showingChatDrawer {
                 Color.black.opacity(0.18)
@@ -375,7 +367,6 @@ struct ChatView: View {
                     .transition(.opacity)
             }
         }
-        .simultaneousGesture(TapGesture().onEnded { showNavigation() })
         .safeAreaInset(edge: .bottom, spacing: 0) {
             floatingBottomDock
                 .opacity(showingChatDrawer ? 0 : 1)
@@ -476,7 +467,9 @@ struct ChatView: View {
 
     private var topHeaderOverlay: some View {
         ZStack {
-            chatHeader.frame(maxWidth: .infinity)
+            if !messages.isEmpty || isViewingSideChat {
+                chatHeader.frame(maxWidth: .infinity)
+            }
             HStack {
                 sidebarButton
                 Spacer()
@@ -608,11 +601,14 @@ struct ChatView: View {
                 .font(.body.weight(.medium))
                 .foregroundStyle(.secondary)
                 .frame(width: 36, height: 36)
-                .modifier(FluidGlassModifier(shape: Circle()))
+                .background(.regularMaterial, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("Settings")
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
     }
 
     // The capsule has its own row; the surrounding space remains transparent.
@@ -1212,10 +1208,7 @@ struct ChatView: View {
         let conversationSummary = ConversationMemoryAgent.summary(for: activeConversation, before: messages[...])
         let otherChatsContext = (try? ContinuousChatStore.crossChatContext(
             excluding: activeConversation, for: userMessage, in: modelContext))
-        let history: [(role: String, content: String)] =
-            messages
-            .suffix(ConversationMemoryAgent.recentLimit)
-            .map { (role: $0.role, content: $0.content) }
+        let history = ConversationMemoryAgent.history(for: userMessage, before: messages[...])
 
         // Add user message
         let userChatMessage = ChatMessage(
@@ -1723,9 +1716,7 @@ struct ChatView: View {
         let otherChatsContext = currentConversation.flatMap {
             try? ContinuousChatStore.crossChatContext(excluding: $0, for: userMessage, in: modelContext)
         }
-        let history: [(role: String, content: String)] = messages[..<userIndex]
-            .suffix(ConversationMemoryAgent.recentLimit)
-            .map { (role: $0.role, content: $0.content) }
+        let history = ConversationMemoryAgent.history(for: userMessage, before: messages[..<userIndex])
         let conversationID = assistantMessage.conversationId
         messages.remove(at: assistantIndex)
         streamAssistantReply(
@@ -1854,6 +1845,7 @@ struct MacChatInput: View {
 
 private struct MacChatTextView: UIViewRepresentable {
     @Environment(\.fiboPalette) private var palette
+    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
     @Binding var text: String
     var isFocused: Binding<Bool>
 
@@ -1870,8 +1862,6 @@ private struct MacChatTextView: UIViewRepresentable {
         let view = InputView()
         view.delegate = context.coordinator
         view.backgroundColor = .clear
-        view.font = .preferredFont(forTextStyle: .body)
-        view.adjustsFontForContentSizeCategory = true
         view.textColor = .label
         view.tintColor = palette.uiAccent
         view.textContainerInset = .zero
@@ -1885,6 +1875,7 @@ private struct MacChatTextView: UIViewRepresentable {
 
     func updateUIView(_ view: InputView, context: Context) {
         context.coordinator.parent = self
+        if view.font?.pointSize != bodySize { view.font = .systemFont(ofSize: bodySize) }
         view.tintColor = palette.uiAccent
         if view.text != text { view.text = text }
         if !isFocused.wrappedValue && view.isFirstResponder { view.resignFirstResponder() }

@@ -2,6 +2,15 @@
 import Foundation
 var failures = 0
 func check(_ cond: Bool, _ msg: String) { if !cond { failures += 1; print("FAIL:", msg) } }
+for joke in ["Tell me a dad joke", "Can you tell me another dad joke?", "Give me some clean jokes"] {
+    check(ConversationRouter.intentPlan(for: joke).kind == .writing, "creative request stays local: \(joke)")
+}
+check(ConversationRouter.intentPlan(for: "What's my dad’s birthday?").kind == .personalLookup, "family lookup stays private")
+check(ConversationRouter.currentOffice(in: "Who is the prime minister of india?") == "prime minister of india", "verify incumbent")
+check(ConversationRouter.needsCurrentInformation("Who's the mayor of Boston?"), "current mayor needs verification")
+for question in ["Who was the president of France in 2000?", "Who is the president of my club?", "Write a story about the prime minister of India"] {
+    check(ConversationRouter.currentOffice(in: question) == nil, "not a public incumbent lookup: \(question)")
+}
 let small = ["Hi", "hi!", "Hello there", "hey fibo 👋", "Good morning!", "thanks so much", "Thank you!", "hi, how are you?", "How’s it going?", "what can you do?", "who are you", "ok cool", "bye", "", "   ", "What's up", "Hi assistant!", "Hey Fibo, how can you help me?", "thanks for your help", "thank you for your help today"]
 for s in small { check(ConversationRouter.route(s) == .smallTalk, "smallTalk: \(s)") }
 let retrieve = ["What did I write about my trip?", "help me plan my week", "thanks, what about my meeting with John?", "hello my name is Sam", "Where did I work in 2021?", "summarize my emails from Alex", "Hi Fibo, what is my favourite picnic fruit?", "thanks for your help with my meeting notes"]
