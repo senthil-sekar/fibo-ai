@@ -4,11 +4,11 @@
 
 <h1 align="center">Fibo</h1>
 <p align="center"><strong>A friendly personal assistant. A memory that stays with you.</strong></p>
-<p align="center">Local-first AI · Personal memory · Journaling · Documents · Tasks &amp; reminders</p>
+<p align="center">Local-first AI · Apple Intelligence · MLX · Optional BYO Cloud API · Memory · Journaling · Tasks</p>
 
-Fibo helps you remember what matters, organize your day, and turn answers into action—with AI running directly on your device. No account, no ads, and no backend server required.
+Fibo helps you remember what matters, organize your day, and turn answers into action—defaulting to **Apple Intelligence** on iOS 26+ (zero download), with **On-Device MLX** and opt-in **BYO Cloud API** keys available anytime. No account, no ads, and no backend server required.
 
-**Fibo by Senthil Sekar** · Built with SwiftUI, SwiftData, and MLX.
+**Fibo by Senthil Sekar** · Built with SwiftUI, SwiftData, FoundationModels, and MLX.
 
 [Meet Fibo](#meet-fibo) · [Features](#features) · [Demo](#see-fibo-in-action) · [Get started](#get-started) · [Privacy](#privacy) · [Docs](#documentation) · [License](#license)
 
@@ -35,13 +35,13 @@ Pick a lightweight, code-drawn vector companion in **Settings → Appearance →
 
 Fibo is organized around three simple tabs—**AI Chat**, **Today**, and **Library**:
 
-- **Local-first AI chat:** Continuous conversation with rolling on-device memory, thumbs-up/down style feedback, source citations (`[1]`), voice dictation, read-aloud, and one-tap **Copy text**.
-- **Rich, structured answers:** Markdown formats as replies stream. Gmail briefings use category headings and per-email summaries. Completed replies support aligned key-value rows, scrollable tables, and interactive **Bar / Line / Pie** charts rendered with Swift Charts.
-- **Clickable, model-driven actions:** Tap suggested actions directly beneath replies to save tasks/reminders, open pre-filled Apple Calendar review, draft messages, or fetch order/shipment details from Gmail/Drive/web.
-- **Reminders, tasks, and Today:** Natural phrasing like *“Remind me tomorrow at 9 AM to …”* previews and confirms before saving; recurring routines and deadlines live in **Today**.
+- **Flexible AI engines:** Choose **Apple Intelligence** *(default on iOS 26+, zero download, `@Generable` guided generation)*, **On-Device MLX** (`Qwen 3 4B` ~2.3 GB recommended, `Llama 3.2 1B` ~700 MB fast option), or an opt-in **BYO Cloud API** key (OpenAI, Anthropic, Google Gemini, OpenRouter, or custom OpenAI-compatible endpoint — blocked automatically in Strict Local mode).
+- **Rich, structured answers:** Markdown formats as replies stream. Inbox briefings run typed single-email extraction over recent Primary inbox emails (idempotent so summarized emails aren't repeated) and render deterministically in Swift. Completed replies feature wrapped tables, interactive **Bar / Line / Pie** charts, max-height scroll panels (no `Show more` truncation), and raw UI JSON suppression.
+- **Clickable, scoped actions:** Tap grounded in-app actions directly beneath replies to save tasks/reminders, open pre-filled Apple Calendar review, draft messages, or fetch order/shipment details from Gmail/Drive/web. Out-of-scope suggestions (like changing OS defaults) are filtered out.
+- **Reminders, tasks, and Today:** Natural phrasing like *“Remind me tomorrow at 9 AM to …”* or *“Set a reminder for today at 4 PM”* guides missing details deterministically and confirms before saving; recurring routines and deadlines live in **Today**.
 - **Memories, journal, and Library:** Capture memories, goals, journals, skills, and drafts—and attach up to 4 PDFs, Word docs (`.docx`/`.doc`), RTF, text, Markdown, CSV, or images (on-device OCR).
-- **Optional Gmail, Drive, and web search:** On-demand read-only Gmail/Drive lookups, plus keyless Wikipedia/DuckDuckGo reference search or Tavily live web search when enabled.
-- **First-time Setup & Usage Guide:** Built-in 5-screen walkthrough (replayable anytime via **Settings → About → Setup & Usage Guide**) with skippable optional steps and a direct model-setup shortcut.
+- **Optional Gmail, Drive, and web search:** On-demand read-only Gmail/Drive lookups, plus keyless Wikipedia/DuckDuckGo reference search or Tavily live web search for real-time rates/prices/news when enabled.
+- **First-time Setup & Usage Guide:** Built-in 6-screen walkthrough (replayable anytime via **Settings → About → Setup & Usage Guide**) starting with a required **Privacy Policy agreement**, followed by companion choice, **AI Engine selector**, and skippable optional steps.
 - **Privacy & recovery:** **Strict Local** mode, Face ID/passcode app lock, encrypted backup/restore with a portable recovery key, and local-only diagnostics (**Settings → Support → Diagnostics**).
 
 ## See Fibo in action
@@ -60,16 +60,19 @@ Fibo is organized around three simple tabs—**AI Chat**, **Today**, and **Libra
    cd fibo-ai && open Fibo.xcodeproj
    ```
 2. Select your development team and enable the `group.com.fibo.personalai` App Group on **Fibo** and **FiboShare**.
-3. Run the **Fibo** scheme, walk through the **Setup & Usage Guide**, and download a model over Wi-Fi from **Browse Models** (**Llama 3.2 1B** ~700 MB to start, or **Llama 3.2 3B** ~1.8 GB recommended).
+3. Run the **Fibo** scheme, agree to the **Privacy Policy**, and choose your AI engine:
+   - **Apple Intelligence** *(default on iOS 26+, instant & zero download)*
+   - **On-Device MLX** (**Qwen 3 4B** ~2.3 GB recommended, or **Llama 3.2 1B** ~700 MB fast option)
+   - **Cloud API (BYO Key)** *(optional OpenAI, Anthropic, Gemini, OpenRouter, or custom endpoint — requires Strict Local off)*
 
 For Mac wrapper deployment, Simulator vs. hardware details, OAuth setup, tests, and the optional MCP server, see **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ## Privacy
 
-- **AI always runs on your device.** Chats, memories, journals, and imported files stay in local storage.
-- **Strict Local mode** blocks web search, Google connections, and synced-calendar writes (explicit model downloads remain allowed).
-- **Optional connections are read-only:** Gmail and Google Drive never send mail or edit files, and credentials stay in Keychain.
-- Read the full [Privacy Policy](docs/privacy-policy.md).
+- **Your data stays on your device.** Chats, memories, journals, and imported files live in local SwiftData storage with no Fibo backend or ads.
+- **Strict Local mode** blocks web search, Google connections, BYO Cloud API calls, and synced-calendar writes (explicit model downloads remain allowed).
+- **Credentials stay in Keychain:** Optional Gmail/Drive OAuth tokens, Tavily keys, and BYO Cloud API keys are never synced, backed up, or logged.
+- First-time installers must explicitly agree to the [Privacy Policy](docs/privacy-policy.md) before entering the app.
 
 ## Documentation
 

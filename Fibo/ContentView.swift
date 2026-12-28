@@ -227,7 +227,7 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-            if appState.isOnboarded {
+            if appState.isOnboarded && PrivacyPolicyConsent.isAccepted {
                 MainTabView()
             } else {
                 OnboardingView()
@@ -272,6 +272,7 @@ struct MainTabView: View {
 
 // MARK: - Onboarding & Setup Guide
 enum SetupGuidePage: Int, CaseIterable, Identifiable {
+    case privacyAgreement
     case welcome
     case modelSetup
     case privacyAndSources
@@ -282,8 +283,9 @@ enum SetupGuidePage: Int, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .privacyAgreement: "Your Privacy Comes First"
         case .welcome: "Welcome to Fibo"
-        case .modelSetup: "Set Up Your AI"
+        case .modelSetup: "Choose Your AI"
         case .privacyAndSources: "Privacy & Sources"
         case .captureLife: "Capture Your Life"
         case .askAnything: "Ask Anything"
@@ -292,10 +294,12 @@ enum SetupGuidePage: Int, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
+        case .privacyAgreement:
+            "Before you start using Fibo, please review and agree to our Privacy Policy."
         case .welcome:
-            "Your private, on-device AI assistant. No account required, no ads, and your chats stay on this device."
+            "Your friendly personal assistant. No account required, no ads, and your data stays under your control."
         case .modelSetup:
-            "Download one AI model over Wi-Fi so Fibo can think and reply offline right on your device."
+            "Start immediately with Apple Intelligence (default), download an offline MLX model, or bring your own API key."
         case .privacyAndSources:
             "Stay offline with Strict Local mode, or opt in to read-only connections and online search."
         case .captureLife:
@@ -306,20 +310,25 @@ enum SetupGuidePage: Int, CaseIterable, Identifiable {
     }
 
     var isRequired: Bool {
-        self == .modelSetup
+        self == .privacyAgreement || self == .modelSetup
     }
 
     var requirementLabel: String {
-        isRequired ? "Required for AI chat" : "Optional"
+        switch self {
+        case .privacyAgreement: "Required"
+        case .modelSetup: "Required for AI chat"
+        default: "Optional"
+        }
     }
 
     var icon: String {
         switch self {
+        case .privacyAgreement: "hand.raised.fill"
         case .welcome: "brain.head.profile"
-        case .modelSetup: "cpu"
+        case .modelSetup: "sparkles"
         case .privacyAndSources: "lock.shield"
         case .captureLife: "pencil.and.outline"
-        case .askAnything: "sparkles"
+        case .askAnything: "bubble.left.and.text.bubble.right"
         }
     }
 }
@@ -331,21 +340,42 @@ struct OnboardingView: View {
     @AppStorage(FiboAvatarStyle.storageKey) private var avatarStyleRaw = FiboAvatarStyle.defaultStyle.rawValue
     @AppStorage(FiboPalette.storageKey) private var storedPalette = FiboPalette.defaultPalette
     @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocal = PrivacyPolicy.strictLocalDefault
+    @AppStorage(LLMService.backendKey) private var selectedBackendRaw = AIBackend.appleIntelligence.rawValue
     @StateObject private var rag = RAGService.shared
 
     var isReplay = false
     @State private var currentPage = 0
     @State private var showModelBrowser = false
+    @State private var showCloudSettings = false
+    @State private var showFullPrivacyPolicy = false
+    @State private var acceptedPolicy = PrivacyPolicyConsent.isAccepted
     @State private var confirmConnected = false
 
     private let pages = SetupGuidePage.allCases
 
     private var currentGuidePage: SetupGuidePage {
-        SetupGuidePage(rawValue: currentPage) ?? .welcome
+        SetupGuidePage(rawValue: currentPage) ?? .privacyAgreement
+    }
+
+    private var selectedBackend: AIBackend {
+        AIBackend(rawValue: selectedBackendRaw) ?? .appleIntelligence
+    }
+
+    private var policySatisfied: Bool {
+        isReplay || acceptedPolicy || PrivacyPolicyConsent.isAccepted
     }
 
     private var showsTopSkipButton: Bool {
-        isReplay || !currentGuidePage.isRequired || rag.isReady
+        if isReplay { return true }
+        guard policySatisfied else { return false }
+        return !currentGuidePage.isRequired || rag.isReady
+    }
+
+    private var canAdvance: Bool {
+        if currentGuidePage == .privacyAgreement && !policySatisfied {
+            return false
+        }
+        return true
     }
 
     var body: some View {
@@ -359,7 +389,21 @@ struct OnboardingView: View {
                     .padding(.vertical, 5)
                     .background(Color.primary.opacity(0.06), in: Capsule())
 
-                if currentGuidePage.isRequired && !rag.isReady {
+                if currentGuidePage == .privacyAgreement && !policySatisfied {
+                    Text(currentGuidePage.requirementLabel)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.orange.opacity(0.14), in: Capsule())
+                } else if currentGuidePage == .privacyAgreement && policySatisfied {
+                    Label("Agreed", systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.green)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.green.opacity(0.14), in: Capsule())
+                } else if currentGuidePage.isRequired && !rag.isReady {
                     Text(currentGuidePage.requirementLabel)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.orange)
@@ -443,6 +487,9 @@ struct OnboardingView: View {
                     }
 
                     Button {
+                        if currentGuidePage == .privacyAgreement && acceptedPolicy {
+                            PrivacyPolicyConsent.accept()
+                        }
                         if currentPage < pages.count - 1 {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 currentPage += 1
@@ -451,13 +498,20 @@ struct OnboardingView: View {
                             finishGuide()
                         }
                     } label: {
-                        Text(currentPage < pages.count - 1 ? "Next" : (isReplay ? "Done" : "Get Started"))
+                        Text(currentPage == 0 && !isReplay
+                             ? "Agree & Continue"
+                             : (currentPage < pages.count - 1 ? "Next" : (isReplay ? "Done" : "Get Started")))
                             .font(.headline)
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
-                            .background(palette.fill.gradient, in: RoundedRectangle(cornerRadius: 14))
+                            .background(
+                                (canAdvance ? palette.fill : Color.secondary.opacity(0.45)).gradient,
+                                in: RoundedRectangle(cornerRadius: 14)
+                            )
                     }
+                    .disabled(!canAdvance)
+                    .accessibilityIdentifier("SetupGuideNextButton")
                 }
 
                 if !currentGuidePage.isRequired && currentPage < pages.count - 1 {
@@ -502,6 +556,29 @@ struct OnboardingView: View {
                     }
             }
         }
+        .sheet(isPresented: $showCloudSettings) {
+            NavigationStack {
+                AIProviderSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Done") {
+                                rag.refreshReadiness()
+                                showCloudSettings = false
+                            }
+                        }
+                    }
+            }
+        }
+        .sheet(isPresented: $showFullPrivacyPolicy) {
+            NavigationStack {
+                PrivacyPolicyView()
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Done") { showFullPrivacyPolicy = false }
+                        }
+                    }
+            }
+        }
         .alert("Enable connected services?", isPresented: $confirmConnected) {
             Button("Enable") { strictLocal = false }
             Button("Cancel", role: .cancel) {}
@@ -516,6 +593,11 @@ struct OnboardingView: View {
         if isReplay {
             dismiss()
         } else {
+            guard acceptedPolicy || PrivacyPolicyConsent.isAccepted else {
+                currentPage = SetupGuidePage.privacyAgreement.rawValue
+                return
+            }
+            PrivacyPolicyConsent.accept()
             appState.completeOnboarding()
         }
     }
@@ -557,6 +639,47 @@ struct OnboardingView: View {
     @ViewBuilder
     private func pageDetails(for page: SetupGuidePage) -> some View {
         switch page {
+        case .privacyAgreement:
+            VStack(spacing: 12) {
+                guideCard(
+                    icon: "iphone",
+                    title: "Local-first storage",
+                    detail: "Your chats, memories, journals, tasks, and imported files are stored locally on this device. Fibo has no backend server and shows no ads."
+                )
+                guideCard(
+                    icon: "network",
+                    title: "Optional external services",
+                    detail: "Gmail, Google Drive, web search, and BYO Cloud API keys run only when you turn them on. Strict Local mode blocks network connections."
+                )
+                guideCard(
+                    icon: "key.fill",
+                    title: "Credentials & control",
+                    detail: "API keys and OAuth tokens stay in the iOS Keychain. You can delete records, export encrypted backups, or disconnect sources anytime."
+                )
+
+                Button {
+                    showFullPrivacyPolicy = true
+                } label: {
+                    Label("Read Full Privacy Policy", systemImage: "doc.text.magnifyingglass")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.roundedRectangle(radius: 12))
+                .accessibilityIdentifier("ReadFullPrivacyPolicyButton")
+
+                Toggle(isOn: $acceptedPolicy) {
+                    Text("I have read and agree to the Fibo Privacy Policy.")
+                        .font(.subheadline.weight(.medium))
+                }
+                .tint(palette.accent)
+                .padding(14)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(acceptedPolicy ? palette.accent.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: acceptedPolicy ? 1 : 0.5))
+                .accessibilityIdentifier("AcceptPrivacyPolicyToggle")
+            }
+
         case .welcome:
             VStack(spacing: 12) {
                 guideCard(
@@ -606,49 +729,76 @@ struct OnboardingView: View {
 
         case .modelSetup:
             VStack(spacing: 12) {
-                HStack(spacing: 10) {
-                    Image(systemName: rag.isReady ? "checkmark.circle.fill" : "arrow.down.circle.fill")
-                        .foregroundStyle(rag.isReady ? .green : palette.accent)
-                        .font(.title3)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(rag.isReady ? "AI model ready" : "No model downloaded yet")
-                            .font(.subheadline.weight(.semibold))
-                        Text(rag.isReady
-                             ? "You can start chatting offline right away."
-                             : "Use Wi-Fi for the one-time download. You can also do this later in Settings → Browse Models.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                ForEach(AIBackend.allCases) { backend in
+                    let isSelected = selectedBackend == backend
+                    Button {
+                        selectedBackendRaw = backend.rawValue
+                        rag.refreshReadiness()
+                    } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(isSelected ? palette.accent : .secondary)
+                                .font(.title3)
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(backend.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    if backend == .appleIntelligence {
+                                        Text("Default")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(palette.accent)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(palette.accent.opacity(0.14), in: Capsule())
+                                    }
+                                }
+                                Text(onboardingEngineDetail(for: backend))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 4)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14)
+                                .strokeBorder(isSelected ? palette.accent.opacity(0.55) : Color.primary.opacity(0.07), lineWidth: isSelected ? 1.2 : 0.5)
+                        )
                     }
-                    Spacer()
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("SetupEngine-\(backend.rawValue)")
                 }
-                .padding(14)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
 
-                guideCard(
-                    icon: "hare",
-                    title: "Small & fast (~0.7 GB)",
-                    detail: "Llama 3.2 1B or Gemma 3 1B — quickest replies and lowest memory use."
-                )
-                guideCard(
-                    icon: "sparkles.rectangle.stack",
-                    title: "Recommended (~1.8 GB)",
-                    detail: "Best balance for email summaries, planning, actions, and grounded answers."
-                )
-
-                Button {
-                    showModelBrowser = true
-                } label: {
-                    Label(rag.isReady ? "Manage Models" : "Browse & Download Model", systemImage: "arrow.down.circle")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                if selectedBackend == .localMLX {
+                    Button {
+                        showModelBrowser = true
+                    } label: {
+                        Label(rag.isReady ? "Manage MLX Models" : "Browse & Download MLX Model (Qwen 3 4B recommended)", systemImage: "arrow.down.circle")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.roundedRectangle(radius: 12))
+                } else if selectedBackend == .cloudAPI {
+                    Button {
+                        showCloudSettings = true
+                    } label: {
+                        Label(LLMService.savedCloudConfig() != nil ? "Manage Cloud API Key" : "Configure Cloud API Key", systemImage: "key.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.roundedRectangle(radius: 12))
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.roundedRectangle(radius: 12))
 
                 if !rag.isReady {
-                    Text("Required for AI chat. Today, Library, and local reminders work without a model—tap Next to continue and download one on Wi-Fi later.")
+                    Text("You can switch engines anytime in Settings → AI Engine. Today, Library, and local reminders work right away even without an active AI model.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -745,6 +895,19 @@ struct OnboardingView: View {
                     detail: "You can reopen this guide anytime from Settings → About → Setup & Usage Guide."
                 )
             }
+        }
+    }
+
+    private func onboardingEngineDetail(for backend: AIBackend) -> String {
+        switch backend {
+        case .appleIntelligence:
+            return FoundationModelsRuntime.statusDescription
+        case .localMLX:
+            return "Offline open-weight model on your device. Qwen 3 4B (~2.3 GB) recommended; Llama 3.2 1B (~0.7 GB) for speed."
+        case .cloudAPI:
+            return strictLocal
+                ? "Strict Local is ON — turn it off on the next step to use OpenAI, Anthropic, Gemini, or OpenRouter keys."
+                : "Bring your own key for OpenAI, Anthropic, Gemini, OpenRouter, or a custom OpenAI-compatible URL."
         }
     }
 

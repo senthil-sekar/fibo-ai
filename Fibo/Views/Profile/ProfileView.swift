@@ -942,7 +942,7 @@ struct SettingsView: View {
                 SettingsCardRow(
                     icon: "book.pages.fill",
                     title: "Setup & Usage Guide",
-                    subtitle: "Replay the 5-step onboarding walkthrough",
+                    subtitle: "Replay the 6-step onboarding & setup guide",
                     palette: palette
                 )
             }
@@ -1188,7 +1188,7 @@ private struct ConnectionStatusLabel: View {
 
 struct AIProviderSettingsView: View {
     @Environment(\.fiboPalette) private var palette
-    @AppStorage(LLMService.backendKey) private var selectedBackendRaw = AIBackend.localMLX.rawValue
+    @AppStorage(LLMService.backendKey) private var selectedBackendRaw = AIBackend.appleIntelligence.rawValue
     @AppStorage(LLMService.cloudPresetKey) private var presetRaw = CloudProviderPreset.openAI.rawValue
     @AppStorage(LLMService.cloudModelKey) private var modelID = ""
     @AppStorage(LLMService.cloudCustomURLKey) private var customBaseURL = ""

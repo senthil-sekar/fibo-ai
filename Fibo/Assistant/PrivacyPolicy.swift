@@ -21,6 +21,28 @@ enum PrivacyPolicy {
     }
 }
 
+/// Tracks explicit first-install Privacy Policy acceptance before users enter the app.
+enum PrivacyPolicyConsent {
+    static let acceptedKey = "hasAcceptedPrivacyPolicy"
+    static let acceptedVersionKey = "acceptedPrivacyPolicyVersion"
+    static let currentVersion = "2026-12-28"
+
+    static var isAccepted: Bool {
+        UserDefaults.standard.bool(forKey: acceptedKey)
+            && UserDefaults.standard.string(forKey: acceptedVersionKey) == currentVersion
+    }
+
+    static func accept() {
+        UserDefaults.standard.set(true, forKey: acceptedKey)
+        UserDefaults.standard.set(currentVersion, forKey: acceptedVersionKey)
+    }
+
+    static func reset() {
+        UserDefaults.standard.removeObject(forKey: acceptedKey)
+        UserDefaults.standard.removeObject(forKey: acceptedVersionKey)
+    }
+}
+
 /// Separate ephemeral sessions let switching to Strict Local cancel remote work.
 /// Model downloads use a distinct session and only start from an explicit user action.
 final class NetworkAccess: @unchecked Sendable {

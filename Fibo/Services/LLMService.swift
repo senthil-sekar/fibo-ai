@@ -99,8 +99,8 @@ enum LLMService {
 
     static var selectedBackend: AIBackend {
         get {
-            let raw = UserDefaults.standard.string(forKey: backendKey) ?? AIBackend.localMLX.rawValue
-            return AIBackend(rawValue: raw) ?? .localMLX
+            let raw = UserDefaults.standard.string(forKey: backendKey) ?? AIBackend.appleIntelligence.rawValue
+            return AIBackend(rawValue: raw) ?? .appleIntelligence
         }
         set {
             UserDefaults.standard.set(newValue.rawValue, forKey: backendKey)

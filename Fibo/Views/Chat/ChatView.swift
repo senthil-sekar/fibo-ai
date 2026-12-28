@@ -741,7 +741,9 @@ struct ChatView: View {
     private var messageListView: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 16) {
+                // Use VStack instead of LazyVStack so `.defaultScrollAnchor(.bottom)` + `scrollTo`
+                // never miscalculate height and leave the chat viewport blank while loading on iOS/Mac.
+                VStack(spacing: 16) {
                     let visible = messages.filter { !$0.isDetachedFromStore }
                     ForEach(Array(visible.enumerated()), id: \.element.id) { index, message in
                         MessageBubble(
@@ -785,11 +787,16 @@ struct ChatView: View {
                         }
                         .id("streaming")
                         .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { _ in
-                            proxy.scrollTo("streaming", anchor: .bottom)
+                            proxy.scrollTo("chatBottom", anchor: .bottom)
                         }
                     }
+
+                    Color.clear
+                        .frame(height: 1)
+                        .id("chatBottom")
                 }
                 .padding()
+                .frame(maxWidth: .infinity)
             }
             .accessibilityIdentifier("ChatContent")
             .scrollDismissesKeyboard(.interactively)
@@ -797,17 +804,17 @@ struct ChatView: View {
             .contentMargins(.top, 70, for: .scrollContent)
             .contentMargins(.bottom, 12, for: .scrollContent)
             .defaultScrollAnchor(.bottom)
-            .onAppear { scrollToLatestReply(using: proxy) }
+            .onAppear { scrollToLatestReply(using: proxy, animated: false) }
             .onChange(of: messages.count) { _, _ in
-                withAnimation { scrollToLatestReply(using: proxy) }
+                Task { @MainActor in
+                    await Task.yield()
+                    scrollToLatestReply(using: proxy, animated: false)
+                }
             }
-            .onChange(of: isLoading) { _, loading in
-                if loading {
-                    withAnimation {
-                        proxy.scrollTo("loading", anchor: .bottom)
-                    }
-                } else {
-                    withAnimation { scrollToLatestReply(using: proxy) }
+            .onChange(of: isLoading) { _, _ in
+                Task { @MainActor in
+                    await Task.yield()
+                    scrollToLatestReply(using: proxy, animated: false)
                 }
             }
         }
@@ -823,12 +830,14 @@ struct ChatView: View {
         }
     }
 
-    private func scrollToLatestReply(using proxy: ScrollViewProxy) {
-        guard let last = messages.last(where: { !$0.isDetachedFromStore }) else { return }
-        if last.isAssistant && !isLoading {
-            proxy.scrollTo("followUpOptions", anchor: .bottom)
+    private func scrollToLatestReply(using proxy: ScrollViewProxy, animated: Bool = false) {
+        guard !messages.isEmpty || isLoading || !streamingBlocks.isEmpty else { return }
+        if animated {
+            withAnimation(.easeOut(duration: 0.18)) {
+                proxy.scrollTo("chatBottom", anchor: .bottom)
+            }
         } else {
-            proxy.scrollTo(last.id, anchor: .bottom)
+            proxy.scrollTo("chatBottom", anchor: .bottom)
         }
     }
 
@@ -2697,8 +2706,12 @@ struct ChatMarkdown: View {
                                             .accessibilityAddTraits(.isHeader)
                                     }
                                 }
-                                MaxHeightScrollPanel(maxHeight: 360) {
+                                if isStreaming {
                                     blockStack(section.blocks)
+                                } else {
+                                    MaxHeightScrollPanel(maxHeight: 360) {
+                                        blockStack(section.blocks)
+                                    }
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)

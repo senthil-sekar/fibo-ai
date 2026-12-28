@@ -129,7 +129,8 @@ final class AssistantTests: XCTestCase {
             ])
     }
     func testStrictLocalBlocksNetworkAndUsesLocalProviderOnly() async throws {
-        XCTAssertTrue(LLMService.activeProvider is LocalLLMProvider)
+        XCTAssertFalse(LLMService.activeProvider is CloudLLMProvider)
+        XCTAssertNotEqual(LLMService.resolvedBackend, .cloudAPI)
         do {
             _ = try await NetworkAccess.shared.data(
                 from: URL(string: "https://example.invalid/private")!)
@@ -636,18 +637,25 @@ final class AssistantTests: XCTestCase {
 
     func testLocalModelOnlyEvenIfLegacyCloudPreferenceExists() {
         let previousMode = UserDefaults.standard.object(forKey: "llmMode")
+        let previousBackend = UserDefaults.standard.object(forKey: LLMService.backendKey)
         defer {
             if let previousMode {
                 UserDefaults.standard.set(previousMode, forKey: "llmMode")
             } else {
                 UserDefaults.standard.removeObject(forKey: "llmMode")
             }
+            if let previousBackend {
+                UserDefaults.standard.set(previousBackend, forKey: LLMService.backendKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: LLMService.backendKey)
+            }
         }
         UserDefaults.standard.removeObject(forKey: "strictLocalMode")
+        UserDefaults.standard.removeObject(forKey: LLMService.backendKey)
         UserDefaults.standard.set("openai", forKey: "llmMode")
         XCTAssertFalse(PrivacyPolicy.isStrict)
         XCTAssertNoThrow(try PrivacyPolicy.requireConnection())
-        XCTAssertTrue(LLMService.activeProvider is LocalLLMProvider)
+        XCTAssertFalse(LLMService.activeProvider is CloudLLMProvider)
 
         UserDefaults.standard.set(true, forKey: "strictLocalMode")
         XCTAssertTrue(PrivacyPolicy.isStrict)
@@ -1268,8 +1276,14 @@ final class AssistantTests: XCTestCase {
         }
         rag.configure(modelContext: database.mainContext)
         let previousModelPath = UserDefaults.standard.object(forKey: "localModelPath")
+        let previousBackend = UserDefaults.standard.object(forKey: LLMService.backendKey)
         UserDefaults.standard.removeObject(forKey: "localModelPath")
-        defer { UserDefaults.standard.set(previousModelPath, forKey: "localModelPath") }
+        UserDefaults.standard.set(AIBackend.localMLX.rawValue, forKey: LLMService.backendKey)
+        defer {
+            UserDefaults.standard.set(previousModelPath, forKey: "localModelPath")
+            if let previousBackend { UserDefaults.standard.set(previousBackend, forKey: LLMService.backendKey) }
+            else { UserDefaults.standard.removeObject(forKey: LLMService.backendKey) }
+        }
         XCTAssertFalse(rag.isReady)
         let query = "what is my last email?"
         let request = try XCTUnwrap(GmailReadRequest(query))
@@ -2840,7 +2854,13 @@ final class AssistantTests: XCTestCase {
         }
         try Data(repeating: 1, count: 16).write(to: directory.appendingPathComponent("model.safetensors"))
         let previousPath = UserDefaults.standard.object(forKey: "localModelPath")
-        defer { UserDefaults.standard.set(previousPath, forKey: "localModelPath") }
+        let previousBackend = UserDefaults.standard.object(forKey: LLMService.backendKey)
+        defer {
+            UserDefaults.standard.set(previousPath, forKey: "localModelPath")
+            if let previousBackend { UserDefaults.standard.set(previousBackend, forKey: LLMService.backendKey) }
+            else { UserDefaults.standard.removeObject(forKey: LLMService.backendKey) }
+        }
+        UserDefaults.standard.set(AIBackend.localMLX.rawValue, forKey: LLMService.backendKey)
         UserDefaults.standard.set(directory.path, forKey: "localModelPath")
         let service = RAGService()
         XCTAssertEqual(service.localModelAssessment, .available)
@@ -3523,19 +3543,44 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(rendered.contains("## Actions to take"))
     }
 
+    func testAppleIntelligenceIsDefaultAndPrivacyConsentPersists() {
+        let oldBackend = UserDefaults.standard.object(forKey: LLMService.backendKey)
+        let oldAccepted = UserDefaults.standard.object(forKey: PrivacyPolicyConsent.acceptedKey)
+        let oldVersion = UserDefaults.standard.object(forKey: PrivacyPolicyConsent.acceptedVersionKey)
+        defer {
+            if let oldBackend { UserDefaults.standard.set(oldBackend, forKey: LLMService.backendKey) }
+            else { UserDefaults.standard.removeObject(forKey: LLMService.backendKey) }
+            if let oldAccepted { UserDefaults.standard.set(oldAccepted, forKey: PrivacyPolicyConsent.acceptedKey) }
+            else { UserDefaults.standard.removeObject(forKey: PrivacyPolicyConsent.acceptedKey) }
+            if let oldVersion { UserDefaults.standard.set(oldVersion, forKey: PrivacyPolicyConsent.acceptedVersionKey) }
+            else { UserDefaults.standard.removeObject(forKey: PrivacyPolicyConsent.acceptedVersionKey) }
+        }
+        UserDefaults.standard.removeObject(forKey: LLMService.backendKey)
+        XCTAssertEqual(LLMService.selectedBackend, .appleIntelligence)
+
+        PrivacyPolicyConsent.reset()
+        XCTAssertFalse(PrivacyPolicyConsent.isAccepted)
+        PrivacyPolicyConsent.accept()
+        XCTAssertTrue(PrivacyPolicyConsent.isAccepted)
+        UserDefaults.standard.set("1999-01-01", forKey: PrivacyPolicyConsent.acceptedVersionKey)
+        XCTAssertFalse(PrivacyPolicyConsent.isAccepted, "Outdated consent version must re-prompt")
+    }
+
     func testSetupGuidePagesCoverSetupPrivacyAndUsage() {
         let pages = SetupGuidePage.allCases
         XCTAssertEqual(pages.map(\.title), [
+            "Your Privacy Comes First",
             "Welcome to Fibo",
-            "Set Up Your AI",
+            "Choose Your AI",
             "Privacy & Sources",
             "Capture Your Life",
             "Ask Anything",
         ])
         XCTAssertEqual(Set(pages.map(\.id)).count, pages.count)
         XCTAssertTrue(pages.allSatisfy { !$0.subtitle.isEmpty && !$0.icon.isEmpty })
-        XCTAssertEqual(pages.filter(\.isRequired), [.modelSetup])
+        XCTAssertEqual(pages.filter(\.isRequired), [.privacyAgreement, .modelSetup])
         XCTAssertEqual(pages.filter { !$0.isRequired }.count, 4)
+        XCTAssertEqual(SetupGuidePage.privacyAgreement.requirementLabel, "Required")
         XCTAssertEqual(SetupGuidePage.modelSetup.requirementLabel, "Required for AI chat")
         XCTAssertEqual(SetupGuidePage.privacyAndSources.requirementLabel, "Optional")
     }

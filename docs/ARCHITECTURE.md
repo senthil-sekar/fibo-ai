@@ -2,9 +2,15 @@
 
 Technical reference for Fibo's on-device assistant pipeline, presentation layer, privacy model, repository layout, and development workflows. For the user-facing overview, see [README.md](../README.md).
 
-## Assistant pipeline
+## Assistant pipeline (v2 Harness)
 
-All specialists share a single on-device MLX model (`LocalLLMProvider`) to keep iPhone RAM usage bounded.
+All specialists route through a single `LLMService.activeProvider` abstraction ([Fibo/Services/LLMService.swift](../Fibo/Services/LLMService.swift), [Fibo/Services/LLMProvider.swift](../Fibo/Services/LLMProvider.swift)):
+
+| Backend (`AIBackend`) | Runtime | Notes |
+|---|---|---|
+| **Apple Intelligence** *(default)* | `FoundationModelsProvider` (iOS 26+ / macOS 26+) | Zero download, zero extra app RAM, `@Generable` / `@Guide` guided generation for typed extraction, delta streaming. Automatically falls back to MLX on older OS / unsupported devices. |
+| **On-Device MLX** | `LocalLLMProvider` (`mlx-swift-lm`) | Fully offline open-weight models. Recommended default: **`mlx-community/Qwen3-4B-4bit`** (~2.3 GB); fast option: `Llama-3.2-1B-Instruct-4bit` (~0.7 GB). |
+| **Cloud API (BYO Key)** | `CloudLLMProvider` (opt-in) | OpenAI, Anthropic, Google Gemini, OpenRouter, or custom HTTPS/loopback OpenAI-compatible SSE streaming via `NetworkAccess.shared.bytes(for:)`. Keys stored strictly in Keychain; blocked automatically when **Strict Local** is enabled. |
 
 ```mermaid
 flowchart TD
@@ -28,20 +34,21 @@ flowchart TD
 ### Core components
 - **`AssistantOrchestrator` ([Fibo/Services/AssistantOrchestrator.swift](../Fibo/Services/AssistantOrchestrator.swift)):** Coordinates one bounded turn across `PrivateSourceAgent`, `LocalActionAgent`, `PublicResearchAgent`, `AnswerAgent`, `FollowUpAgent`, `ActionExecutionAgent`, and `ConversationMemoryAgent`. Keeps private-source turns and attachments out of public search.
 - **`ActionExecutionAgent`:** Runs when the user explicitly taps a model-proposed action chip. Reuses the single on-device model to pick one bounded JSON tool (`create_task`, `create_calendar_event`, `lookup_gmail`, `lookup_drive`, `lookup_web`, `draft_message`, `answer_with_context`, or `clarify`) with no delete or external-send capabilities. When originating from a Gmail reply (and Strict Local is off), it fetches matching emails via `GmailReadRequest(matchingTerms:limit:)` before planning so exact dates, IDs, amounts, and contact details are available.
-- **`FollowUpAgent`:** Proposes grounded `ACT:` / `ASK:` / `RETRY:` chips after replies (`maxOutputTokens: 160`) and extracts clickable action bullets from explicit model-written action-list headings (`Actions to take`, `Action items`, `Next steps`, `To-do`, etc.) via `inlineActions(from:)`, blocking `RETRY:` on non-error replies.
-- **`ChatActionSession` ([Fibo/Assistant/ChatActions.swift](../Fibo/Assistant/ChatActions.swift)):** Handles typed local commands and reminders with explicit preview/confirmation before writes, duplicate-write prevention, and deterministic relative/weekday reminder parsing that works even without a downloaded model.
+- **`InboxBriefingRenderer` & `SummarizedEmailStore` ([Fibo/Services/RAGService.swift](../Fibo/Services/RAGService.swift)):** Default inbox overviews query `in:inbox category:primary newer_than:7d`, skip previously summarized Gmail message IDs (30-day TTL, max 200 IDs, zero email content stored; bypass with *"re-summarize my emails"* or *"including promotions"*), run one focused extraction per email (`@Generable` `GeneratedEmailBrief` on Apple Intelligence, compact JSON + `EmailDigest` fallback otherwise), and render `## Action needed`, `## Bills and dates`, `## Important updates`, and `## Actions to take` deterministically in Swift using real sender/subject metadata.
+- **`FollowUpAgent`:** Proposes grounded `ACT:` / `ASK:` / `RETRY:` chips after replies (`maxOutputTokens: 160`), extracts clickable action bullets from explicit action-list headings via `inlineActions(from:)`, filters out-of-scope suggestions via `isInAppAction(_:)` (blocking OS/browser/default-engine/privacy-policy actions), and blocks `RETRY:` on non-error replies.
+- **`ChatActionSession` ([Fibo/Assistant/ChatActions.swift](../Fibo/Assistant/ChatActions.swift)):** Handles typed local commands and reminders with explicit preview/confirmation before writes, duplicate-write prevention, deterministic title-less schedule intake (`RelativeReminder.scheduleOnly(_:)`), and tappable future-time chips (`Today at 5 PM`, `Tomorrow at 9 AM`, `Cancel`) on expired reminder prompts.
 - **`NativeActionService` & `NativeActionReviewView` ([Fibo/Assistant/NativeActions.swift](../Fibo/Assistant/NativeActions.swift)):** Saves local tasks immediately and presents a user-reviewed EventKit sheet (`defaultToEvent` / `defaultDurationMinutes`) before writing to Apple Calendar or Reminders.
 - **`ConversationMemoryAgent`:** Maintains a rolling on-device summary of older conversation turns alongside the recent message window.
-- **`RAGService` & `ConversationRouter` ([Fibo/Services/RAGService.swift](../Fibo/Services/RAGService.swift), [Fibo/Services/ConversationRouter.swift](../Fibo/Services/ConversationRouter.swift)):** Builds balanced context blocks (with sender/amount/date hints, without leaking ALL-CAPS category labels), performs zero-RAM intent planning and Drive escalation when local records miss, and guides structured Markdown/table/chart generation.
+- **`RAGService` & `ConversationRouter` ([Fibo/Services/RAGService.swift](../Fibo/Services/RAGService.swift), [Fibo/Services/ConversationRouter.swift](../Fibo/Services/ConversationRouter.swift)):** Routes live rate/price/local queries (`gold rate`, `gold price`, `exchange rate`, `in my area`, etc.) to live web search, suppresses verbatim question echoes in `streamResponse`, builds balanced context blocks (`From: ... | Subject: "..."`), and handles zero-RAM intent planning and Drive escalation when local records miss.
 
 ## Response presentation layer
 
 Implemented as a zero-RAM, deterministic SwiftUI renderer in [Fibo/Views/Chat/ChatView.swift](../Fibo/Views/Chat/ChatView.swift)—no second LLM formatting pass and no extra latency or hallucination risk.
 
-- **`ChatMarkdownParser.sanitizeForDisplay(_:)`:** Strips echoed internal context scaffolding (e.g., `Type:`, `Amounts mentioned:`, `Email: "..." [Date]`) and promotes standalone `• Sender:` lines to `### Sender` headings while preserving fenced code blocks and stored `ChatMessage.content`.
-- **Structured blocks:** Headings (`###`), standalone bold headings, horizontal dividers (`---`), aligned `**Label:** Value` rows, collapsible long values/bullets (>140 chars), tappable inline `[1]` citation links (`fibo-source://`), and scrollable GFM Markdown tables (`ChatTableBlockView`).
-- **Card grouping:** Structured replies render elevated section cards directly on the chat canvas instead of inside one flat gray bubble; plain small-talk replies stay in a compact bubble.
-- **Native charts (`ChatChartSpec` + `ChatChartBlockView`):** Parses `fibo-chart` / `chart` / `fibo-graph` / `graph` fenced JSON blocks (tolerating trailing commas) and infers grounded charts directly from numeric Markdown tables (`ChatChartSpec.inferred(fromTable:rows:)`, skipping IDs, order numbers, SKUs, phone numbers, and plain years). Supports interactive **Bar / Line / Pie** switching with auto-horizontal bars for long labels or >4 points.
+- **`ChatMarkdownParser.sanitizeForDisplay(_:)` & `deduplicateBlocks(_:)`:** Strips echoed internal context scaffolding (including placeholder `Sender — short subject` headings), converts fenced and unfenced `{"type":"table",...}` JSON payloads into native tables, suppresses invalid/placeholder `fibo-chart` / UI JSON blocks so raw JSON never renders as code, and removes duplicate tables or key-value sections repeating the same row labels as a table.
+- **Structured blocks & scrolling:** Headings (`###`), standalone bold headings, dividers (`---`), aligned `**Label:** Value` rows showing full text without `Show more` truncation, tappable inline `[1]` citation links (`fibo-source://`), and `ChatTableBlockView` (wrapped full-width layout for ≤3 columns; horizontal scrolling with visible indicators for 4+ columns).
+- **Card grouping:** Structured replies render elevated section cards wrapped in `MaxHeightScrollPanel(maxHeight: 360)` so compact cards expand normally and large panels scroll vertically; plain small-talk replies stay in a compact bubble.
+- **Native charts (`ChatChartSpec` + `ChatChartBlockView`):** Parses `fibo-chart` / `chart` / `fibo-graph` / `graph` fenced JSON blocks (tolerating trailing commas, rejecting placeholder labels like `"Example Value"`), and infers grounded charts directly from numeric Markdown tables (`ChatChartSpec.inferred(fromTable:rows:)`, skipping IDs, order numbers, SKUs, phone numbers, and plain years). Supports interactive **Bar / Line / Pie** switching.
 - **Plain-text copy (`ChatMarkdownParser.plainText(from:)`):** Strips Markdown/scaffolding, exports tables as tab-separated rows, and renders `fibo-chart` blocks as readable bullets.
 
 ## Tech stack
@@ -73,11 +80,12 @@ Implemented as a zero-RAM, deterministic SwiftUI renderer in [Fibo/Views/Chat/Ch
 
 Implemented in [Fibo/ContentView.swift](../Fibo/ContentView.swift) (`SetupGuidePage` + `OnboardingView`), shared between first-time onboarding and **Settings → About → Setup & Usage Guide** (`isReplay: true`):
 
-1. `Welcome to Fibo` *(Optional)* — companion/palette picker and privacy overview.
-2. `Set Up Your AI` *(Required for AI chat)* — live `RAGService.shared.isReady` status and `ModelBrowserView` sheet; hides skip controls during first-time setup while no model is ready, keeping **Next** usable offline for non-AI features.
-3. `Privacy & Sources` *(Optional)* — **Strict Local mode** toggle (with confirmation before enabling connected services) and optional Gmail/Drive/web/lock notes.
-4. `Capture Your Life` *(Optional)* — **AI Chat**, **Today**, **Library**, attachments, and reminders guide.
-5. `Ask Anything` *(Optional)* — example prompts, clickable actions, tables/charts, sources, voice, and copy.
+1. `Your Privacy Comes First` *(Required)* — summary of local-first storage, optional services, and Keychain credentials, a **Read Full Privacy Policy** sheet (`PrivacyPolicyView`), and a required consent toggle (`PrivacyPolicyConsent`). Skip controls stay hidden and **Agree & Continue** stays disabled until accepted.
+2. `Welcome to Fibo` *(Optional)* — companion/palette picker and overview.
+3. `Choose Your AI` *(Required for AI chat)* — 3-engine picker (**Apple Intelligence** default on iOS 26+, **On-Device MLX** with `ModelBrowserView` / `Qwen 3 4B`, or **Cloud API (BYO Key)** with `AIProviderSettingsView`) and live `RAGService.shared.isReady` status.
+4. `Privacy & Sources` *(Optional)* — **Strict Local mode** toggle (with confirmation before enabling connected services) and optional Gmail/Drive/web/lock notes.
+5. `Capture Your Life` *(Optional)* — **AI Chat**, **Today**, **Library**, attachments, and reminders guide.
+6. `Ask Anything` *(Optional)* — example prompts, clickable actions, tables/charts, sources, voice, and copy.
 
 ## Repository layout
 
