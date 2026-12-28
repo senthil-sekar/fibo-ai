@@ -14,7 +14,7 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(FiboTextSize.system.resolved(system: .accessibility4), .accessibility4)
         XCTAssertEqual(FiboTextSize.system.resolved(system: .small), .small)
         XCTAssertEqual(FiboTextSize.allCases.dropFirst().map { $0.resolved(system: .large) },
-                       [.small, .medium, .large, .xLarge, .xxLarge])
+                       [.small, .large, .xLarge, .xxLarge, .xxxLarge])
     }
 
     #if DEBUG

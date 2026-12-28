@@ -36,10 +36,10 @@ enum FiboTextSize: String, CaseIterable {
         switch self {
         case .system: system
         case .small: .small
-        case .medium: .medium
-        case .large: .large
-        case .extraLarge: .xLarge
-        case .extraExtraLarge: .xxLarge
+        case .medium: .large // Apple's default system size is .large, so Medium maps to default
+        case .large: .xLarge
+        case .extraLarge: .xxLarge
+        case .extraExtraLarge: .xxxLarge
         }
     }
 }
