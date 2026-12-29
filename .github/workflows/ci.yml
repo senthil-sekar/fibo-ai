@@ -29,7 +29,8 @@ jobs:
 
   fibo-contracts:
     name: Fibo assistant deterministic contracts
-    runs-on: macos-15
+    # Use Intel macOS pool to avoid GitHub hosted arm64 capacity timeouts; still runs native Foundation / NSDataDetector.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Run Foundation logic and full evaluation contracts
