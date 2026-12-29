@@ -23,7 +23,12 @@ open .build/mac/Build/Products/Debug-iphoneos/FiboMac.app
 
 Confirm the new `Wrapper/Fibo.app/Fibo` PID is running before reporting back.
 
-## Multi-Provider Session Handoff (Optional)
-If `.agent/HANDOFF.md` exists locally (git-ignored), read it along with `git status` and `git diff` at the start of a session so work continues cleanly across providers without silos. Always trust `git diff` and test outputs over older notes.
+## Multi-Provider Session Handoff
+If `.agent/HANDOFF.md` exists locally (git-ignored), read it along with `git status` and `git diff` at the start of a session so work continues cleanly across providers (e.g., Gemini, GPT/Codex, local models) without silos. Always trust `git diff` and test outputs over older notes.
 
-When asked to hand off (or before finishing a major step), rewrite `.agent/HANDOFF.md` concisely (under ~80 lines): current goal, key decisions/constraints, modified files, last build/test results, and the exact next step. Never store secrets, tokens, or personal credentials in it.
+**Always rewrite `.agent/HANDOFF.md`** (concisely, under ~80 lines):
+- After every major code change or bug-fix batch (once tests/build pass), and/or
+- After every new build is pushed (e.g., TestFlight upload or release bump), and/or
+- Whenever asked to hand off.
+
+Include: active goal, key decisions/constraints, modified files / current `HEAD`, last verified build/test results (and running `FiboMac.app` PID), and the exact next step. Never store secrets, tokens, or personal credentials in it.
