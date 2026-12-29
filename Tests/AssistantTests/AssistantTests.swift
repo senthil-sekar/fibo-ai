@@ -1617,19 +1617,29 @@ final class AssistantTests: XCTestCase {
         UserDefaults.standard.set(false, forKey: "strictLocalMode")
         let database = try container()
         let context = database.mainContext
+        let futureDate = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 30, to: Date()))
+        let comps = Calendar.current.dateComponents([.year, .month, .day], from: futureDate)
+        let eventDate = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: comps.year, month: comps.month, day: comps.day, hour: 14, minute: 30)))
+        let iso = ISO8601DateFormatter()
+        iso.timeZone = TimeZone(identifier: "America/New_York") ?? .current
+        let dueISO = iso.string(from: eventDate)
+        let display = DateFormatter()
+        display.locale = Locale(identifier: "en_US_POSIX")
+        display.dateFormat = "MMM d, yyyy"
+        let displayDate = display.string(from: eventDate)
         var capturedQuery: String?
         let rag = RAGService(provider: ScriptedProvider { system, input in
             XCTAssertTrue(system.contains("execute an action"))
             XCTAssertTrue(input.contains("2:30 PM"))
             XCTAssertTrue(input.contains("Dermatology Clinic"))
-            return #"{"tool":"create_calendar_event","title":"Appointment with Edward Cowen, MD","notes":"Dermatology Clinic, Suite 400","dueDate":"2026-12-29T14:30:00-05:00","durationMinutes":45}"#
+            return #"{"tool":"create_calendar_event","title":"Appointment with Edward Cowen, MD","notes":"Dermatology Clinic, Suite 400","dueDate":"\#(dueISO)","durationMinutes":45}"#
         }) { _, request in
             capturedQuery = request.query
             return [
                 GmailMessage(
                     id: "appt-1", threadId: "t-appt", subject: "Appointment Confirmation - Edward Cowen, MD",
                     from: "Clinic <frontdesk@clinic.example>", fromName: "Clinic", to: [],
-                    body: "Confirmed for Dec 29, 2026 at 2:30 PM at Dermatology Clinic, Suite 400.",
+                    body: "Confirmed for \(displayDate) at 2:30 PM at Dermatology Clinic, Suite 400.",
                     snippet: "", isHTML: false, date: Date(), isRead: true, labels: [], hasAttachments: false)
             ]
         }
@@ -2095,7 +2105,10 @@ final class AssistantTests: XCTestCase {
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer tvly-test")
             let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
             XCTAssertEqual(body["query"] as? String, "latest NASA news")
-            XCTAssertEqual(body["search_depth"] as? String, "basic")
+            XCTAssertEqual(body["search_depth"] as? String, "fast")
+            XCTAssertEqual(body["topic"] as? String, "news")
+            XCTAssertEqual(body["time_range"] as? String, "week")
+            XCTAssertEqual(body["chunks_per_source"] as? Int, 2)
             XCTAssertEqual(body["include_answer"] as? Bool, false)
             XCTAssertEqual(body["include_raw_content"] as? Bool, false)
             return (payload, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
@@ -2103,6 +2116,63 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(hits.count, 1)
         XCTAssertEqual(hits.first?.url.absoluteString, "https://www.nasa.gov/news/")
         XCTAssertTrue(WebSearchService.sourceLinks(hits).contains("https://www.nasa.gov/news/"))
+    }
+
+    func testTavilySmartOptionsExtractAndResearchStreaming() async throws {
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+
+        let finance = TavilySearchOptions.infer(query: "gold price today")
+        XCTAssertEqual(finance.topic, "finance")
+        XCTAssertEqual(finance.timeRange, "day")
+        XCTAssertEqual(finance.searchDepth, "fast")
+
+        let compare = TavilySearchOptions.infer(query: "Compare OpenAI vs Anthropic")
+        XCTAssertEqual(compare.searchDepth, "advanced")
+        XCTAssertEqual(compare.chunksPerSource, 3)
+
+        let scoredPayload = Data(#"""
+        {"results":[
+          {"title":"Low Score","url":"https://example.com/low","content":"Noise","score":0.10},
+          {"title":"Best Hit","url":"https://example.com/best","content":"Exact answer","score":0.92,"published_date":"2026-12-28"},
+          {"title":"Good Hit","url":"https://example.com/good","content":"Helpful context","score":0.64}
+        ]}
+        """#.utf8)
+        let decoded = try WebSearchService.decodeTavily(scoredPayload)
+        XCTAssertEqual(decoded.map(\.title), ["Best Hit", "Good Hit"])
+        XCTAssertTrue(WebSearchService.sourceLinks(decoded).contains("· 2026-12-28"))
+
+        let urls = WebSearchService.publicHTTPSURLs(in: "Summarize https://developer.apple.com/documentation/swift and ignore file:///etc/passwd and http://example.com")
+        XCTAssertEqual(urls.map(\.absoluteString), ["https://developer.apple.com/documentation/swift"])
+
+        let extracted = try await WebSearchService.extract(urls: urls, key: "tvly-test", transport: { request in
+            XCTAssertEqual(request.url?.absoluteString, "https://api.tavily.com/extract")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer tvly-test")
+            let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+            XCTAssertEqual(body["format"] as? String, "markdown")
+            let data = Data(#"{"results":[{"url":"https://developer.apple.com/documentation/swift","raw_content":"Swift is a safe, fast language."}]}"#.utf8)
+            return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        XCTAssertEqual(extracted.first?.snippet, "Swift is a safe, fast language.")
+
+        XCTAssertEqual(
+            WebSearchService.SearchCommand("Deep research: Apple Vision framework"),
+            .deepResearch(query: "Apple Vision framework", pro: false)
+        )
+        XCTAssertEqual(
+            WebSearchService.SearchCommand("Pro research: EV battery market"),
+            .deepResearch(query: "EV battery market", pro: true)
+        )
+        let researchReq = try WebSearchService.tavilyResearchRequest(input: "EV battery market", model: .pro, key: "tvly-test")
+        XCTAssertEqual(researchReq.url?.absoluteString, "https://api.tavily.com/research")
+        let researchBody = try JSONSerialization.jsonObject(with: researchReq.httpBody!) as! [String: Any]
+        XCTAssertEqual(researchBody["stream"] as? Bool, true)
+        XCTAssertEqual(researchBody["model"] as? String, "pro")
+
+        let tokenEvents = WebSearchService.parseResearchSSELine(#"data: {"choices":[{"delta":{"content":"Battery costs fell."}}]}"#)
+        XCTAssertEqual(tokenEvents, [.token("Battery costs fell.")])
+        let sourceEvents = WebSearchService.parseResearchSSELine(#"data: {"sources":[{"title":"IEA","url":"https://www.iea.org/reports/ev","content":"Report"}]}"#)
+        XCTAssertEqual(sourceEvents.count, 1)
+        XCTAssertTrue(WebSearchService.parseResearchSSELine("data: [DONE]").isEmpty)
     }
 
     func testWebSearchFailureDoesNotInventResults() async throws {

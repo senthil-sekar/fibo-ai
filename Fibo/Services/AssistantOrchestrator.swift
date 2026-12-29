@@ -246,6 +246,46 @@ private enum PublicResearchAgent {
             onEvent(.reply(notice + "Strict Local keeps web access off. I can’t verify that online while it’s enabled."))
             return
         }
+        if case .deepResearch(let researchQuery, let isPro) = command {
+            guard !hasAttachments else {
+                onEvent(.reply("Remove attached files before starting public Deep Research."))
+                return
+            }
+            let key = resolveKey()
+            guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                onEvent(.reply(notice + WebSearchService.SearchError.setup.localizedDescription))
+                return
+            }
+            onEvent(.researching(true))
+            defer { onEvent(.researching(false)) }
+            var streamedAny = false
+            var collectedSources: [WebSearchResult] = []
+            do {
+                let model: WebSearchService.ResearchModel = isPro ? .pro : .mini
+                for try await event in WebSearchService.streamResearch(input: researchQuery, model: model, key: key) {
+                    try Task.checkCancellation()
+                    switch event {
+                    case .status:
+                        onEvent(.researching(true))
+                    case .token(let delta):
+                        if !streamedAny && !notice.isEmpty { onEvent(.token(notice)) }
+                        streamedAny = true
+                        onEvent(.token(delta))
+                    case .sources(let sources):
+                        collectedSources = sources
+                    }
+                }
+                if !collectedSources.isEmpty {
+                    onEvent(.token(WebSearchService.sourceLinks(collectedSources)))
+                } else if !streamedAny {
+                    onEvent(.reply(notice + "Deep Research didn't return any content. Try refining your prompt."))
+                }
+            } catch {
+                try Task.checkCancellation()
+                onEvent(.reply(notice + "I couldn’t complete Deep Research. " + error.localizedDescription))
+            }
+            return
+        }
         guard !hasAttachments, let question = command == nil ? message : WebSearchService.previousPublicQuestion(in: history) else {
             onEvent(.reply(notice + "What public question would you like me to look up?"))
             return
@@ -286,6 +326,21 @@ private enum PublicResearchAgent {
             || (turn.route == .followUp && turn.previousUser.map(PrivateSourceAgent.mentionsConnector) == true)
         guard !sources.usesPreviousReply, !sources.hasPrivateSource, !turn.isReminder,
               !ConversationRouter.isSimpleMathQuery(turn.message), !privateTurn, !PrivacyPolicy.isStrict else { return Result() }
+
+        if !sources.hasPrivateSource && !PrivacyPolicy.isStrict {
+            let pastedURLs = WebSearchService.publicHTTPSURLs(in: turn.message)
+            if !pastedURLs.isEmpty {
+                let key = resolveKey()
+                if !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    onProgress(true)
+                    defer { onProgress(false) }
+                    if let extracted = try? await WebSearchService.extract(urls: pastedURLs, key: key, transport: transport),
+                       !extracted.isEmpty {
+                        return Result(excerpts: extracted)
+                    }
+                }
+            }
+        }
 
         let writingTurn = ConversationRouter.isWritingTurn(turn.route, after: turn.previousUser)
         let personalFollowUp = turn.route == .followUp && turn.previousUser.map { ConversationRouter.route($0) == .retrieve } == true

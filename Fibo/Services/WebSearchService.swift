@@ -5,6 +5,61 @@ struct WebSearchResult: Equatable {
     let title: String
     let url: URL
     let snippet: String
+    var score: Double? = nil
+    var publishedDate: String? = nil
+}
+
+struct TavilySearchOptions: Equatable {
+    let searchDepth: String
+    let topic: String
+    let timeRange: String?
+    let chunksPerSource: Int?
+
+    static func infer(query: String, intent: String? = nil, deep: Bool = false) -> TavilySearchOptions {
+        let combined = ((intent ?? "") + " " + query).lowercased()
+        let topic = inferTopic(for: combined)
+        let timeRange = inferTimeRange(for: combined)
+        let wantsDeep = deep || [
+            "compare", "versus", " vs ", "pros and cons", "deep dive",
+            "analysis", "breakdown", "overview", "tradeoff", "trade-off",
+        ].contains(where: combined.contains)
+        let depth = wantsDeep ? "advanced" : "fast"
+        let chunks = wantsDeep ? 3 : 2
+        return TavilySearchOptions(
+            searchDepth: depth,
+            topic: topic,
+            timeRange: timeRange,
+            chunksPerSource: chunks
+        )
+    }
+
+    static func inferTopic(for lower: String) -> String {
+        let financeSignals = [
+            "stock", "ticker", "share price", "earnings", "market cap",
+            "gold price", "gold rate", "silver price", "crypto", "bitcoin", "ethereum",
+            "exchange rate", "usd to", "eur to", "inr", "inflation", "interest rate",
+            "fed rate", "s&p", "nasdaq", "dow jones", "forex",
+        ]
+        if financeSignals.contains(where: lower.contains) { return "finance" }
+
+        let newsSignals = [
+            "news", "headline", "breaking", "latest", "announced", "announcement",
+            "election", "update on", "outage", "delay", "released today",
+            "what happened", "current events",
+        ]
+        if newsSignals.contains(where: lower.contains) { return "news" }
+        return "general"
+    }
+
+    static func inferTimeRange(for lower: String) -> String? {
+        let daySignals = ["today", "tonight", "right now", "live ", "breaking", "current price", "currently"]
+        if daySignals.contains(where: lower.contains) { return "day" }
+        let weekSignals = ["this week", "past week", "latest", "recent", "recently"]
+        if weekSignals.contains(where: lower.contains) { return "week" }
+        let monthSignals = ["this month", "past month"]
+        if monthSignals.contains(where: lower.contains) { return "month" }
+        return nil
+    }
 }
 
 enum WebSearchService {
@@ -38,10 +93,38 @@ enum WebSearchService {
         case tavily
     }
 
-    enum SearchCommand {
+    enum ResearchModel: String, Equatable {
+        case mini
+        case pro
+    }
+
+    enum ResearchStreamEvent: Equatable {
+        case status(String)
+        case token(String)
+        case sources([WebSearchResult])
+    }
+
+    enum SearchCommand: Equatable {
         case retry, useReference, switchToReference
+        case deepResearch(query: String, pro: Bool)
 
         init?(_ message: String) {
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = trimmed.lowercased()
+            for (prefix, isPro) in [
+                ("pro research:", true),
+                ("pro research on ", true),
+                ("deep research:", false),
+                ("deep research on ", false),
+                ("research in depth:", false),
+            ] where lower.hasPrefix(prefix) {
+                let rest = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rest.isEmpty, rest.count <= 400 {
+                    self = .deepResearch(query: rest, pro: isPro)
+                    return
+                }
+            }
+
             let text = ConversationRouter.normalizedTokens(message).joined(separator: " ")
                 .replacingOccurrences(of: #"^(?:please |can you |could you )+"#, with: "", options: .regularExpression)
             if text.range(of: #"^(?:search online|search the web|look it up online|web search|search again)(?: (?:to answer |for )?(?:my |the )?(?:previous |last |original )?question| again)?$"#, options: .regularExpression) != nil {
@@ -149,27 +232,100 @@ enum WebSearchService {
         return request
     }
 
-    static func tavilyRequest(query: String, key: String) throws -> URLRequest {
+    static func tavilyRequest(
+        query: String,
+        key: String,
+        intent: String? = nil,
+        deep: Bool = false
+    ) throws -> URLRequest {
         try PrivacyPolicy.requireConnection()
         let clean = try validatedQuery(query)
         let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanKey.isEmpty else { throw SearchError.setup }
-        struct Payload: Encodable {
-            let query: String
-            let search_depth: String
-            let max_results: Int
-            let include_answer: Bool
-            let include_raw_content: Bool
+        let options = TavilySearchOptions.infer(query: clean, intent: intent, deep: deep)
+        var body: [String: Any] = [
+            "query": clean,
+            "search_depth": options.searchDepth,
+            "topic": options.topic,
+            "max_results": 5,
+            "include_answer": false,
+            "include_raw_content": false,
+        ]
+        if let timeRange = options.timeRange {
+            body["time_range"] = timeRange
+        }
+        if let chunks = options.chunksPerSource {
+            body["chunks_per_source"] = chunks
         }
         var request = URLRequest(url: URL(string: "https://api.tavily.com/search")!)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONEncoder().encode(Payload(
-            query: clean, search_depth: "basic", max_results: 5,
-            include_answer: false, include_raw_content: false))
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
         request.timeoutInterval = 20
+        return request
+    }
+
+    static func publicHTTPSURLs(in text: String, limit: Int = 3) -> [URL] {
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+            return []
+        }
+        let range = NSRange(text.startIndex..., in: text)
+        var seen: Set<String> = []
+        var urls: [URL] = []
+        for match in detector.matches(in: text, options: [], range: range) {
+            guard let raw = match.url?.absoluteString,
+                  let valid = validatedPublicHTTPSURL(raw),
+                  seen.insert(valid.absoluteString).inserted else { continue }
+            urls.append(valid)
+            if urls.count >= limit { break }
+        }
+        return urls
+    }
+
+    static func tavilyExtractRequest(urls: [URL], key: String) throws -> URLRequest {
+        try PrivacyPolicy.requireConnection()
+        let validURLs = urls.compactMap { validatedPublicHTTPSURL($0.absoluteString) }.prefix(3)
+        guard !validURLs.isEmpty else { throw SearchError.invalidQuery }
+        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { throw SearchError.setup }
+        let body: [String: Any] = [
+            "urls": validURLs.map(\.absoluteString),
+            "extract_depth": "basic",
+            "format": "markdown",
+        ]
+        var request = URLRequest(url: URL(string: "https://api.tavily.com/extract")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.timeoutInterval = 25
+        return request
+    }
+
+    static func tavilyResearchRequest(
+        input: String,
+        model: ResearchModel = .mini,
+        key: String
+    ) throws -> URLRequest {
+        try PrivacyPolicy.requireConnection()
+        let clean = try validatedQuery(input)
+        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { throw SearchError.setup }
+        let body: [String: Any] = [
+            "input": clean,
+            "model": model.rawValue,
+            "stream": true,
+        ]
+        var request = URLRequest(url: URL(string: "https://api.tavily.com/research")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.timeoutInterval = 120
         return request
     }
 
@@ -193,12 +349,29 @@ enum WebSearchService {
         return url
     }
 
-    private static func sanitizedResult(title: String, rawURL: String, snippet: String) -> WebSearchResult? {
+    private static func sanitizedResult(
+        title: String,
+        rawURL: String,
+        snippet: String,
+        score: Double? = nil,
+        publishedDate: String? = nil,
+        maxSnippetLength: Int = 1200
+    ) -> WebSearchResult? {
         guard let url = validatedPublicHTTPSURL(rawURL) else { return nil }
         let cleanTitle = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180))
-        let cleanSnippet = String(snippet.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1200))
+        let cleanSnippet = String(snippet.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxSnippetLength))
         guard !cleanTitle.isEmpty, !cleanSnippet.isEmpty else { return nil }
-        return WebSearchResult(title: cleanTitle, url: url, snippet: cleanSnippet)
+        let cleanDate = publishedDate?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .prefix(20)
+            .nilIfEmpty
+        return WebSearchResult(
+            title: cleanTitle,
+            url: url,
+            snippet: cleanSnippet,
+            score: score,
+            publishedDate: cleanDate
+        )
     }
 
     private static func deduplicated(_ candidates: [WebSearchResult], limit: Int = 5) -> [WebSearchResult] {
@@ -322,23 +495,149 @@ enum WebSearchService {
         return results
     }
 
-    static func decodeTavily(_ data: Data) throws -> [WebSearchResult] {
+    static func decodeTavily(_ data: Data, minScore: Double = 0.25) throws -> [WebSearchResult] {
         struct Envelope: Decodable {
             struct Hit: Decodable {
                 let title: String?
                 let url: String?
                 let content: String?
+                let score: Double?
+                let published_date: String?
             }
             let results: [Hit]?
         }
         guard data.count <= 2 * 1024 * 1024 else { throw SearchError.unavailable }
         let decoded = try JSONDecoder().decode(Envelope.self, from: data)
-        let results = deduplicated((decoded.results ?? []).prefix(20).compactMap { hit in
+        let filtered = (decoded.results ?? []).prefix(20).compactMap { hit -> WebSearchResult? in
+            if let score = hit.score, score < minScore { return nil }
             guard let title = hit.title, let url = hit.url, let content = hit.content else { return nil }
-            return sanitizedResult(title: title, rawURL: url, snippet: content)
-        })
+            return sanitizedResult(
+                title: title,
+                rawURL: url,
+                snippet: content,
+                score: hit.score,
+                publishedDate: hit.published_date
+            )
+        }
+        let sorted = filtered.enumerated().sorted { lhs, rhs in
+            let lScore = lhs.element.score ?? 0.5
+            let rScore = rhs.element.score ?? 0.5
+            return lScore == rScore ? lhs.offset < rhs.offset : lScore > rScore
+        }.map(\.element)
+        let results = deduplicated(sorted)
         guard !results.isEmpty else { throw SearchError.noResults }
         return results
+    }
+
+    static func decodeTavilyExtract(_ data: Data) throws -> [WebSearchResult] {
+        struct Envelope: Decodable {
+            struct Item: Decodable {
+                let url: String?
+                let raw_content: String?
+            }
+            let results: [Item]?
+        }
+        guard data.count <= 4 * 1024 * 1024 else { throw SearchError.unavailable }
+        let decoded = try JSONDecoder().decode(Envelope.self, from: data)
+        let items = (decoded.results ?? []).prefix(5).compactMap { item -> WebSearchResult? in
+            guard let rawURL = item.url,
+                  let content = item.raw_content,
+                  let url = validatedPublicHTTPSURL(rawURL) else { return nil }
+            let title = url.host ?? rawURL
+            return sanitizedResult(title: title, rawURL: rawURL, snippet: content, maxSnippetLength: 2_400)
+        }
+        let results = deduplicated(items, limit: 3)
+        guard !results.isEmpty else { throw SearchError.noResults }
+        return results
+    }
+
+    /// Parses one SSE line from Tavily's OpenAI-compatible `/research` stream.
+    static func parseResearchSSELine(_ line: String) -> [ResearchStreamEvent] {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("data:") else { return [] }
+        let payload = String(trimmed.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !payload.isEmpty, payload != "[DONE]",
+              let data = payload.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+
+        var events: [ResearchStreamEvent] = []
+        if let choices = json["choices"] as? [[String: Any]],
+           let first = choices.first,
+           let delta = first["delta"] as? [String: Any] {
+            if let content = delta["content"] as? String, !content.isEmpty {
+                events.append(.token(content))
+            }
+            if let toolCalls = delta["tool_calls"] as? [[String: Any]], !toolCalls.isEmpty {
+                let toolName = ((toolCalls.first?["function"] as? [String: Any])?["name"] as? String) ?? "web research"
+                events.append(.status("Running \(toolName)…"))
+            }
+        }
+        if let statusText = json["status"] as? String, !statusText.isEmpty, events.isEmpty {
+            events.append(.status(statusText))
+        }
+        if let rawSources = json["sources"] as? [[String: Any]] {
+            let parsed = deduplicated(rawSources.prefix(12).compactMap { src -> WebSearchResult? in
+                guard let url = src["url"] as? String else { return nil }
+                let title = (src["title"] as? String) ?? URL(string: url)?.host ?? url
+                let snippet = (src["content"] as? String) ?? (src["snippet"] as? String) ?? title
+                return sanitizedResult(
+                    title: title,
+                    rawURL: url,
+                    snippet: snippet,
+                    score: src["score"] as? Double,
+                    publishedDate: src["published_date"] as? String
+                )
+            }, limit: 8)
+            if !parsed.isEmpty {
+                events.append(.sources(parsed))
+            }
+        }
+        return events
+    }
+
+    static func extract(
+        urls: [URL],
+        key: String,
+        transport: @escaping Transport = { try await NetworkAccess.shared.data(for: $0) }
+    ) async throws -> [WebSearchResult] {
+        try PrivacyPolicy.requireConnection()
+        let request = try tavilyExtractRequest(urls: urls, key: key)
+        return try await perform(request, transport: transport, decode: decodeTavilyExtract)
+    }
+
+    static func streamResearch(
+        input: String,
+        model: ResearchModel = .mini,
+        key: String
+    ) -> AsyncThrowingStream<ResearchStreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    if let refusal = AssistantSafety.refusal(for: input) {
+                        throw NSError(domain: "FiboSafety", code: 1, userInfo: [NSLocalizedDescriptionKey: refusal])
+                    }
+                    try PrivacyPolicy.requireConnection()
+                    let request = try tavilyResearchRequest(input: input, model: model, key: key)
+                    let (bytes, response) = try await NetworkAccess.shared.bytes(for: request)
+                    try PrivacyPolicy.requireConnection()
+                    guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                        throw SearchError.unavailable
+                    }
+                    for try await line in bytes.lines {
+                        try Task.checkCancellation()
+                        for event in parseResearchSSELine(line) {
+                            if case .terminated = continuation.yield(event) { throw CancellationError() }
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
     // MARK: - Search Execution
@@ -377,8 +676,8 @@ enum WebSearchService {
 
         switch resolveProvider(query: cleanQuery, intent: intent, mode: mode) {
         case .tavily:
-            let request = try tavilyRequest(query: cleanQuery, key: key)
-            return try await perform(request, transport: transport, decode: decodeTavily)
+            let request = try tavilyRequest(query: cleanQuery, key: key, intent: intent)
+            return try await perform(request, transport: transport, decode: { try decodeTavily($0) })
         case .reference:
             let office = intent.flatMap(ConversationRouter.currentOffice)
             let ddgRequest = try duckDuckGoRequest(query: cleanQuery)
@@ -506,9 +805,14 @@ enum WebSearchService {
             let title = result.title.replacingOccurrences(of: #"[\[\]\\\r\n]"#, with: "", options: .regularExpression)
             let url = result.url.absoluteString.replacingOccurrences(of: "(", with: "%28")
                 .replacingOccurrences(of: ")", with: "%29")
-            return "\(index + 1). [\(title)](\(url))"
+            let dateSuffix = result.publishedDate.map { " · \($0)" } ?? ""
+            return "\(index + 1). [\(title)](\(url))\(dateSuffix)"
         }.joined(separator: "\n")
     }
+}
+
+private extension Substring {
+    var nilIfEmpty: String? { isEmpty ? nil : String(self) }
 }
 
 struct OnlineSearchForm: View {
@@ -559,7 +863,7 @@ struct OnlineSearchForm: View {
             }
             Section("Tavily API key (optional — live web search)") {
                 SecureField(hasSavedKey ? "Key saved — enter to replace" : "Optional for live search (tvly-...)", text: $key)
-                Text("Wikipedia & DuckDuckGo reference lookups are free with no key. Tavily's free Researcher tier gives 1,000 live web searches/month with no credit card, stored in Keychain.")
+                Text("Wikipedia & DuckDuckGo reference lookups are free with no key. A Tavily key (1,000 free searches/month, stored in Keychain) unlocks smart live search, pasted-link extraction, and `Deep research: …` streaming reports.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Button("Save Tavily key") {
                     let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
