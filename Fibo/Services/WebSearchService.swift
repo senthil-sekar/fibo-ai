@@ -157,6 +157,7 @@ enum WebSearchService {
 
     enum SearchError: LocalizedError, Equatable {
         case setup, invalidQuery, unavailable, noResults
+        case apiError(status: Int, detail: String?)
         var errorDescription: String? {
             switch self {
             case .setup:
@@ -164,6 +165,17 @@ enum WebSearchService {
             case .invalidQuery: return "Use a search query of 1–400 characters."
             case .unavailable: return "Web search couldn't complete. Check your connection (and Tavily key/quota if using live search), then try again."
             case .noResults: return "No usable results were returned. Try a more specific query, or use a Tavily key for live web search."
+            case .apiError(let status, let detail):
+                if status == 401 || status == 403 {
+                    return "Tavily rejected the API key (HTTP \(status)). Check or replace your key in Settings → Online Search."
+                }
+                if status == 429 || status == 432 {
+                    return "Tavily rate limit or monthly quota reached (HTTP \(status)). Try Free reference or check your Tavily account."
+                }
+                if let detail, !detail.isEmpty {
+                    return "Tavily returned HTTP \(status): \(detail)"
+                }
+                return "Web search failed (HTTP \(status)). Try again shortly."
             }
         }
     }
@@ -236,26 +248,38 @@ enum WebSearchService {
         query: String,
         key: String,
         intent: String? = nil,
-        deep: Bool = false
+        deep: Bool = false,
+        minimal: Bool = false
     ) throws -> URLRequest {
         try PrivacyPolicy.requireConnection()
         let clean = try validatedQuery(query)
         let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanKey.isEmpty else { throw SearchError.setup }
-        let options = TavilySearchOptions.infer(query: clean, intent: intent, deep: deep)
-        var body: [String: Any] = [
-            "query": clean,
-            "search_depth": options.searchDepth,
-            "topic": options.topic,
-            "max_results": 5,
-            "include_answer": false,
-            "include_raw_content": false,
-        ]
-        if let timeRange = options.timeRange {
-            body["time_range"] = timeRange
-        }
-        if let chunks = options.chunksPerSource {
-            body["chunks_per_source"] = chunks
+        var body: [String: Any]
+        if minimal {
+            body = [
+                "query": clean,
+                "search_depth": "basic",
+                "max_results": 5,
+                "include_answer": false,
+                "include_raw_content": false,
+            ]
+        } else {
+            let options = TavilySearchOptions.infer(query: clean, intent: intent, deep: deep)
+            body = [
+                "query": clean,
+                "search_depth": options.searchDepth,
+                "topic": options.topic,
+                "max_results": 5,
+                "include_answer": false,
+                "include_raw_content": false,
+            ]
+            if let timeRange = options.timeRange {
+                body["time_range"] = timeRange
+            }
+            if let chunks = options.chunksPerSource {
+                body["chunks_per_source"] = chunks
+            }
         }
         var request = URLRequest(url: URL(string: "https://api.tavily.com/search")!)
         request.httpMethod = "POST"
@@ -642,6 +666,20 @@ enum WebSearchService {
 
     // MARK: - Search Execution
 
+    private static func tavilyErrorDetail(from data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let detail = json["detail"] as? [String: Any], let msg = detail["error"] as? String {
+            return String(msg.prefix(160))
+        }
+        if let detail = json["detail"] as? String {
+            return String(detail.prefix(160))
+        }
+        if let msg = json["error"] as? String {
+            return String(msg.prefix(160))
+        }
+        return nil
+    }
+
     private static func perform(
         _ request: URLRequest,
         transport: Transport,
@@ -649,7 +687,13 @@ enum WebSearchService {
     ) async throws -> [WebSearchResult] {
         let (data, response) = try await transport(request)
         try PrivacyPolicy.requireConnection()
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+        guard let http = response as? HTTPURLResponse else {
+            throw SearchError.unavailable
+        }
+        guard http.statusCode == 200 else {
+            if request.url?.host == "api.tavily.com" {
+                throw SearchError.apiError(status: http.statusCode, detail: tavilyErrorDetail(from: data))
+            }
             throw SearchError.unavailable
         }
         do {
@@ -677,7 +721,15 @@ enum WebSearchService {
         switch resolveProvider(query: cleanQuery, intent: intent, mode: mode) {
         case .tavily:
             let request = try tavilyRequest(query: cleanQuery, key: key, intent: intent)
-            return try await perform(request, transport: transport, decode: { try decodeTavily($0) })
+            do {
+                return try await perform(request, transport: transport, decode: { try decodeTavily($0) })
+            } catch let error as SearchError {
+                if case .apiError(let status, _) = error, status == 400 || status == 422 {
+                    let fallback = try tavilyRequest(query: cleanQuery, key: key, minimal: true)
+                    return try await perform(fallback, transport: transport, decode: { try decodeTavily($0) })
+                }
+                throw error
+            }
         case .reference:
             let office = intent.flatMap(ConversationRouter.currentOffice)
             let ddgRequest = try duckDuckGoRequest(query: cleanQuery)

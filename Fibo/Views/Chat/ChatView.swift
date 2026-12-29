@@ -1910,8 +1910,9 @@ struct MessageBubble: View {
                         )
                         .modifier(AssistantReplySurface())
                     } else {
-                        Text(message.content)
+                        Text(message.content.trimmingCharacters(in: .whitespacesAndNewlines))
                             .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
                             .background(palette.fill.gradient)

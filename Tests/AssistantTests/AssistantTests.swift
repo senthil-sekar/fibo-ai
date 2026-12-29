@@ -2173,6 +2173,26 @@ final class AssistantTests: XCTestCase {
         let sourceEvents = WebSearchService.parseResearchSSELine(#"data: {"sources":[{"title":"IEA","url":"https://www.iea.org/reports/ev","content":"Report"}]}"#)
         XCTAssertEqual(sourceEvents.count, 1)
         XCTAssertTrue(WebSearchService.parseResearchSSELine("data: [DONE]").isEmpty)
+
+        // Verify HTTP 400 on enhanced Tavily payload automatically retries minimal payload.
+        var attempts = 0
+        let retryHits = try await WebSearchService.search(query: "gold price today", key: "tvly-test", transport: { request in
+            attempts += 1
+            let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+            if attempts == 1 {
+                XCTAssertEqual(body["topic"] as? String, "finance")
+                let err = Data(#"{"detail":{"error":"Unsupported topic"}}"#.utf8)
+                return (err, HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!)
+            } else {
+                XCTAssertNil(body["topic"])
+                XCTAssertNil(body["chunks_per_source"])
+                XCTAssertEqual(body["search_depth"] as? String, "basic")
+                let ok = Data(#"{"results":[{"title":"Gold Spot","url":"https://www.kitco.com/gold","content":"$2,650"}]}"#.utf8)
+                return (ok, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        })
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(retryHits.first?.title, "Gold Spot")
     }
 
     func testWebSearchFailureDoesNotInventResults() async throws {
@@ -2209,7 +2229,7 @@ final class AssistantTests: XCTestCase {
             })
             XCTFail("Rate limiting must surface a failure")
         } catch let error as WebSearchService.SearchError {
-            XCTAssertEqual(error, .unavailable)
+            XCTAssertEqual(error, .apiError(status: 429, detail: nil))
         }
         do {
             _ = try await WebSearchService.search(query: "NASA missions", key: "", transport: { request in
