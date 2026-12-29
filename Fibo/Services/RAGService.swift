@@ -301,8 +301,8 @@ final class RAGService: ObservableObject {
                         ConversationRouter.isExplicitSearchRequest(query) || (!prefersLocalExplanation && !writingTurn && ConversationRouter.needsCurrentInformation(query)) {
                         continuation.yield(.sources([]))
                         let message = PrivacyPolicy.isStrict
-                            ? "That needs an online search, and Strict Local keeps web access off. Open + → Online search (or Settings → Privacy) if you want to allow online search."
-                            : "That needs live web search, which uses a free Tavily API key (1,000 searches/month, no credit card). Open + → Online search (or Settings → Privacy) to add your key, or switch Source to Free reference (Wikipedia & DuckDuckGo)."
+                            ? "Strict Local keeps web off — answer may be outdated or incorrect. Enable it in **Settings → Privacy**."
+                            : "⚠️ No Tavily key — answer may be outdated or incorrect. Add a free key in **Settings → Online search**, or use **Free reference**."
                         continuation.yield(.token(message))
                         continuation.finish(); return
                     }
@@ -738,7 +738,7 @@ final class RAGService: ObservableObject {
                         let strippedQuery = normalizedQuery.trimmingCharacters(in: CharacterSet(charactersIn: "?!. "))
                         if !strippedReply.isEmpty && strippedReply == strippedQuery {
                             let fallback = ConversationRouter.needsCurrentInformation(query)
-                                ? "I can’t check live local prices or real-time updates without live web search. Open **+ → Online search** (or **Settings → Privacy**) to add a free Tavily API key, then ask again."
+                                ? "⚠️ No Tavily key — live updates may be outdated or incorrect. Add a free key in **Settings → Online search**."
                                 : "I didn’t have a grounded answer for that yet. Could you rephrase or give a little more context?"
                             continuation.yield(.token(fallback))
                         } else if !echoBuffer.isEmpty {

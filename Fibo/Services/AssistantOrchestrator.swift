@@ -224,6 +224,7 @@ private enum PublicResearchAgent {
     struct Result {
         var excerpts: [WebSearchResult] = []
         var prefersLocalExplanation = false
+        var caution: String? = nil
     }
 
     /// Resolve the subject before searching. Neither the provider command nor
@@ -243,7 +244,7 @@ private enum PublicResearchAgent {
         }
         if command == .switchToReference || command == .useReference { mode = .reference }
         guard !PrivacyPolicy.isStrict else {
-            onEvent(.reply(notice + "Strict Local keeps web access off. I can’t verify that online while it’s enabled."))
+            onEvent(.reply(notice + "Strict Local keeps web off — answer may be outdated or incorrect."))
             return
         }
         if case .deepResearch(let researchQuery, let isPro) = command {
@@ -291,8 +292,11 @@ private enum PublicResearchAgent {
             return
         }
         let office = ConversationRouter.currentOffice(in: question)
-        let key = mode == .reference ? "" : resolveKey()
-        if mode == .automatic && key.isEmpty { mode = .reference }
+        let configuredKey = resolveKey().trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = mode == .reference ? "" : configuredKey
+        let warrantsLive = office != nil || ConversationRouter.needsCurrentInformation(question)
+        let caution = (warrantsLive && configuredKey.isEmpty) ? WebSearchService.missingTavilyCaution : ""
+        if mode == .automatic && configuredKey.isEmpty { mode = .reference }
         let results: [WebSearchResult]
         onEvent(.researching(true))
         do {
@@ -301,23 +305,24 @@ private enum PublicResearchAgent {
                                                         key: key, transport: transport)
         } catch {
             try Task.checkCancellation()
-            onEvent(.reply(notice + "I couldn’t verify that online. " + error.localizedDescription))
+            let errorCaution = (error as? WebSearchService.SearchError) == .setup ? "" : caution
+            onEvent(.reply(notice + errorCaution + "I couldn’t verify that online. " + error.localizedDescription))
             return
         }
         try Task.checkCancellation()
         if let office {
             if let verified = WebSearchService.verifiedOfficeReply(office: office, results: results) {
-                onEvent(.reply(notice + verified))
+                onEvent(.reply(notice + caution + verified))
                 return
             }
             if results.isEmpty {
-                onEvent(.reply(notice + WebSearchService.officeReply(office: office, results: results)))
+                onEvent(.reply(notice + caution + WebSearchService.officeReply(office: office, results: results)))
                 return
             }
             // Fall through to strictly grounded AnswerAgent synthesis when live search
             // returned results whose wording didn't match a narrow regex pattern.
         }
-        if !notice.isEmpty { onEvent(.token(notice)) }
+        if !(notice + caution).isEmpty { onEvent(.token(notice + caution)) }
         let turn = AssistantTurn(message: question, history: [])
         try await AnswerAgent.respond(to: turn, sources: .init(attachmentIDs: [], gmail: nil, drive: nil, usesPreviousReply: false),
                                       research: Result(excerpts: results), styleAdjustment: nil, conversationSummary: nil,
@@ -375,6 +380,7 @@ private enum PublicResearchAgent {
         var mode = initialMode
         let query: String
         let requiresResults: Bool
+        var warrantsLive = ConversationRouter.needsCurrentInformation(turn.message)
         if turn.explicitSearch {
             let publicHistory = turn.history.contains(where: {
                 $0.role == MessageRole.user.rawValue && PrivateSourceAgent.mentionsConnector($0.content)
@@ -392,17 +398,20 @@ private enum PublicResearchAgent {
             case .search(let plannedQuery, let live):
                 query = plannedQuery
                 requiresResults = live
+                if live { warrantsLive = true }
                 if mode == .automatic { mode = live ? .tavily : .reference }
             case nil: return Result()
             }
         }
         try Task.checkCancellation()
-        let key = mode == .reference ? "" : resolveKey()
+        let configuredKey = resolveKey().trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = mode == .reference ? "" : configuredKey
         onProgress(true)
         defer { onProgress(false) }
         do {
             let excerpts = try await WebSearchService.search(query: query, intent: turn.message, mode: mode, key: key, transport: transport)
-            return Result(excerpts: excerpts)
+            let caution = (warrantsLive && configuredKey.isEmpty) ? WebSearchService.missingTavilyCaution : nil
+            return Result(excerpts: excerpts, caution: caution)
         } catch {
             if requiresResults { throw error }
             try Task.checkCancellation()
@@ -420,6 +429,7 @@ private enum AnswerAgent {
         onEvent: (AssistantOrchestrator.Event) -> Void
     ) async throws {
         let standaloneJoke = ConversationRouter.isJokeRequest(turn.message) && !sources.hasPrivateSource
+        var emittedCaution = false
         for try await event in rag.streamResponse(
             to: turn.message, history: standaloneJoke ? [] : turn.history, attachmentIDs: sources.attachmentIDs,
             webResults: research.excerpts, styleAdjustment: styleAdjustment,
@@ -434,6 +444,10 @@ private enum AnswerAgent {
                 onEvent(.readingSources(false))
                 onEvent(.sources(contexts))
             case .token(let delta):
+                if !emittedCaution, let caution = research.caution, !caution.isEmpty {
+                    onEvent(.token(caution))
+                    emittedCaution = true
+                }
                 onEvent(.token(delta))
             }
         }

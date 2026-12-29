@@ -65,6 +65,7 @@ struct TavilySearchOptions: Equatable {
 enum WebSearchService {
     static let tavilyKeyAccount = "tavily-search"
     static let modeKey = "webSearchMode"
+    static let missingTavilyCaution = "⚠️ No Tavily key — answer may be outdated or incorrect. Add one in **Settings → Online search**.\n\n"
     private static let userAgent = "Fibo/1.0 (https://github.com/senthil-sekar/fibo-ai; local-first iOS assistant)"
 
     static var savedMode: SearchMode {
@@ -161,7 +162,7 @@ enum WebSearchService {
         var errorDescription: String? {
             switch self {
             case .setup:
-                return "Live web search needs a Tavily API key (1,000 free searches/month, no credit card). Add one in Search the web, or switch to Free reference (Wikipedia & DuckDuckGo)."
+                return "No Tavily key — answer may be outdated or incorrect. Add a free key in Settings → Online search, or use Free reference."
             case .invalidQuery: return "Use a search query of 1–400 characters."
             case .unavailable: return "Web search couldn't complete. Check your connection (and Tavily key/quota if using live search), then try again."
             case .noResults: return "No usable results were returned. Try a more specific query, or use a Tavily key for live web search."

@@ -2218,6 +2218,153 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(retryHits.first?.title, "Gold Spot")
     }
 
+    func testLiveQuestionWithoutTavilyKeyWarnsUser() async throws {
+        let db = try container()
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        let wikiOfficePayload = Data(#"{"query":{"pages":{"1":{"title":"President of India","extract":"Droupadi Murmu is the 15th and current president of India, having taken office in 2022.","fullurl":"https://en.wikipedia.org/wiki/President_of_India"}}}}"#.utf8)
+        let tavilyOfficePayload = Data(#"{"results":[{"title":"President of India","url":"https://en.wikipedia.org/wiki/President_of_India","content":"Droupadi Murmu is the 15th and current president of India, having taken office in 2022."}]}"#.utf8)
+        let wikiNonLivePayload = Data(#"{"query":{"pages":{"1":{"title":"Penicillin","extract":"Discovered by Alexander Fleming.","fullurl":"https://en.wikipedia.org/wiki/Penicillin"}}}}"#.utf8)
+        let tavilyGoldPayload = Data(#"{"results":[{"title":"Gold Spot","url":"https://www.kitco.com/gold","content":"Gold trades at $2,650."}]}"#.utf8)
+        let wikiGoldPayload = Data(#"{"query":{"pages":{"1":{"title":"Gold","extract":"Gold is a precious metal.","fullurl":"https://en.wikipedia.org/wiki/Gold"}}}}"#.utf8)
+
+        let rag = RAGService(provider: ScriptedProvider { _, input in
+            if input.lowercased().contains("gold") { return "Gold is a precious metal [1]." }
+            return "Alexander Fleming [1]."
+        })
+
+        // 1. Live office question in .automatic mode without a Tavily key cautions the user.
+        let noKeyOfficeAssistant = AssistantOrchestrator(
+            rag: rag, actions: ChatActionSession(), context: db.mainContext,
+            webTransport: { request in
+                let url = try XCTUnwrap(request.url)
+                if url.host == "api.duckduckgo.com" { throw URLError(.timedOut) }
+                return (wikiOfficePayload, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            },
+            webMode: { .automatic },
+            webKey: { "" }
+        )
+        var noKeyOfficeReply = ""
+        _ = try await noKeyOfficeAssistant.respond(to: "Who is president of India?", history: [], attachmentIDs: []) { event in
+            if case .reply(let text) = event { noKeyOfficeReply = text }
+            if case .token(let delta) = event { noKeyOfficeReply += delta }
+        }
+        XCTAssertTrue(noKeyOfficeReply.contains("may be outdated or incorrect"), noKeyOfficeReply)
+        XCTAssertTrue(noKeyOfficeReply.contains("Tavily"), noKeyOfficeReply)
+        XCTAssertTrue(noKeyOfficeReply.contains("Droupadi Murmu"), noKeyOfficeReply)
+
+        // 2. Same live office question WITH a Tavily key does NOT show the missing-Tavily caution.
+        let keyedOfficeAssistant = AssistantOrchestrator(
+            rag: rag, actions: ChatActionSession(), context: db.mainContext,
+            webTransport: { request in
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(url.host, "api.tavily.com")
+                return (tavilyOfficePayload, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            },
+            webMode: { .automatic },
+            webKey: { "tvly-test" }
+        )
+        var keyedOfficeReply = ""
+        _ = try await keyedOfficeAssistant.respond(to: "Who is president of India?", history: [], attachmentIDs: []) { event in
+            if case .reply(let text) = event { keyedOfficeReply = text }
+            if case .token(let delta) = event { keyedOfficeReply += delta }
+        }
+        XCTAssertFalse(keyedOfficeReply.contains("may be outdated or incorrect"), keyedOfficeReply)
+        XCTAssertTrue(keyedOfficeReply.contains("Droupadi Murmu"), keyedOfficeReply)
+
+        // 3. Non-live reference question without a Tavily key does NOT show the live-search caution.
+        let nonLiveAssistant = AssistantOrchestrator(
+            rag: rag, actions: ChatActionSession(), context: db.mainContext,
+            webTransport: { request in
+                let url = try XCTUnwrap(request.url)
+                if url.host == "api.duckduckgo.com" { throw URLError(.timedOut) }
+                return (wikiNonLivePayload, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            },
+            webMode: { .reference },
+            webKey: { "" }
+        )
+        var nonLiveReply = ""
+        _ = try await nonLiveAssistant.respond(
+            to: "Use duckduck go",
+            history: [("user", "Who discovered penicillin?"), ("assistant", "Not sure")],
+            attachmentIDs: [],
+            answersPreviousReply: true
+        ) { event in
+            if case .reply(let text) = event { nonLiveReply = text }
+            if case .token(let delta) = event { nonLiveReply += delta }
+        }
+        XCTAssertFalse(nonLiveReply.contains("may be outdated or incorrect"), nonLiveReply)
+        XCTAssertTrue(nonLiveReply.contains("Alexander Fleming"), nonLiveReply)
+
+        // 4. Live price query in .reference mode without a Tavily key cautions the user.
+        let referenceLiveRAG = RAGService(provider: ScriptedProvider { prompt, _ in
+            if prompt.lowercased().contains("decide") || prompt.lowercased().contains("classify") || prompt.lowercased().contains("local") {
+                return "REFERENCE"
+            }
+            return "Gold is a precious metal [1]."
+        })
+        let referenceLiveAssistant = AssistantOrchestrator(
+            rag: referenceLiveRAG, actions: ChatActionSession(), context: db.mainContext,
+            webTransport: { request in
+                let url = try XCTUnwrap(request.url)
+                if url.host == "api.duckduckgo.com" { throw URLError(.timedOut) }
+                return (wikiGoldPayload, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            },
+            webMode: { .reference },
+            webKey: { "" }
+        )
+        var referenceLiveReply = ""
+        _ = try await referenceLiveAssistant.respond(
+            to: "What is the gold price today in USD?",
+            history: [],
+            attachmentIDs: []
+        ) { event in
+            if case .reply(let text) = event { referenceLiveReply = text }
+            if case .token(let delta) = event { referenceLiveReply += delta }
+        }
+        XCTAssertTrue(referenceLiveReply.contains("may be outdated or incorrect"), referenceLiveReply)
+        XCTAssertTrue(referenceLiveReply.contains("Tavily"), referenceLiveReply)
+
+        // 5. Same live price query in .automatic mode WITH a Tavily key uses Tavily and omits caution.
+        let keyedLiveRAG = RAGService(provider: ScriptedProvider { prompt, _ in
+            if prompt.lowercased().contains("decide") || prompt.lowercased().contains("classify") || prompt.lowercased().contains("local") {
+                return "LIVE"
+            }
+            return "Gold trades at $2,650 [1]."
+        })
+        let keyedLiveAssistant = AssistantOrchestrator(
+            rag: keyedLiveRAG, actions: ChatActionSession(), context: db.mainContext,
+            webTransport: { request in
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(url.host, "api.tavily.com")
+                return (tavilyGoldPayload, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            },
+            webMode: { .automatic },
+            webKey: { "tvly-test" }
+        )
+        var keyedLiveReply = ""
+        _ = try await keyedLiveAssistant.respond(
+            to: "What is the gold price today in USD?",
+            history: [],
+            attachmentIDs: []
+        ) { event in
+            if case .reply(let text) = event { keyedLiveReply = text }
+            if case .token(let delta) = event { keyedLiveReply += delta }
+        }
+        XCTAssertFalse(keyedLiveReply.contains("may be outdated or incorrect"), keyedLiveReply)
+        XCTAssertTrue(keyedLiveReply.contains("Gold trades at $2,650"), keyedLiveReply)
+
+        // 6. RAGService no-results fallback for live query cautions the user.
+        var ragFallback = ""
+        for try await event in rag.streamResponse(to: "What is the gold price today in USD?") {
+            if case .token(let delta) = event { ragFallback += delta }
+        }
+        XCTAssertTrue(ragFallback.contains("may be outdated or incorrect"), ragFallback)
+        XCTAssertTrue(ragFallback.contains("Tavily"), ragFallback)
+
+        // 7. SearchError.setup itself explains that unverified answers may be outdated or incorrect.
+        XCTAssertTrue(WebSearchService.SearchError.setup.localizedDescription.contains("may be outdated or incorrect"))
+    }
+
     func testWebSearchFailureDoesNotInventResults() async throws {
         UserDefaults.standard.set(false, forKey: "strictLocalMode")
         XCTAssertThrowsError(try WebSearchService.decodeTavily(Data(#"{"results":[]}"#.utf8)))
