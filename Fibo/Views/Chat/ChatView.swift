@@ -46,7 +46,8 @@ struct ChatView: View {
     @State private var isStartingVoiceInput = false
     @State private var voiceDraftPrefix: String?
     @State private var isChatVisible = false
-    @State private var streamingBlocks: [ChatMarkdownParser.Block] = []
+    @State private var streamModel = StreamingReplyModel()
+    @State private var hasStreamingTokens = false
     #if DEBUG && targetEnvironment(simulator)
     @State private var startedStreamingTest = false
     #endif
@@ -84,8 +85,8 @@ struct ChatView: View {
             listening: speechRecognition.isRecording,
             searching: isSearchingWeb,
             reading: isImportingAttachments || isReadingSources,
-            thinking: isStartingVoiceInput || (isLoading && streamingBlocks.isEmpty),
-            replying: isLoading && !streamingBlocks.isEmpty,
+            thinking: isStartingVoiceInput || (isLoading && !hasStreamingTokens),
+            replying: isLoading && hasStreamingTokens,
             speaking: textToSpeech.isSpeaking,
             saving: actions.activity == .saving,
             waiting: actions.activity == .waiting,
@@ -392,7 +393,8 @@ struct ChatView: View {
         sideChats = []
         showingChatDrawer = false
         messages = []
-        streamingBlocks = []
+        streamModel.reset()
+        hasStreamingTokens = false
         sourcePresentation = nil
         nativeActionPresentation = nil
         isLoading = false
@@ -685,26 +687,14 @@ struct ChatView: View {
                             .id("followUpOptions")
                     }
 
-                    if isLoading && streamingBlocks.isEmpty {
-                        HStack {
-                            TypingIndicator(isActive: isChatVisible && scenePhase == .active)
-                            Spacer(minLength: 0)
-                        }
-                        .accessibilityIdentifier("FiboWorkingIndicator")
-                        .id("loading")
-                    }
-
-                    if !streamingBlocks.isEmpty {
-                        HStack(alignment: .top) {
-                            ChatMarkdown(content: "", parsedBlocks: streamingBlocks, isStreaming: true)
-                                .modifier(AssistantReplySurface())
-                            Spacer(minLength: 60)
-                        }
-                        .id("streaming")
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { _ in
+                    StreamingReplySection(
+                        model: streamModel,
+                        isLoading: isLoading,
+                        isIndicatorActive: isChatVisible && scenePhase == .active,
+                        onHeightChange: {
                             proxy.scrollTo("chatBottom", anchor: .bottom)
                         }
-                    }
+                    )
 
                     Color.clear
                         .frame(height: 1)
@@ -740,7 +730,7 @@ struct ChatView: View {
     }
 
     private func scrollToLatestReply(using proxy: ScrollViewProxy, animated: Bool = false) {
-        guard !messages.isEmpty || isLoading || !streamingBlocks.isEmpty else { return }
+        guard !messages.isEmpty || isLoading || hasStreamingTokens || !streamModel.blocks.isEmpty else { return }
         if animated {
             withAnimation(.easeOut(duration: 0.18)) {
                 proxy.scrollTo("chatBottom", anchor: .bottom)
@@ -1094,7 +1084,8 @@ struct ChatView: View {
             followUpGeneration = nil
         } else {
             responseTask?.cancel()
-            streamingBlocks = []
+            streamModel.reset()
+            hasStreamingTokens = false
         }
     }
 
@@ -1195,7 +1186,8 @@ struct ChatView: View {
     ) {
         // Stream the assistant response.
         isLoading = true
-        streamingBlocks = []
+        streamModel.reset()
+        hasStreamingTokens = false
 
         let recallRevision = AssistantStore.recallRevision
         followUpGeneration = nil
@@ -1205,7 +1197,8 @@ struct ChatView: View {
         responseTask = Task {
             defer {
                 if activeResponseRunID == runID {
-                    streamingBlocks = []
+                    streamModel.reset()
+                    hasStreamingTokens = false
                     isReadingSources = false
                     isSearchingWeb = false
                     isLoading = false
@@ -1215,15 +1208,13 @@ struct ChatView: View {
             }
             var collected: [ChatContext] = []
             var accumulated = ""
-            var pendingPreview = ""
-            var markdownPreview = StreamingChatMarkdown()
             var pendingNativeAction: NativeActionPresentation?
-            var nextPreviewUpdate = ContinuousClock.now
             do {
                 try Task.checkCancellation()
                 #if DEBUG && targetEnvironment(simulator)
                 if ProcessInfo.processInfo.arguments.contains("--test-stop-generation"), userMessage == "Hi" {
-                    streamingBlocks = ChatMarkdownParser.blocks("### Live preview\n\n**Partial test response**")
+                    streamModel.setPreviewBlocks(ChatMarkdownParser.blocks("### Live preview\n\n**Partial test response**"))
+                    hasStreamingTokens = true
                     try await Task.sleep(for: .seconds(15))
                 }
                 #endif
@@ -1248,12 +1239,10 @@ struct ChatView: View {
                             task: task, defaultToEvent: defaultToEvent, durationMinutes: durationMinutes)
                     case .token(let delta):
                         accumulated += delta
-                        pendingPreview += delta
-                        let now = ContinuousClock.now
-                        if now >= nextPreviewUpdate {
-                            streamingBlocks = markdownPreview.append(pendingPreview)
-                            pendingPreview = ""
-                            nextPreviewUpdate = now.advanced(by: .milliseconds(100))
+                        streamModel.enqueue(delta) {
+                            if activeResponseRunID == runID && !hasStreamingTokens {
+                                hasStreamingTokens = true
+                            }
                         }
                     }
                 }
@@ -1328,7 +1317,8 @@ struct ChatView: View {
                 messages.append(assistantMessage)
             }
 
-            streamingBlocks = []
+            streamModel.reset()
+            hasStreamingTokens = false
             isReadingSources = false
             isSearchingWeb = false
             isLoading = false
@@ -1431,7 +1421,8 @@ struct ChatView: View {
         voiceDraftPrefix = nil
         speechRecognition.stopRecording(finalize: false)
         actions.reset()
-        streamingBlocks = []
+        streamModel.reset()
+        hasStreamingTokens = false
         sourcePresentation = nil
         nativeActionPresentation = nil
         applyConversation(target, messages: loaded)
@@ -1902,11 +1893,14 @@ struct MessageBubble: View {
                 Group {
                     if message.isAssistant {
                         let displayText = isGreetingReply ? ConversationRouter.greetingDisplayText(message.content) : message.content
-                        let sanitized = ChatMarkdownParser.sanitizeForDisplay(displayText)
+                        let cached = ChatMarkdownParser.cached(for: displayText)
                         ChatMarkdown(
-                            content: sanitized,
+                            content: cached.sanitized,
                             sourcesCount: message.contextSnippets?.count ?? 0,
-                            onOpenSources: onShowContext
+                            onOpenSources: onShowContext,
+                            parsedBlocks: cached.blocks,
+                            precomputedStructured: cached.isStructured,
+                            precomputedSections: cached.sections
                         )
                         .modifier(AssistantReplySurface())
                     } else {
@@ -2074,7 +2068,7 @@ struct TypingIndicator: View {
 
 // Native Markdown views keep model output local: no HTML, scripts, or remote images.
 enum ChatMarkdownParser {
-    enum Style: Equatable {
+    enum Style: Equatable, Sendable {
         case paragraph
         case heading(Int)
         case list(String)
@@ -2084,7 +2078,7 @@ enum ChatMarkdownParser {
         case keyValue(label: String, value: String)
         case table(headers: [String], rows: [[String]])
     }
-    struct Block: Equatable {
+    struct Block: Equatable, Sendable {
         let text: String
         let style: Style
         let language: String?
@@ -2096,10 +2090,73 @@ enum ChatMarkdownParser {
         }
     }
 
-    struct Section: Equatable {
+    struct Section: Equatable, Sendable {
         let title: String?
         let level: Int
         let blocks: [Block]
+    }
+
+    final class CachedMessage: @unchecked Sendable {
+        let sanitized: String
+        let blocks: [Block]
+        let isStructured: Bool
+        let sections: [Section]
+
+        init(sanitized: String, blocks: [Block], isStructured: Bool, sections: [Section]) {
+            self.sanitized = sanitized
+            self.blocks = blocks
+            self.isStructured = isStructured
+            self.sections = sections
+        }
+    }
+
+    private static let messageCache: NSCache<NSString, CachedMessage> = {
+        let cache = NSCache<NSString, CachedMessage>()
+        cache.countLimit = 120
+        return cache
+    }()
+
+    // Precompiled once so streaming and long-chat rendering never recompile regexes per line.
+    private static let citationLinkRegex = try? NSRegularExpression(pattern: #"(?<!\])\[(\d{1,2})\](?!\()"#)
+    private static let droppedMetaRegex = try? NSRegularExpression(
+        pattern: #"^\s*(?:[-*•]\s+)?(?:Type:\s*(?:BILL\s*/\s*PAYMENT|MEETING\s*/\s*EVENT|ACTION\s+NEEDED|UPDATE)|Briefing category:.*|(?:Amounts|Dates(?:/Times)?)\s+mentioned:.*)\s*$"#,
+        options: [.caseInsensitive]
+    )
+    private static let echoedEmailRegex = try? NSRegularExpression(
+        pattern: #"^\s*(?:[-*•]\s+)?Email\s*[—:\-]\s*"([^"]+)"(?:\s+from\s+([^\[\n]+?))?(?:\s*\[([A-Z][a-z]{2}\s+\d{1,2},\s*\d{4})\])?\s*$"#,
+        options: [.caseInsensitive]
+    )
+    private static let headingBulletRegex = try? NSRegularExpression(
+        pattern: #"^\s*(?:[-*•])\s+([A-Z][A-Za-z0-9 &.,'-]{1,36}):\s*$"#
+    )
+    private static let senderPlaceholderRegex = try? NSRegularExpression(
+        pattern: #"^(?:#{1,6}\s+|\*\*)?sender\s*[—–\-]\s*short\s+subject(?:\*\*)?$"#,
+        options: [.caseInsensitive]
+    )
+    private static let dividerRegex = try? NSRegularExpression(
+        pattern: #"^(?:-\s*){3,}$|^(?:\*\s*){3,}$|^(?:_\s*){3,}$"#
+    )
+    private static let tableSeparatorRegex = try? NSRegularExpression(pattern: #"^:?-{2,}:?$"#)
+    private static let boldKeyValueRegex = try? NSRegularExpression(
+        pattern: #"^\*\*([A-Za-z][A-Za-z0-9 /&()-]{0,28}):\*\*\s+(.+)$"#
+    )
+    private static let plainKeyValueRegex = try? NSRegularExpression(
+        pattern: #"^([A-Z][A-Za-z0-9 /&()-]{1,26}):\s+(.+)$"#
+    )
+    fileprivate static let incompleteLineRegex = try? NSRegularExpression(
+        pattern: #"^(?:#{1,6}|[-+*]|\d+[.)])$"#
+    )
+
+    static func cached(for content: String) -> CachedMessage {
+        let key = content as NSString
+        if let hit = messageCache.object(forKey: key) { return hit }
+        let sanitized = sanitizeForDisplay(content)
+        let parsed = blocks(sanitized)
+        let structured = isStructured(parsed, allowCharts: true)
+        let sections = structured ? groupIntoSections(parsed) : []
+        let entry = CachedMessage(sanitized: sanitized, blocks: parsed, isStructured: structured, sections: sections)
+        messageCache.setObject(entry, forKey: key)
+        return entry
     }
 
     static func inline(_ text: String) -> AttributedString {
@@ -2110,9 +2167,13 @@ enum ChatMarkdownParser {
 
     /// Styles inline `[1]` citation markers as tappable source badges in display views.
     static func displayInline(_ text: String, linkCitations: Bool) -> AttributedString {
-        let source = linkCitations
-            ? text.replacingOccurrences(of: #"(?<!\])\[(\d{1,2})\](?!\()"#, with: "[$1](fibo-source://$1)", options: .regularExpression)
-            : text
+        let source: String
+        if linkCitations, text.contains("["), let regex = citationLinkRegex {
+            let range = NSRange(text.startIndex..., in: text)
+            source = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "[$1](fibo-source://$1)")
+        } else {
+            source = text
+        }
         return inline(source)
     }
 
@@ -2122,11 +2183,6 @@ enum ChatMarkdownParser {
         let lines = content.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var result: [String] = []
         var fence: String?
-        let droppedMetaPattern = #"^\s*(?:[-*•]\s+)?(?:Type:\s*(?:BILL\s*/\s*PAYMENT|MEETING\s*/\s*EVENT|ACTION\s+NEEDED|UPDATE)|Briefing category:.*|(?:Amounts|Dates(?:/Times)?)\s+mentioned:.*)\s*$"#
-        let echoedEmailPattern = #"^\s*(?:[-*•]\s+)?Email\s*[—:\-]\s*"([^"]+)"(?:\s+from\s+([^\[\n]+?))?(?:\s*\[([A-Z][a-z]{2}\s+\d{1,2},\s*\d{4})\])?\s*$"#
-        let headingBulletPattern = #"^\s*(?:[-*•])\s+([A-Z][A-Za-z0-9 &.,'-]{1,36}):\s*$"#
-        let emailRegex = try? NSRegularExpression(pattern: echoedEmailPattern, options: [.caseInsensitive])
-        let headingBulletRegex = try? NSRegularExpression(pattern: headingBulletPattern)
 
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -2144,11 +2200,11 @@ enum ChatMarkdownParser {
                 result.append(line)
                 continue
             }
-            if line.range(of: droppedMetaPattern, options: [.regularExpression, .caseInsensitive]) != nil {
+            let fullRange = NSRange(line.startIndex..., in: line)
+            if droppedMetaRegex?.firstMatch(in: line, range: fullRange) != nil {
                 continue
             }
-            let fullRange = NSRange(line.startIndex..., in: line)
-            if let match = emailRegex?.firstMatch(in: line, range: fullRange),
+            if let match = echoedEmailRegex?.firstMatch(in: line, range: fullRange),
                let subjectRange = Range(match.range(at: 1), in: line) {
                 let subject = String(line[subjectRange]).trimmingCharacters(in: .whitespaces)
                 let date = Range(match.range(at: 3), in: line).map { String(line[$0]) }
@@ -2163,7 +2219,8 @@ enum ChatMarkdownParser {
                     continue
                 }
             }
-            if trimmed.range(of: #"^(?:#{1,6}\s+|\*\*)?sender\s*[—–\-]\s*short\s+subject(?:\*\*)?$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            if let regex = senderPlaceholderRegex,
+               regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil {
                 continue
             }
             result.append(line)
@@ -2502,7 +2559,8 @@ enum ChatMarkdownParser {
     }
 
     private static func isDivider(_ line: String) -> Bool {
-        line.range(of: #"^(?:-\s*){3,}$|^(?:\*\s*){3,}$|^(?:_\s*){3,}$"#, options: .regularExpression) != nil
+        guard let regex = dividerRegex else { return false }
+        return regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
     }
 
     private static func isStandaloneBoldHeading(_ line: String) -> Bool {
@@ -2512,12 +2570,10 @@ enum ChatMarkdownParser {
     }
 
     private static func parseKeyValue(_ line: String) -> (label: String, value: String)? {
-        guard !line.contains("://") else { return nil }
-        let boldPattern = #"^\*\*([A-Za-z][A-Za-z0-9 /&()-]{0,28}):\*\*\s+(.+)$"#
-        let plainPattern = #"^([A-Z][A-Za-z0-9 /&()-]{1,26}):\s+(.+)$"#
-        for pattern in [boldPattern, plainPattern] {
-            guard let regex = try? NSRegularExpression(pattern: pattern),
-                  let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+        guard line.contains(":"), !line.contains("://") else { return nil }
+        let fullRange = NSRange(line.startIndex..., in: line)
+        for regex in [boldKeyValueRegex, plainKeyValueRegex].compactMap({ $0 }) {
+            guard let match = regex.firstMatch(in: line, range: fullRange),
                   let labelRange = Range(match.range(at: 1), in: line),
                   let valueRange = Range(match.range(at: 2), in: line) else { continue }
             let label = String(line[labelRange]).trimmingCharacters(in: .whitespaces)
@@ -2539,16 +2595,17 @@ enum ChatMarkdownParser {
     }
 
     private static func isTableSeparator(_ line: String, expectedColumns: Int) -> Bool {
-        guard let cells = parseTableRow(line), cells.count >= min(2, expectedColumns) else { return false }
+        guard let regex = tableSeparatorRegex,
+              let cells = parseTableRow(line), cells.count >= min(2, expectedColumns) else { return false }
         return cells.allSatisfy { cell in
-            cell.range(of: #"^:?-{2,}:?$"#, options: .regularExpression) != nil
+            regex.firstMatch(in: cell, range: NSRange(cell.startIndex..., in: cell)) != nil
         }
     }
 }
 
 /// Parses committed paragraphs once and reparses only the unfinished tail.
 /// A blank line inside a fenced block is not a commit boundary.
-struct StreamingChatMarkdown {
+struct StreamingChatMarkdown: Sendable {
     private var committed: [ChatMarkdownParser.Block] = []
     private var tail = ""
 
@@ -2577,13 +2634,145 @@ struct StreamingChatMarkdown {
         var current = ChatMarkdownParser.sanitizeForDisplay(tail)
         if fence == nil, let lastLine = current.split(separator: "\n", omittingEmptySubsequences: false).last {
             let trimmed = lastLine.trimmingCharacters(in: .whitespaces)
-            if trimmed.range(of: #"^(?:#{1,6}|[-+*]|\d+[.)])$"#, options: .regularExpression) != nil {
+            if let regex = ChatMarkdownParser.incompleteLineRegex,
+               regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil {
                 current.removeLast(lastLine.count)
             } else if lastLine.components(separatedBy: "**").count.isMultiple(of: 2) {
                 current += "**"
             }
         }
         return committed + ChatMarkdownParser.blocks(current)
+    }
+}
+
+private actor StreamingMarkdownWorker {
+    private var parser = StreamingChatMarkdown()
+
+    func reset() {
+        parser = StreamingChatMarkdown()
+    }
+
+    func append(_ delta: String) -> [ChatMarkdownParser.Block] {
+        parser.append(delta)
+    }
+}
+
+/// Isolates live streaming token updates from `ChatView` so past messages,
+/// navigation chrome, and the composer never re-render per token chunk.
+@MainActor
+private final class StreamingReplyModel: ObservableObject {
+    @Published private(set) var blocks: [ChatMarkdownParser.Block] = []
+    private let worker = StreamingMarkdownWorker()
+    private var pending = ""
+    private var flushTask: Task<Void, Never>?
+    private var generation = 0
+    private var hasPublishedOnce = false
+
+    func reset() {
+        generation &+= 1
+        flushTask?.cancel()
+        flushTask = nil
+        pending = ""
+        hasPublishedOnce = false
+        if !blocks.isEmpty {
+            blocks = []
+        }
+        let worker = worker
+        Task { await worker.reset() }
+    }
+
+    func setPreviewBlocks(_ preview: [ChatMarkdownParser.Block]) {
+        generation &+= 1
+        flushTask?.cancel()
+        flushTask = nil
+        pending = ""
+        hasPublishedOnce = !preview.isEmpty
+        blocks = preview
+    }
+
+    func enqueue(_ delta: String, onFirstToken: @escaping @MainActor () -> Void) {
+        pending += delta
+        guard flushTask == nil else { return }
+        let gen = generation
+        let waitBeforeFlush = hasPublishedOnce
+        flushTask = Task { [weak self] in
+            if waitBeforeFlush {
+                try? await Task.sleep(for: .milliseconds(65))
+            }
+            guard !Task.isCancelled, let self, self.generation == gen else { return }
+            let chunk = self.pending
+            self.pending = ""
+            guard !chunk.isEmpty else {
+                self.flushTask = nil
+                return
+            }
+            // Run regex sanitation & Markdown parsing completely off the MainActor.
+            let parsed = await self.worker.append(chunk)
+            guard !Task.isCancelled, self.generation == gen else { return }
+            let wasFirst = !self.hasPublishedOnce && !parsed.isEmpty
+            if !parsed.isEmpty {
+                self.hasPublishedOnce = true
+            }
+            self.blocks = parsed
+            self.flushTask = nil
+            if wasFirst {
+                onFirstToken()
+            }
+            if !self.pending.isEmpty {
+                self.enqueue("", onFirstToken: onFirstToken)
+            }
+        }
+    }
+}
+
+private struct StreamingReplySection: View {
+    @ObservedObject var model: StreamingReplyModel
+    let isLoading: Bool
+    let isIndicatorActive: Bool
+    let onHeightChange: () -> Void
+    @State private var lastScrollAt = ContinuousClock.now
+    @State private var lastHeight: CGFloat = 0
+
+    var body: some View {
+        if isLoading && model.blocks.isEmpty {
+            HStack {
+                TypingIndicator(isActive: isIndicatorActive)
+                Spacer(minLength: 0)
+            }
+            .accessibilityIdentifier("FiboWorkingIndicator")
+            .id("loading")
+        }
+
+        if !model.blocks.isEmpty {
+            HStack(alignment: .top) {
+                ChatMarkdown(content: "", parsedBlocks: model.blocks, isStreaming: true)
+                    .modifier(AssistantReplySurface())
+                Spacer(minLength: 60)
+            }
+            .id("streaming")
+            .onGeometryChange(for: CGFloat.self) { ($0.size.height / 16).rounded() * 16 } action: { bucket in
+                let now = ContinuousClock.now
+                guard bucket != lastHeight || now >= lastScrollAt.advanced(by: .milliseconds(120)) else { return }
+                if now >= lastScrollAt.advanced(by: .milliseconds(90)) || bucket - lastHeight >= 32 {
+                    lastHeight = bucket
+                    lastScrollAt = now
+                    onHeightChange()
+                }
+            }
+        }
+    }
+}
+
+private struct OptionalTextSelectionModifier: ViewModifier {
+    let enabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.textSelection(.enabled)
+        } else {
+            content
+        }
     }
 }
 
@@ -2594,13 +2783,15 @@ struct ChatMarkdown: View {
     var onOpenSources: (() -> Void)? = nil
     var parsedBlocks: [ChatMarkdownParser.Block]? = nil
     var isStreaming = false
+    var precomputedStructured: Bool? = nil
+    var precomputedSections: [ChatMarkdownParser.Section]? = nil
 
     var body: some View {
         let parsed = parsedBlocks ?? ChatMarkdownParser.blocks(content)
-        let structured = ChatMarkdownParser.isStructured(parsed, allowCharts: !isStreaming)
+        let structured = precomputedStructured ?? ChatMarkdownParser.isStructured(parsed, allowCharts: !isStreaming)
         Group {
             if structured {
-                let sections = ChatMarkdownParser.groupIntoSections(parsed)
+                let sections = precomputedSections ?? ChatMarkdownParser.groupIntoSections(parsed)
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                         if let title = section.title, (1...2).contains(section.level) {
@@ -2649,7 +2840,8 @@ struct ChatMarkdown: View {
                 blockStack(parsed)
             }
         }
-        .textSelection(.enabled)
+        // Keep text selectable on completed messages without rebuilding selection containers per streaming token.
+        .modifier(OptionalTextSelectionModifier(enabled: !isStreaming))
         .tint(palette.accent)
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == "fibo-source" {
