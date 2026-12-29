@@ -975,6 +975,18 @@ struct SettingsView: View {
             .buttonStyle(.plain)
 
             NavigationLink {
+                TermsAndDisclaimerView()
+            } label: {
+                SettingsCardRow(
+                    icon: "exclamationmark.shield.fill",
+                    title: "Terms & AI Disclaimer",
+                    subtitle: "Acceptable use, AI limitations & liability",
+                    palette: palette
+                )
+            }
+            .buttonStyle(.plain)
+
+            NavigationLink {
                 ThirdPartyLicensesView()
             } label: {
                 SettingsCardRow(

@@ -283,7 +283,7 @@ enum SetupGuidePage: Int, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .privacyAgreement: "Your Privacy Comes First"
+        case .privacyAgreement: "Privacy & Terms"
         case .welcome: "Welcome to Fibo"
         case .modelSetup: "Choose Your AI"
         case .privacyAndSources: "Privacy & Sources"
@@ -295,7 +295,7 @@ enum SetupGuidePage: Int, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .privacyAgreement:
-            "Before you start using Fibo, please review and agree to our Privacy Policy."
+            "Before you start using Fibo, please review and agree to our Privacy Policy, Terms of Use, and AI Disclaimer."
         case .welcome:
             "Your friendly personal assistant. No account required, no ads, and your data stays under your control."
         case .modelSetup:
@@ -350,6 +350,7 @@ struct OnboardingView: View {
     @State private var showModelBrowser = false
     @State private var showCloudSettings = false
     @State private var showFullPrivacyPolicy = false
+    @State private var showTermsAndDisclaimer = false
     @State private var acceptedPolicy = PrivacyPolicyConsent.isAccepted
     @State private var confirmConnected = false
 
@@ -581,6 +582,16 @@ struct OnboardingView: View {
                     }
             }
         }
+        .sheet(isPresented: $showTermsAndDisclaimer) {
+            NavigationStack {
+                TermsAndDisclaimerView()
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Done") { showTermsAndDisclaimer = false }
+                        }
+                    }
+            }
+        }
         .alert("Enable connected services?", isPresented: $confirmConnected) {
             Button("Enable") { strictLocal = false }
             Button("Cancel", role: .cancel) {}
@@ -645,34 +656,48 @@ struct OnboardingView: View {
             VStack(spacing: 12) {
                 guideCard(
                     icon: "iphone",
-                    title: "Local-first storage",
-                    detail: "Your chats, memories, journals, tasks, and imported files are stored locally on this device. Fibo has no backend server and shows no ads."
+                    title: "Local-first & private",
+                    detail: "Chats, memories, files, and Keychain credentials stay on this device. Optional Gmail, Drive, web search, and BYO API keys run only when enabled."
                 )
                 guideCard(
-                    icon: "network",
-                    title: "Optional external services",
-                    detail: "Gmail, Google Drive, web search, and BYO Cloud API keys run only when you turn them on. Strict Local mode blocks network connections."
+                    icon: "exclamationmark.triangle.fill",
+                    title: "AI disclaimer",
+                    detail: "AI answers can be inaccurate, outdated, or harmful. Fibo is not responsible for AI-generated outputs. Verify critical facts; not medical, legal, or financial advice."
                 )
                 guideCard(
-                    icon: "key.fill",
-                    title: "Credentials & control",
-                    detail: "API keys and OAuth tokens stay in the iOS Keychain. You can delete records, export encrypted backups, or disconnect sources anytime."
+                    icon: "shield.lefthalf.filled",
+                    title: "Responsible use",
+                    detail: "Avoid harmful, illegal, abusive, or explicit requests. You must be 18+ and are solely responsible for how you use Fibo and any misuse of the platform."
                 )
 
-                Button {
-                    showFullPrivacyPolicy = true
-                } label: {
-                    Label("Read Full Privacy Policy", systemImage: "doc.text.magnifyingglass")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                HStack(spacing: 10) {
+                    Button {
+                        showFullPrivacyPolicy = true
+                    } label: {
+                        Label("Privacy Policy", systemImage: "hand.raised")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.roundedRectangle(radius: 12))
+                    .accessibilityIdentifier("ReadFullPrivacyPolicyButton")
+
+                    Button {
+                        showTermsAndDisclaimer = true
+                    } label: {
+                        Label("Terms & AI Disclaimer", systemImage: "doc.text")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.roundedRectangle(radius: 12))
+                    .accessibilityIdentifier("ReadTermsAndDisclaimerButton")
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.roundedRectangle(radius: 12))
-                .accessibilityIdentifier("ReadFullPrivacyPolicyButton")
 
                 Toggle(isOn: $acceptedPolicy) {
-                    Text("I have read and agree to the Fibo Privacy Policy.")
+                    Text("I agree to the Fibo Privacy Policy, Terms of Use, and AI Disclaimer.")
                         .font(.subheadline.weight(.medium))
                 }
                 .tint(palette.accent)

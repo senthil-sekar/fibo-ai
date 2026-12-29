@@ -4039,6 +4039,8 @@ final class AssistantTests: XCTestCase {
         XCTAssertFalse(PrivacyPolicyConsent.isAccepted)
         PrivacyPolicyConsent.accept()
         XCTAssertTrue(PrivacyPolicyConsent.isAccepted)
+        UserDefaults.standard.set("2026-12-28", forKey: PrivacyPolicyConsent.acceptedVersionKey)
+        XCTAssertFalse(PrivacyPolicyConsent.isAccepted, "Prior privacy-only consent version must re-prompt for Terms & AI Disclaimer")
         UserDefaults.standard.set("1999-01-01", forKey: PrivacyPolicyConsent.acceptedVersionKey)
         XCTAssertFalse(PrivacyPolicyConsent.isAccepted, "Outdated consent version must re-prompt")
     }
@@ -4091,7 +4093,7 @@ final class AssistantTests: XCTestCase {
     func testSetupGuidePagesCoverSetupPrivacyAndUsage() {
         let pages = SetupGuidePage.allCases
         XCTAssertEqual(pages.map(\.title), [
-            "Your Privacy Comes First",
+            "Privacy & Terms",
             "Welcome to Fibo",
             "Choose Your AI",
             "Privacy & Sources",

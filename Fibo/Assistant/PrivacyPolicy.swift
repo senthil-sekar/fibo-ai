@@ -21,11 +21,11 @@ enum PrivacyPolicy {
     }
 }
 
-/// Tracks explicit first-install Privacy Policy acceptance before users enter the app.
+/// Tracks explicit first-install Privacy Policy, Terms of Use & AI Disclaimer acceptance before users enter the app.
 enum PrivacyPolicyConsent {
     static let acceptedKey = "hasAcceptedPrivacyPolicy"
     static let acceptedVersionKey = "acceptedPrivacyPolicyVersion"
-    static let currentVersion = "2026-12-28"
+    static let currentVersion = "2026-12-29"
 
     static var isAccepted: Bool {
         UserDefaults.standard.bool(forKey: acceptedKey)

@@ -2,9 +2,9 @@
 //  PrivacySupportViews.swift
 //  Fibo
 //
-//  In-app Privacy Policy and Support screens, linked from Settings → About.
-//  The same text is published on the web (docs/privacy-policy.md and
-//  docs/support.html) because Apple requires public URLs; keep them in sync.
+//  In-app Privacy Policy, Terms & AI Disclaimer, and Support screens, linked from Settings → About.
+//  The same text is published on the web (docs/privacy-policy.md, docs/terms.md, and
+//  docs/support.html, deployed on gh-pages) because Apple requires public URLs; keep them in sync.
 //
 
 import SwiftUI
@@ -81,6 +81,98 @@ struct PrivacyPolicyView: View {
     }
 }
 
+// MARK: - Terms of Use & AI Disclaimer
+
+struct TermsAndDisclaimerView: View {
+    var body: some View {
+        Form {
+            Section {
+                Text("Last updated: December 29, 2026")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Text(
+                    "Fibo is a personal AI assistant developed by Senthil Sekar. By using Fibo (including beta builds distributed through Apple TestFlight), you agree to these Terms of Use, this AI Disclaimer, and our Privacy Policy. Features may change and beta builds expire, so keep your own backups of important information."
+                )
+            }
+
+            Section("Eligibility") {
+                Text("You must be at least 18 years old (or the age of majority in your jurisdiction) to use Fibo. Fibo is not intended for children.")
+            }
+
+            Section("Acceptable Use & Your Responsibility") {
+                Text(
+                    "You are solely responsible for how you use Fibo, the prompts, files, and accounts you provide, and any actions you take based on its outputs. You agree not to use Fibo to request, generate, upload, or facilitate content that is:"
+                )
+                Text("• Harmful, dangerous, or promotes self-harm, violence, or illegal activity.")
+                Text("• Sexually explicit, abusive, harassing, hateful, or exploitative.")
+                Text("• Fraudulent, deceptive, defamatory, or infringes another person’s privacy or intellectual property rights.")
+                Text("• Intended to bypass safety safeguards, probe unauthorized systems, or distribute spam or malware.")
+                Text("You are responsible for any misuse of the platform and for complying with all applicable laws.")
+            }
+
+            Section("AI Disclaimer & Limitations") {
+                Text(
+                    "Fibo generates responses using AI models (on-device Apple Intelligence, downloaded local models, or optional third-party API providers you configure). AI outputs are generated automatically and may be inaccurate, incomplete, biased, outdated, offensive, or otherwise harmful."
+                )
+                Text(
+                    "• No liability for AI responses. Fibo and Senthil Sekar are not responsible or liable for any potentially harmful, inaccurate, offensive, or unintended response produced by an AI model, or for any decisions or actions you take based on it."
+                )
+                Text(
+                    "• Not professional advice. Fibo does not provide medical, legal, financial, tax, safety, or emergency advice. Always verify important facts against original, authoritative sources and consult a qualified professional when needed."
+                )
+                Text(
+                    "• Review before acting. Always verify dates, times, recipients, amounts, and details before creating calendar events, reminders, or acting on suggested next steps."
+                )
+            }
+
+            Section("Accounts, API Keys & Third-Party Services") {
+                Text(
+                    "Connect only accounts, emails, files, and API keys you own or have permission to access. Optional services—such as Google (Gmail and Drive), Hugging Face model downloads, Wikipedia, DuckDuckGo, Tavily, or bring-your-own cloud AI providers—are governed by their own terms and privacy policies."
+                )
+                Text(
+                    "You are responsible for any usage fees, rate limits, and data sent to third-party services you enable. You can disconnect Google accounts or remove saved API keys at any time in Settings."
+                )
+            }
+
+            Section("Privacy & Local Data") {
+                Text(
+                    "See the Privacy Policy for details on local storage, optional integrations, and Keychain credentials. Because data stays on your device, you are responsible for keeping your device secure and maintaining encrypted backups of data you want to preserve."
+                )
+            }
+
+            Section("Software, Models & Content Ownership") {
+                Text(
+                    "The Fibo source code license describes reuse and attribution of the app’s code. Third-party open-source libraries and downloaded models (such as Gemma) are governed by their own separate licenses and terms of use. See Settings → Third-Party Licenses in the app. You retain ownership of the content you provide to Fibo."
+                )
+            }
+
+            Section("No Warranty & Limitation of Liability") {
+                Text(
+                    "Fibo is provided “as is” and “as available,” without warranties of any kind, express or implied, including merchantability, fitness for a particular purpose, accuracy, or uninterrupted availability."
+                )
+                Text(
+                    "To the fullest extent permitted by law, Fibo and Senthil Sekar shall not be liable for any indirect, incidental, special, consequential, or punitive damages, or any loss of data, revenue, or goodwill arising out of or related to your use of Fibo or any AI-generated output."
+                )
+            }
+
+            Section("Updates & Contact") {
+                Text(
+                    "We may update these Terms and AI Disclaimer from time to time. When material changes are made, we will update the date above and may require renewed consent in the app before continuing."
+                )
+                if let mailURL = URL(string: "mailto:fibo.ai.app.support@gmail.com") {
+                    Link("Questions: fibo.ai.app.support@gmail.com", destination: mailURL)
+                } else {
+                    Text("Questions: fibo.ai.app.support@gmail.com")
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(FiboBackdrop())
+        .navigationTitle("Terms & AI Disclaimer")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 // MARK: - Support
 
 struct SupportView: View {
@@ -123,6 +215,9 @@ struct SupportView: View {
                 Text("Your chats stay on your phone.")
                 NavigationLink("Read the privacy policy") {
                     PrivacyPolicyView()
+                }
+                NavigationLink("Read Terms & AI Disclaimer") {
+                    TermsAndDisclaimerView()
                 }
             }
 
