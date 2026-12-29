@@ -296,14 +296,317 @@ struct TodayView: View {
     }
 }
 
+struct LibrarySearchMatch: Equatable {
+    enum Reason: String, Equatable {
+        case name = "Name"
+        case content = "Content"
+        case fuzzy = "Fuzzy"
+        case related = "Related"
+        case semantic = "Semantic"
+    }
+
+    let score: Int
+    let reason: Reason
+}
+
+/// On-device hybrid Library search combining normalized exact/filename matching,
+/// bidirectional synonym/concept expansion, bounded typo-tolerant fuzzy matching,
+/// and semantic similarity via `LocalVectorStore` (`NLEmbedding.sentenceEmbedding`).
+enum LibrarySearch {
+    private static let stopWords: Set<String> = [
+        "a", "an", "and", "are", "at", "by", "for", "from", "in", "is", "it",
+        "my", "of", "on", "or", "the", "to", "what", "when", "where", "which", "who",
+    ]
+
+    /// Bidirectional concept groups so e.g. "date of birth" matches "birthdate" and "DOB".
+    private static let synonymGroups: [[String]] = [
+        ["date of birth", "birth date", "birthdate", "birthday", "bday", "dob", "born"],
+        ["mom", "mother", "mama"],
+        ["dad", "father", "papa"],
+        ["passport", "visa", "travel document"],
+        ["driver license", "driving license", "drivers license", "license", "licence", "id card", "identification"],
+        ["bill", "invoice", "receipt", "payment", "statement", "due"],
+        ["flight", "airline", "boarding pass", "itinerary", "airport"],
+        ["doctor", "medical", "clinic", "hospital", "appointment", "prescription", "health"],
+        ["insurance", "policy", "coverage", "claim"],
+        ["salary", "paystub", "payslip", "paycheck", "w2", "compensation", "income"],
+        ["address", "residence", "home address", "lease", "mortgage"],
+        ["tax", "taxes", "tax return", "irs", "1099"],
+        ["warranty", "manual", "serial number", "support"],
+    ]
+
+    static func normalizedText(_ text: String) -> String {
+        text.lowercased()
+            .replacingOccurrences(of: #"[^\p{L}\p{N}]+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func tokens(in text: String) -> [String] {
+        normalizedText(text)
+            .split(separator: " ")
+            .map(String.init)
+            .filter { !$0.isEmpty }
+    }
+
+    /// Expands query tokens and phrases with related terms from `synonymGroups`.
+    static func relatedTerms(for query: String) -> Set<String> {
+        let normQuery = normalizedText(query)
+        let queryTokens = Set(tokens(in: query))
+        var related: Set<String> = []
+        for group in synonymGroups {
+            let matched = group.contains { entry in
+                let normEntry = normalizedText(entry)
+                if normEntry.contains(" ") {
+                    return normQuery.contains(normEntry)
+                }
+                return queryTokens.contains(normEntry)
+            }
+            if matched {
+                for entry in group {
+                    let normEntry = normalizedText(entry)
+                    if normEntry != normQuery && !queryTokens.contains(normEntry) {
+                        related.insert(normEntry)
+                    }
+                }
+            }
+        }
+        return related
+    }
+
+    /// Computes best semantic cosine similarity per source ID using `LocalVectorStore.shared`.
+    @MainActor
+    static func semanticScores(for query: String, candidateSourceIDs: [String]) -> [String: Float] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let queryVector = try? EmbeddingService.embedLocally(trimmed) else {
+            return [:]
+        }
+        let matches = LocalVectorStore.shared.search(queryVector: queryVector, topK: 60)
+        guard !matches.isEmpty else { return [:] }
+        var bestBySource: [String: Float] = [:]
+        for sourceID in candidateSourceIDs {
+            let prefix = VectorDBService.prefix(for: sourceID)
+            for match in matches where match.id.hasPrefix(prefix) {
+                let prev = bestBySource[sourceID] ?? 0
+                if match.score > prev { bestBySource[sourceID] = match.score }
+            }
+        }
+        return bestBySource
+    }
+
+    /// Scores one Library item against `query`. Returns `nil` when it does not match.
+    static func match(
+        query: String,
+        title: String,
+        content: String,
+        sourceID: String,
+        semanticScore: Float? = nil
+    ) -> LibrarySearchMatch? {
+        let normQuery = normalizedText(query)
+        guard !normQuery.isEmpty else { return nil }
+
+        let normTitle = normalizedText(title)
+        let normContent = normalizedText(content)
+        let titleTokens = tokens(in: title)
+        let contentTokens = Array(Set(tokens(in: content)).prefix(400))
+        let significantQueryTokens = tokens(in: query).filter { !stopWords.contains($0) && $0.count >= 2 }
+        let activeQueryTokens = significantQueryTokens.isEmpty ? tokens(in: query) : significantQueryTokens
+        let synonyms = relatedTerms(for: query)
+
+        var score = 0
+        var reason: LibrarySearchMatch.Reason?
+
+        func record(_ points: Int, _ candidateReason: LibrarySearchMatch.Reason) {
+            score += points
+            if reason == nil { reason = candidateReason }
+        }
+
+        // 1. Exact phrase / normalized filename match (e.g. "date_of_birth.pdf" matches "date of birth")
+        if normTitle.contains(normQuery) {
+            record(120, .name)
+        }
+        if normContent.contains(normQuery) {
+            record(80, .content)
+        }
+
+        // 2. Synonym / concept expansion (e.g. "date of birth" matches "birthdate" / "dob")
+        for syn in synonyms {
+            let isPhrase = syn.contains(" ")
+            let inTitle = isPhrase
+                ? normTitle.contains(syn)
+                : titleTokens.contains(syn) || normTitle.range(of: "\\b\(NSRegularExpression.escapedPattern(for: syn))\\b", options: .regularExpression) != nil
+            if inTitle {
+                record(65, .related)
+                break
+            }
+        }
+        for syn in synonyms {
+            let isPhrase = syn.contains(" ")
+            let inContent = isPhrase
+                ? normContent.contains(syn)
+                : contentTokens.contains(syn)
+            if inContent {
+                record(50, .related)
+                break
+            }
+        }
+
+        // 3. Individual token exact + prefix + bounded fuzzy edit-distance match
+        var matchedTitleTokenCount = 0
+        var matchedContentTokenCount = 0
+        for qTok in activeQueryTokens {
+            if titleTokens.contains(qTok) {
+                matchedTitleTokenCount += 1
+                record(25, .name)
+            } else if qTok.count >= 3, titleTokens.contains(where: { $0.hasPrefix(qTok) || qTok.hasPrefix($0) && $0.count >= 3 }) {
+                matchedTitleTokenCount += 1
+                record(18, .name)
+            } else if qTok.count >= 4, titleTokens.contains(where: { $0.count >= 4 && editDistance(qTok, $0, limit: qTok.count >= 7 ? 2 : 1) != nil }) {
+                matchedTitleTokenCount += 1
+                record(22, .fuzzy)
+            } else if contentTokens.contains(qTok) {
+                matchedContentTokenCount += 1
+                record(14, .content)
+            } else if qTok.count >= 4, contentTokens.contains(where: { $0.count >= 4 && editDistance(qTok, $0, limit: qTok.count >= 7 ? 2 : 1) != nil }) {
+                matchedContentTokenCount += 1
+                record(12, .fuzzy)
+            }
+        }
+
+        if matchedTitleTokenCount == activeQueryTokens.count && activeQueryTokens.count > 1 {
+            score += 35
+        } else if (matchedTitleTokenCount + matchedContentTokenCount) == activeQueryTokens.count && activeQueryTokens.count > 1 {
+            score += 20
+        }
+
+        // 4. Vector semantic similarity from on-device NLEmbedding index
+        if let semanticScore, semanticScore >= 0.35 {
+            record(Int((semanticScore * 80).rounded()), .semantic)
+        }
+
+        guard score > 0, let reason else { return nil }
+        return LibrarySearchMatch(score: score, reason: reason)
+    }
+
+    /// Bounded Damerau-Levenshtein distance returning `nil` if distance exceeds `limit`.
+    static func editDistance(_ a: String, _ b: String, limit: Int) -> Int? {
+        let s = Array(a.utf8)
+        let t = Array(b.utf8)
+        if abs(s.count - t.count) > limit { return nil }
+        if s == t { return 0 }
+        let m = s.count
+        let n = t.count
+        var prevPrev = Array(repeating: 0, count: n + 1)
+        var prev = Array(0...n)
+        var curr = Array(repeating: 0, count: n + 1)
+        for i in 1...m {
+            curr[0] = i
+            var rowMin = curr[0]
+            for j in 1...n {
+                let cost = s[i - 1] == t[j - 1] ? 0 : 1
+                var best = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+                if i > 1 && j > 1 && s[i - 1] == t[j - 2] && s[i - 2] == t[j - 1] {
+                    best = min(best, prevPrev[j - 2] + 1)
+                }
+                curr[j] = best
+                if best < rowMin { rowMin = best }
+            }
+            if rowMin > limit { return nil }
+            swap(&prevPrev, &prev)
+            swap(&prev, &curr)
+        }
+        return prev[n] <= limit ? prev[n] : nil
+    }
+}
+
+/// On Mac ("Designed for iPad"), SwiftUI's `TextField` triggers an empty bottom software
+/// input-assistant bar that covers the floating tab bar. Mirror `MacChatInput` by clearing
+/// `inputAssistantItem` and disabling inline predictions/autocorrection on Mac only.
+private struct MacLibrarySearchField: UIViewRepresentable {
+    @Environment(\.fiboPalette) private var palette
+    @Binding var text: String
+    let placeholder: String
+
+    final class NoAssistantTextField: UITextField {
+        override var inputAssistantItem: UITextInputAssistantItem {
+            let item = super.inputAssistantItem
+            item.leadingBarButtonGroups = []
+            item.trailingBarButtonGroups = []
+            return item
+        }
+    }
+
+    func makeUIView(context: Context) -> NoAssistantTextField {
+        let field = NoAssistantTextField()
+        field.delegate = context.coordinator
+        field.placeholder = placeholder
+        field.tintColor = palette.uiAccent
+        field.textColor = .label
+        field.font = .preferredFont(forTextStyle: .body)
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.autocapitalizationType = .none
+        field.smartQuotesType = .no
+        field.smartDashesType = .no
+        field.smartInsertDeleteType = .no
+        if #available(iOS 17.0, *) {
+            field.inlinePredictionType = .no
+        }
+        field.inputAccessoryView = nil
+        field.returnKeyType = .search
+        field.accessibilityLabel = placeholder
+        field.accessibilityIdentifier = "LibrarySearchField"
+        field.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateUIView(_ field: NoAssistantTextField, context: Context) {
+        context.coordinator.parent = self
+        field.tintColor = palette.uiAccent
+        if field.text != text { field.text = text }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: MacLibrarySearchField
+        init(_ parent: MacLibrarySearchField) { self.parent = parent }
+
+        @objc func textDidChange(_ sender: UITextField) {
+            parent.text = sender.text ?? ""
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            textField.resignFirstResponder()
+            return true
+        }
+    }
+}
+
 struct AssistantLibraryView: View {
     @Environment(\.fiboPalette) private var palette
     @Environment(\.modelContext) private var context
     @EnvironmentObject private var appState: AppState
     @Query(sort: \AssistantRecord.updatedAt, order: .reverse) private var records: [AssistantRecord]
     @Query(sort: \DriveDocument.modifiedTime, order: .reverse) private var documents: [DriveDocument]
+    private enum SortOrder: String, CaseIterable, Identifiable {
+        case newest = "Newest"
+        case name = "Name A–Z"
+        case type = "Type"
+        var id: String { rawValue }
+    }
+
     @State private var query = ""
+    @State private var semanticScores: [String: Float] = [:]
     @State private var filter = "All"
+    @State private var sortOrder: SortOrder = .newest
+    @State private var isSelecting = false
+    @State private var selectedRecordIDs: Set<UUID> = []
+    @State private var selectedDocIDs: Set<String> = []
+    @State private var showBulkDeleteConfirm = false
+    @State private var showClearFilteredConfirm = false
+    @State private var notice: String?
     @State private var editorKind: RecordKind?
     @State private var showImport = false
     @State private var showWorkflow = false
@@ -314,6 +617,9 @@ struct AssistantLibraryView: View {
     private let filters = [
         "All", "Memories", "Goals", "Tasks", "Saved outputs", "Workflows", "Documents", "Activity",
     ]
+    private var selectedCount: Int {
+        selectedRecordIDs.count + selectedDocIDs.count
+    }
     var body: some View {
         NavigationStack {
             ScrollView(showsIndicators: false) {
@@ -358,6 +664,36 @@ struct AssistantLibraryView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            if ProcessInfo.processInfo.isiOSAppOnMac {
+                                MacLibrarySearchField(text: $query, placeholder: "Search names, content, or meaning…")
+                                    .frame(minHeight: 22)
+                            } else {
+                                TextField("Search names, content, or meaning…", text: $query)
+                                    .textFieldStyle(.plain)
+                                    .autocorrectionDisabled()
+                                    .textInputAutocapitalization(.never)
+                                    .accessibilityIdentifier("LibrarySearchField")
+                            }
+                            if !query.isEmpty {
+                                Button {
+                                    query = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Clear search")
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(filters, id: \.self) { option in
@@ -394,6 +730,23 @@ struct AssistantLibraryView: View {
                                 }
                             }
                         }
+                        if let notice {
+                            FiboCard {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "info.circle.fill")
+                                        .foregroundStyle(palette.accent)
+                                    Text(notice)
+                                        .font(.caption)
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Button { self.notice = nil } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
                         if let error {
                             FiboCard {
                                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -402,62 +755,216 @@ struct AssistantLibraryView: View {
                             }
                         }
 
-                        let matchedRecords = records.filter(matches)
-                        let matchedDocs = (filter == "All" || filter == "Documents")
-                            ? documents.filter {
-                                query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
-                                    || ($0.extractedText ?? "").localizedCaseInsensitiveContains(query)
-                            }
-                            : []
+                        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let recordEntries = filteredRecordEntries(trimmedQuery: trimmedQuery)
+                        let docEntries = filteredDocEntries(trimmedQuery: trimmedQuery)
+                        let matchedRecords = recordEntries.map(\.item)
+                        let matchedDocs = docEntries.map(\.item)
+                        let recordReasons = Dictionary(uniqueKeysWithValues: recordEntries.compactMap { entry in
+                            entry.match.map { (entry.item.id, $0.reason) }
+                        })
+                        let docReasons = Dictionary(uniqueKeysWithValues: docEntries.compactMap { entry in
+                            entry.match.map { (entry.item.fileId, $0.reason) }
+                        })
+                        let totalMatched = matchedRecords.count + matchedDocs.count
 
-                        ForEach(matchedRecords) { record in
-                            NavigationLink {
-                                RecordDetailView(record: record)
-                            } label: {
-                                FiboCard {
-                                    HStack(spacing: 12) {
-                                        FiboIconTile(icon: record.recordKind.icon)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(record.title)
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(.primary)
-                                                .strikethrough(record.isCompleted)
-                                                .multilineTextAlignment(.leading)
-                                            HStack(spacing: 6) {
-                                                Text(record.recordKind.title)
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
-                                                if !record.isConfirmed {
-                                                    Text("Needs confirmation")
-                                                        .font(.caption2.weight(.semibold))
-                                                        .foregroundStyle(.orange)
-                                                        .padding(.horizontal, 6)
-                                                        .padding(.vertical, 2)
-                                                        .background(Color.orange.opacity(0.14), in: Capsule())
-                                                }
+                        if totalMatched > 0 || isSelecting {
+                            HStack(spacing: 8) {
+                                Text("\(totalMatched) \(totalMatched == 1 ? "item" : "items") · Duplicates auto-skipped")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 4)
+                                if isSelecting {
+                                    Button(selectedCount == totalMatched && totalMatched > 0 ? "Deselect all" : "Select all") {
+                                        if selectedCount == totalMatched && totalMatched > 0 {
+                                            selectedRecordIDs.removeAll()
+                                            selectedDocIDs.removeAll()
+                                        } else {
+                                            selectedRecordIDs = Set(matchedRecords.map(\.id))
+                                            selectedDocIDs = Set(matchedDocs.map(\.fileId))
+                                        }
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accent)
+                                } else {
+                                    Menu {
+                                        Picker("Sort", selection: $sortOrder) {
+                                            ForEach(SortOrder.allCases) { option in
+                                                Text(option.rawValue).tag(option)
                                             }
                                         }
-                                        Spacer(minLength: 8)
+                                    } label: {
+                                        Label(sortOrder.rawValue, systemImage: "arrow.up.arrow.down")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(palette.accent)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 4)
+                        }
+
+                        if isSelecting {
+                            HStack(spacing: 10) {
+                                Button(role: .destructive) {
+                                    showBulkDeleteConfirm = true
+                                } label: {
+                                    Label("Delete Selected (\(selectedCount))", systemImage: "trash")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.red)
+                                .disabled(selectedCount == 0)
+
+                                Spacer()
+
+                                Button("Clear Shown", role: .destructive) {
+                                    showClearFilteredConfirm = true
+                                }
+                                .font(.caption.weight(.semibold))
+                                .disabled(totalMatched == 0)
+                            }
+                            .padding(10)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                        }
+
+                        ForEach(matchedRecords) { record in
+                            let card = FiboCard {
+                                HStack(spacing: 12) {
+                                    if isSelecting {
+                                        Image(systemName: selectedRecordIDs.contains(record.id) ? "checkmark.circle.fill" : "circle")
+                                            .font(.title3)
+                                            .foregroundStyle(selectedRecordIDs.contains(record.id) ? palette.accent : .secondary)
+                                    }
+                                    FiboIconTile(icon: record.recordKind.icon)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(record.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .strikethrough(record.isCompleted)
+                                            .multilineTextAlignment(.leading)
+                                        HStack(spacing: 6) {
+                                            Text(record.recordKind.title)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                            if let reason = recordReasons[record.id], !trimmedQuery.isEmpty {
+                                                Text(reason.rawValue)
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(palette.accent)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(palette.accent.opacity(0.12), in: Capsule())
+                                            }
+                                            if !record.isConfirmed {
+                                                Text("Needs confirmation")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(.orange)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.orange.opacity(0.14), in: Capsule())
+                                            }
+                                        }
+                                    }
+                                    Spacer(minLength: 8)
+                                    if !isSelecting {
                                         Image(systemName: "chevron.right")
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(.tertiary)
                                     }
                                 }
                             }
-                            .buttonStyle(.plain)
+                            if isSelecting {
+                                Button {
+                                    if selectedRecordIDs.contains(record.id) {
+                                        selectedRecordIDs.remove(record.id)
+                                    } else {
+                                        selectedRecordIDs.insert(record.id)
+                                    }
+                                } label: { card }
+                                .buttonStyle(.plain)
+                            } else {
+                                NavigationLink {
+                                    RecordDetailView(record: record)
+                                } label: { card }
+                                .buttonStyle(.plain)
+                            }
                         }
 
                         ForEach(matchedDocs) { doc in
-                            NavigationLink {
-                                DocumentDetailView(document: doc)
-                            } label: {
-                                FiboCardRow(
-                                    icon: doc.iconName,
-                                    title: doc.name,
-                                    subtitle: doc.origin ?? "Google Drive"
-                                )
+                            let matchReason = docReasons[doc.fileId]
+                            if isSelecting {
+                                Button {
+                                    if selectedDocIDs.contains(doc.fileId) {
+                                        selectedDocIDs.remove(doc.fileId)
+                                    } else {
+                                        selectedDocIDs.insert(doc.fileId)
+                                    }
+                                } label: {
+                                    FiboCard {
+                                        HStack(spacing: 12) {
+                                            Image(systemName: selectedDocIDs.contains(doc.fileId) ? "checkmark.circle.fill" : "circle")
+                                                .font(.title3)
+                                                .foregroundStyle(selectedDocIDs.contains(doc.fileId) ? palette.accent : .secondary)
+                                            FiboIconTile(icon: doc.iconName)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(doc.name)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                                HStack(spacing: 6) {
+                                                    Text(doc.origin ?? "Google Drive")
+                                                        .font(.caption)
+                                                        .foregroundStyle(.secondary)
+                                                    if let matchReason, !trimmedQuery.isEmpty {
+                                                        Text(matchReason.rawValue)
+                                                            .font(.caption2.weight(.semibold))
+                                                            .foregroundStyle(palette.accent)
+                                                            .padding(.horizontal, 6)
+                                                            .padding(.vertical, 2)
+                                                            .background(palette.accent.opacity(0.12), in: Capsule())
+                                                    }
+                                                }
+                                            }
+                                            Spacer(minLength: 0)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                NavigationLink {
+                                    DocumentDetailView(document: doc)
+                                } label: {
+                                    FiboCard {
+                                        HStack(spacing: 12) {
+                                            FiboIconTile(icon: doc.iconName)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(doc.name)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                                HStack(spacing: 6) {
+                                                    Text(doc.origin ?? "Google Drive")
+                                                        .font(.caption)
+                                                        .foregroundStyle(.secondary)
+                                                    if let matchReason, !trimmedQuery.isEmpty {
+                                                        Text(matchReason.rawValue)
+                                                            .font(.caption2.weight(.semibold))
+                                                            .foregroundStyle(palette.accent)
+                                                            .padding(.horizontal, 6)
+                                                            .padding(.vertical, 2)
+                                                            .background(palette.accent.opacity(0.12), in: Capsule())
+                                                    }
+                                                }
+                                            }
+                                            Spacer(minLength: 8)
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
 
                         if matchedRecords.isEmpty && matchedDocs.isEmpty {
@@ -480,8 +987,17 @@ struct AssistantLibraryView: View {
                 .frame(maxWidth: .infinity)
             }
             .background(FiboBackdrop())
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Library")
-            .searchable(text: $query, prompt: "Search titles and saved text")
+            .task(id: query) {
+                let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    semanticScores = [:]
+                    return
+                }
+                let ids = records.map(\.sourceID) + documents.map(\.fileId)
+                semanticScores = LibrarySearch.semanticScores(for: trimmed, candidateSourceIDs: ids)
+            }
             .navigationDestination(isPresented: $showTrackers) { LifeTrackersView() }
             .navigationDestination(isPresented: $showActionHistory) { ActionHistoryView() }
             .onAppear {
@@ -498,15 +1014,59 @@ struct AssistantLibraryView: View {
                 showActionHistory = dest == .history
             }
             .toolbar {
-                Menu {
-                    Button("Import file or scan", systemImage: "square.and.arrow.down") { showImport = true }
-                    ForEach([RecordKind.memory, .goal, .task]) { kind in
-                        Button("Add \(kind.rawValue)", systemImage: kind.icon) { editorKind = kind }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(isSelecting ? "Done" : "Select") {
+                        isSelecting.toggle()
+                        if !isSelecting {
+                            selectedRecordIDs.removeAll()
+                            selectedDocIDs.removeAll()
+                        }
                     }
-                    Button("Run a workflow", systemImage: "sparkles") { showWorkflow = true }
-                } label: {
-                    Label("Add", systemImage: "plus")
+                    .accessibilityIdentifier("LibrarySelectButton")
                 }
+                if !isSelecting {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Button("Import file or scan", systemImage: "square.and.arrow.down") { showImport = true }
+                            ForEach([RecordKind.memory, .goal, .task]) { kind in
+                                Button("Add \(kind.rawValue)", systemImage: kind.icon) { editorKind = kind }
+                            }
+                            Button("Run a workflow", systemImage: "sparkles") { showWorkflow = true }
+                        } label: {
+                            Label("Add", systemImage: "plus")
+                        }
+                    }
+                }
+            }
+            .confirmationDialog(
+                "Delete \(selectedCount) selected \(selectedCount == 1 ? "item" : "items")?",
+                isPresented: $showBulkDeleteConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Delete \(selectedCount)", role: .destructive) {
+                    deleteSelectedItems(
+                        recordIDs: selectedRecordIDs,
+                        docIDs: selectedDocIDs
+                    )
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Selected files and records will be removed from this device and search index. Deleting memories also clears chat history.")
+            }
+            .confirmationDialog(
+                "Clear all shown items in \"\(filter)\"?",
+                isPresented: $showClearFilteredConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Clear Shown", role: .destructive) {
+                    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let recIDs = Set(filteredRecordEntries(trimmedQuery: trimmed).map(\.item.id))
+                    let docIDs = Set(filteredDocEntries(trimmedQuery: trimmed).map(\.item.fileId))
+                    deleteSelectedItems(recordIDs: recIDs, docIDs: docIDs)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This permanently removes the currently visible items from this device.")
             }
             .sheet(item: $editorKind) { RecordEditorView(kind: $0) }
             .sheet(isPresented: $showWorkflow) { WorkflowComposerView() }
@@ -520,10 +1080,21 @@ struct AssistantLibraryView: View {
                     do {
                         let urls = try result.get()
                         var failures: [String] = []
+                        var duplicates: [String] = []
                         for url in urls {
-                            do { _ = try await DocumentCapture.importFile(url, in: context) } catch {
+                            do {
+                                let stored = try await DocumentCapture.importFileWithStatus(url, in: context)
+                                if stored.isDuplicate {
+                                    duplicates.append(url.lastPathComponent)
+                                }
+                            } catch {
                                 failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
                             }
+                        }
+                        if !duplicates.isEmpty {
+                            notice = duplicates.count == 1
+                                ? "Skipped duplicate (already in Library): \(duplicates[0])"
+                                : "Skipped \(duplicates.count) duplicate files already in Library."
                         }
                         error = failures.isEmpty ? nil : failures.joined(separator: "\n")
                     } catch { self.error = error.localizedDescription }
@@ -531,11 +1102,106 @@ struct AssistantLibraryView: View {
             }
         }
     }
+    private func filteredRecordEntries(trimmedQuery: String) -> [(item: AssistantRecord, match: LibrarySearchMatch?)] {
+        let base = records.filter { $0.kind != "excluded" && (filter == "All" || $0.recordKind.title == filter) }
+        guard !trimmedQuery.isEmpty else {
+            return sortedRecords(base).map { ($0, nil) }
+        }
+        let scored: [(item: AssistantRecord, match: LibrarySearchMatch)] = base.compactMap { record in
+            guard let m = LibrarySearch.match(
+                query: trimmedQuery,
+                title: record.title,
+                content: record.content + " " + record.recordKind.title,
+                sourceID: record.sourceID,
+                semanticScore: semanticScores[record.sourceID]
+            ) else { return nil }
+            return (item: record, match: m)
+        }
+        return scored.sorted { lhs, rhs in
+            if lhs.match.score != rhs.match.score { return lhs.match.score > rhs.match.score }
+            return lhs.item.updatedAt > rhs.item.updatedAt
+        }.map { ($0.item, $0.match) }
+    }
+
+    private func filteredDocEntries(trimmedQuery: String) -> [(item: DriveDocument, match: LibrarySearchMatch?)] {
+        guard filter == "All" || filter == "Documents" else { return [] }
+        guard !trimmedQuery.isEmpty else {
+            return sortedDocs(documents).map { ($0, nil) }
+        }
+        let scored: [(item: DriveDocument, match: LibrarySearchMatch)] = documents.compactMap { doc in
+            guard let m = LibrarySearch.match(
+                query: trimmedQuery,
+                title: doc.name,
+                content: (doc.origin ?? "") + " " + (doc.extractedText ?? ""),
+                sourceID: doc.fileId,
+                semanticScore: semanticScores[doc.fileId]
+            ) else { return nil }
+            return (item: doc, match: m)
+        }
+        return scored.sorted { lhs, rhs in
+            if lhs.match.score != rhs.match.score { return lhs.match.score > rhs.match.score }
+            return (lhs.item.modifiedTime ?? .distantPast) > (rhs.item.modifiedTime ?? .distantPast)
+        }.map { ($0.item, $0.match) }
+    }
+
     private func matches(_ record: AssistantRecord) -> Bool {
         guard record.kind != "excluded" else { return false }
-        return (filter == "All" || record.recordKind.title == filter)
-            && (query.isEmpty
-                || (record.title + " " + record.content).localizedCaseInsensitiveContains(query))
+        return filter == "All" || record.recordKind.title == filter
+    }
+
+    private func sortedRecords(_ items: [AssistantRecord]) -> [AssistantRecord] {
+        switch sortOrder {
+        case .newest: items
+        case .name: items.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        case .type: items.sorted {
+            let cmp = $0.recordKind.title.localizedCaseInsensitiveCompare($1.recordKind.title)
+            return cmp == .orderedSame ? $0.updatedAt > $1.updatedAt : cmp == .orderedAscending
+        }
+        }
+    }
+
+    private func sortedDocs(_ items: [DriveDocument]) -> [DriveDocument] {
+        switch sortOrder {
+        case .newest: items
+        case .name: items.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        case .type: items.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
+    }
+
+    private func deleteSelectedItems(recordIDs: Set<UUID>, docIDs: Set<String>) {
+        var deletedCount = 0
+        do {
+            for doc in documents where docIDs.contains(doc.fileId) {
+                let original = doc.localOriginalName
+                let fileId = doc.fileId
+                context.delete(doc)
+                RAGService.shared.removeSource(fileId)
+                if let original, AssistantRules.safeRelativePath(original) {
+                    try? FileManager.default.removeItem(
+                        at: DataProtection.sourceDirectory.appendingPathComponent(original))
+                }
+                deletedCount += 1
+            }
+            try context.save()
+            let targets = records.filter { recordIDs.contains($0.id) }
+            let nonMemories = targets.filter { $0.kind != "memory" }
+            let memories = targets.filter { $0.kind == "memory" }
+            for record in nonMemories where record.modelContext != nil {
+                try AssistantStore.deleteRecord(record, in: context)
+                deletedCount += 1
+            }
+            for record in memories where record.modelContext != nil {
+                try AssistantStore.deleteRecord(record, in: context)
+                deletedCount += 1
+            }
+            selectedRecordIDs.removeAll()
+            selectedDocIDs.removeAll()
+            isSelecting = false
+            notice = deletedCount == 1 ? "Deleted 1 item." : "Deleted \(deletedCount) items."
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }
 

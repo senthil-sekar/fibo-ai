@@ -49,7 +49,7 @@ enum DocumentCapture {
                             kCGImageSourceThumbnailMaxPixelSize: 2400,
                         ] as CFDictionary)
                 else { throw AssistantError.unsupported }
-                return try recognize(image)
+                return try analyzeImage(image)
             }
             if mimeType.hasPrefix("text/") {
                 guard let text = String(data: data, encoding: .utf8) else {
@@ -68,8 +68,71 @@ enum DocumentCapture {
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(
             separator: "\n")
     }
+
+    /// Combines on-device OCR with Apple Vision scene/object classification and face detection
+    /// so attached photos can be discussed even when they contain little or no readable text.
+    /// Each Vision request runs independently so a missing Espresso/ANE context (e.g. Simulator
+    /// or low-RAM conditions) never blocks text recognition or image metadata extraction.
+    private static func analyzeImage(_ image: CGImage) throws -> String {
+        let recognizedText = ((try? recognize(image)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var visualLabels: [String] = []
+        do {
+            let classifyRequest = VNClassifyImageRequest()
+            try VNImageRequestHandler(cgImage: image).perform([classifyRequest])
+            visualLabels = (classifyRequest.results ?? [])
+                .filter { $0.confidence >= 0.25 }
+                .prefix(10)
+                .map { obs in
+                    let label = obs.identifier.replacingOccurrences(of: "_", with: " ")
+                    let pct = Int((obs.confidence * 100).rounded())
+                    return "\(label) (\(pct)%)"
+                }
+        } catch {
+            // Optional visual classification unavailable in this runtime; keep OCR + metadata.
+        }
+
+        var faceCount = 0
+        do {
+            let faceRequest = VNDetectFaceRectanglesRequest()
+            try VNImageRequestHandler(cgImage: image).perform([faceRequest])
+            faceCount = faceRequest.results?.count ?? 0
+        } catch {
+            // Optional face detection unavailable in this runtime; keep OCR + metadata.
+        }
+
+        let width = image.width
+        let height = image.height
+        let orientation = width == height ? "square" : (width > height ? "landscape" : "portrait")
+
+        var sections: [String] = []
+        if !recognizedText.isEmpty {
+            sections.append(recognizedText)
+        }
+        var visualLines: [String] = ["[On-device visual analysis]"]
+        visualLines.append("Image layout: \(width)x\(height) (\(orientation))")
+        if !visualLabels.isEmpty {
+            visualLines.append("Detected scenes and objects: \(visualLabels.joined(separator: ", "))")
+        }
+        if faceCount > 0 {
+            visualLines.append("Faces detected: \(faceCount)")
+        }
+        if recognizedText.isEmpty {
+            visualLines.append("Text found in image: none")
+        }
+        if !visualLabels.isEmpty || faceCount > 0 || recognizedText.isEmpty {
+            sections.append(visualLines.joined(separator: "\n"))
+        }
+        return sections.joined(separator: "\n\n")
+    }
     @MainActor
     static func importFile(_ url: URL, in context: ModelContext) async throws -> DriveDocument {
+        try await importFileWithStatus(url, in: context).document
+    }
+
+    @MainActor
+    static func importFileWithStatus(_ url: URL, in context: ModelContext) async throws -> (document: DriveDocument, isDuplicate: Bool) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
@@ -79,21 +142,30 @@ enum DocumentCapture {
             type?.preferredMIMEType
             ?? (url.pathExtension == "md" ? "text/markdown" : "application/octet-stream")
         let data = try Data(contentsOf: url)
-        return try await store(data: data, name: url.lastPathComponent, mimeType: mime, in: context)
+        return try await storeWithStatus(data: data, name: url.lastPathComponent, mimeType: mime, in: context)
     }
     @MainActor
     static func store(data: Data, name: String, mimeType: String, in context: ModelContext)
         async throws -> DriveDocument
     {
+        try await storeWithStatus(data: data, name: name, mimeType: mimeType, in: context).document
+    }
+
+    @MainActor
+    static func storeWithStatus(data: Data, name: String, mimeType: String, in context: ModelContext)
+        async throws -> (document: DriveDocument, isDuplicate: Bool)
+    {
         RAGService.shared.configure(modelContext: context)
+        let id = "local-" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let all = try context.fetch(FetchDescriptor<DriveDocument>())
+        if let existing = all.first(where: { $0.fileId == id }) {
+            return (existing, true)
+        }
         let text = try await extract(data: data, mimeType: mimeType).trimmingCharacters(
             in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             throw mimeType.hasPrefix("image/") ? AssistantError.noImageText : AssistantError.emptyDocument
         }
-        let id = "local-" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        let all = try context.fetch(FetchDescriptor<DriveDocument>())
-        if let existing = all.first(where: { $0.fileId == id }) { return existing }
         let record = DriveDocument(fileId: id, name: name, mimeType: mimeType, size: Int64(data.count))
         record.origin = "Files / capture"
         record.extractedText = text
@@ -109,6 +181,6 @@ enum DocumentCapture {
             record.markIndexed()
         } catch { record.lastError = "Saved locally. Search indexing needs a retry." }
         try context.save()
-        return record
+        return (record, false)
     }
 }

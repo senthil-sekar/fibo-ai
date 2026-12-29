@@ -731,6 +731,8 @@ enum FollowUpAgent {
             #"\b(?:clear\s+cookies|disable\s+tracking|enable\s+ad\s*-?block)\b"#,
             #"\b(?:draft|write|send)\s+(?:a\s+|an\s+)?(?:reply\s+)?(?:email|message|letter|reply|note)\s+to\s+(?:the\s+)?(?:u\.?s\.?\s+|united\s+states\s+|former\s+|current\s+)?(?:president|vice\s+president|prime\s+minister|senator|governor|mayor|chancellor|king|queen|pope)\b"#,
             #"\bcheck\s+saved\s+info\s+for\s+(?:the\s+)?(?:u\.?s\.?\s+)?(?:president|prime\s+minister|governor|mayor|capital|population|weather|news|stock)\b"#,
+            #"\bfile\s+content\s+limitation\b"#,
+            #"\bdocument\s+titled\s+["']?(?:file\s+content\s+limitation|available\s+data|no\s+image\s+details)"#,
         ]
         return !outOfScopePatterns.contains {
             lower.range(of: $0, options: .regularExpression) != nil

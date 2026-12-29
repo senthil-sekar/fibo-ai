@@ -42,13 +42,6 @@ struct ChatView: View {
     @StateObject private var textToSpeech = TextToSpeechService.shared
     @FocusState private var isInputFocused: Bool
     @State private var isMacInputFocused = false
-    @State private var showingTabMenu = false
-
-    private var tuckComposerToBottom: Bool {
-        !isInputFocused
-            && !isMacInputFocused
-            && !ProcessInfo.processInfo.isiOSAppOnMac
-    }
     @State private var showingVoicePermissionAlert = false
     @State private var isStartingVoiceInput = false
     @State private var voiceDraftPrefix: String?
@@ -261,8 +254,6 @@ struct ChatView: View {
             .navigationTitle("Fibo")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
-            .toolbar(.hidden, for: .tabBar)
-            .toolbarBackground(.hidden, for: .tabBar)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: showingChatDrawer)
             .onAppear { isChatVisible = true; ragService.refreshReadiness(); restoreConversation(); consumePendingChatPrompt() }
             .onChange(of: appState.pendingChatPrompt) { _, _ in
@@ -355,24 +346,11 @@ struct ChatView: View {
         .background(chatBackground)
         .simultaneousGesture(TapGesture().onEnded { showNavigation() })
         .overlay(alignment: .top) { topHeaderOverlay }
-        .overlay {
-            if showingTabMenu && !showingChatDrawer {
-                Color.black.opacity(0.18)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.86)) {
-                            showingTabMenu = false
-                        }
-                    }
-                    .transition(.opacity)
-            }
-        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             floatingBottomDock
                 .opacity(showingChatDrawer ? 0 : 1)
                 .allowsHitTesting(!showingChatDrawer)
         }
-        .ignoresSafeArea(.container, edges: tuckComposerToBottom ? .bottom : [])
     }
 
     @ViewBuilder
@@ -402,11 +380,6 @@ struct ChatView: View {
     private func showNavigation() {
         isInputFocused = false
         isMacInputFocused = false
-        if showingTabMenu {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88)) {
-                showingTabMenu = false
-            }
-        }
     }
 
     private func handleRecallInvalidated() {
@@ -479,52 +452,6 @@ struct ChatView: View {
         .background(.clear)
     }
 
-    private var verticalTabMenu: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(AppState.Tab.allCases, id: \.self) { tab in
-                let isSelected = appState.selectedTab == tab
-                Button {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88)) {
-                        showingTabMenu = false
-                    }
-                    appState.selectedTab = tab
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: tab.icon)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isSelected ? palette.accent : .secondary)
-                            .frame(width: 22)
-                        Text(tab.rawValue)
-                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                            .foregroundStyle(.primary)
-                        Spacer(minLength: 16)
-                        if isSelected {
-                            Image(systemName: "checkmark")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(palette.accent)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(
-                        isSelected ? palette.accent.opacity(0.14) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 12)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("ChatTabMenu-\(tab.rawValue)")
-            }
-        }
-        .padding(8)
-        .frame(width: 190, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6))
-        .shadow(color: .black.opacity(0.24), radius: 14, x: 0, y: 6)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("ChatVerticalTabMenu")
-    }
-
     private var sidebarButton: some View {
         Button {
             showNavigation()
@@ -548,18 +475,6 @@ struct ChatView: View {
 
     private var floatingBottomDock: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if showingTabMenu && !showingChatDrawer {
-                verticalTabMenu
-                    .padding(.leading, 12)
-                    .padding(.bottom, 4)
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .move(edge: .bottom)
-                                .combined(with: .scale(scale: 0.88, anchor: .bottomLeading))
-                                .combined(with: .opacity)
-                    )
-            }
             if let draftConflict = ConflictRadarService.checkDraft(
                 inputText,
                 activeConversationID: currentConversation?.id,
@@ -821,13 +736,7 @@ struct ChatView: View {
     }
 
     private func updateNavigation(towardLatest: Bool) {
-        if towardLatest {
-            if showingTabMenu {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88)) {
-                    showingTabMenu = false
-                }
-            }
-        }
+        _ = towardLatest
     }
 
     private func scrollToLatestReply(using proxy: ScrollViewProxy, animated: Bool = false) {
@@ -1033,27 +942,52 @@ struct ChatView: View {
     // MARK: - Input Bar
     private var inputBarView: some View {
         VStack(spacing: 6) {
-            if isImportingAttachments { ProgressView("Reading attachments on this device…").padding(8) }
+            if isImportingAttachments {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Reading attachments on this device…")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                .padding(.horizontal, 12)
+            }
             if !attachments.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(attachments) { document in
-                            HStack(spacing: 6) {
-                                Label(document.name, systemImage: "doc.fill").lineLimit(1)
-                                Button { attachments.removeAll { $0.fileId == document.fileId } } label: { Image(systemName: "xmark.circle.fill") }
+                VStack(alignment: .leading, spacing: 6) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(attachments) { document in
+                                HStack(spacing: 6) {
+                                    Label(document.name, systemImage: document.iconName).lineLimit(1)
+                                    Button { attachments.removeAll { $0.fileId == document.fileId } } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                    }
                                     .accessibilityLabel("Remove attachment \(document.name)")
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.accent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                                .overlay(Capsule().strokeBorder(palette.accent.opacity(0.28), lineWidth: 0.8))
                             }
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.accent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(palette.accent.opacity(0.11), in: Capsule())
                         }
                     }
-                    .padding(.horizontal, 16)
+                    Text("Files stay attached until removed and are saved in Library. Photos use on-device visual tags and text recognition; long files use excerpts.")
+                        .font(.caption2)
+                        .foregroundStyle(.primary.opacity(0.75))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Files stay attached until removed and are saved in Library. Images use text recognition; long files use excerpts.")
-                    .font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 16)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6))
+                .shadow(color: .black.opacity(0.08), radius: 8, x: 0, y: 2)
+                .padding(.horizontal, 12)
             }
             if speechRecognition.isRecording {
                 Text("Listening · \(inputText.count) characters kept in your draft")
@@ -1061,27 +995,6 @@ struct ChatView: View {
             }
 
             HStack(alignment: .bottom, spacing: 8) {
-                Button {
-                    isInputFocused = false
-                    isMacInputFocused = false
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84)) {
-                        showingTabMenu.toggle()
-                    }
-                } label: {
-                    Image(systemName: showingTabMenu ? "xmark" : "line.3.horizontal")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(palette.accent)
-                        .frame(width: 36, height: 36)
-                        .background(
-                            showingTabMenu ? palette.accent.opacity(0.22) : palette.accent.opacity(0.12),
-                            in: Circle()
-                        )
-                        .contentShape(Rectangle().inset(by: -4))
-                }
-                .accessibilityLabel(showingTabMenu ? "Close menu" : "Show tabs")
-                .accessibilityHint("Open AI Chat, Today, and Library")
-                .accessibilityIdentifier("ChatTabMenuButton")
-
                 Menu {
                     Button("Choose files", systemImage: "folder") { showingFileImporter = true }
                         .disabled(attachments.count >= 4)
@@ -1155,7 +1068,7 @@ struct ChatView: View {
             .padding(8)
             .modifier(FluidGlassModifier(shape: RoundedRectangle(cornerRadius: 26)))
             .padding(.horizontal, 12)
-            .padding(.bottom, tuckComposerToBottom ? 12 : 8)
+            .padding(.bottom, 6)
             .padding(.top, 4)
         }
         .alert("Microphone Access Required", isPresented: $showingVoicePermissionAlert) {

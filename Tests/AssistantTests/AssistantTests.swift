@@ -308,21 +308,85 @@ final class AssistantTests: XCTestCase {
         let c = db.mainContext
         RAGService.shared.configure(modelContext: c)
         let data = Data("A unique capture fixture".utf8)
-        let one = try await DocumentCapture.store(
+        let one = try await DocumentCapture.storeWithStatus(
             data: data, name: "First", mimeType: "text/plain", in: c)
-        let two = try await DocumentCapture.store(
+        let two = try await DocumentCapture.storeWithStatus(
             data: data, name: "Second", mimeType: "text/plain", in: c)
-        XCTAssertEqual(one.id, two.id)
+        XCTAssertFalse(one.isDuplicate)
+        XCTAssertTrue(two.isDuplicate)
+        XCTAssertEqual(one.document.id, two.document.id)
         do {
             _ = try await DocumentCapture.store(
                 data: Data("   ".utf8), name: "Empty", mimeType: "text/plain", in: c)
             XCTFail("Empty capture")
         } catch {}
         XCTAssertEqual(try c.fetch(FetchDescriptor<DriveDocument>()).count, 1)
-        if let name = one.localOriginalName {
+        if let name = one.document.localOriginalName {
             try? FileManager.default.removeItem(
                 at: DataProtection.sourceDirectory.appendingPathComponent(name))
         }
+    }
+    func testPhotoWithoutTextExtractsVisualAnalysisMetadata() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 300), format: format).image { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 150))
+            UIColor.systemGreen.setFill()
+            ctx.fill(CGRect(x: 0, y: 150, width: 400, height: 150))
+        }
+        let analysis = try await DocumentCapture.extract(data: photo.pngData()!, mimeType: "image/png")
+        XCTAssertTrue(analysis.contains("[On-device visual analysis]"))
+        XCTAssertTrue(analysis.contains("400x300 (landscape)"))
+        XCTAssertFalse(FollowUpAgent.isInAppAction("Can you find the photo description in the document titled \"File Content Limitation\"?"))
+    }
+
+    func testLibrarySearchMatchesFuzzyNamesSynonymsAndSemanticScores() {
+        let exactFile = LibrarySearch.match(
+            query: "date of birth",
+            title: "date_of_birth.pdf",
+            content: "Scan",
+            sourceID: "doc-1")
+        XCTAssertEqual(exactFile?.reason, .name)
+
+        let dobContent = LibrarySearch.match(
+            query: "date of birth",
+            title: "IMG_0051.jpg",
+            content: "Passport holder DOB 05/12/1960",
+            sourceID: "doc-2")
+        XCTAssertEqual(dobContent?.reason, .related)
+
+        let birthdateContent = LibrarySearch.match(
+            query: "date of birth",
+            title: "scan.pdf",
+            content: "Recorded birthdate is May 12",
+            sourceID: "doc-3")
+        XCTAssertEqual(birthdateContent?.reason, .related)
+
+        let typoMatch = LibrarySearch.match(
+            query: "brithday",
+            title: "Mom Birthday.pdf",
+            content: "Family note",
+            sourceID: "doc-4")
+        XCTAssertEqual(typoMatch?.reason, .fuzzy)
+
+        let semanticMatch = LibrarySearch.match(
+            query: "date of birth",
+            title: "family_profile.txt",
+            content: "Born in May 1960",
+            sourceID: "doc-5",
+            semanticScore: 0.72)
+        XCTAssertNotNil(semanticMatch)
+
+        let unrelated = LibrarySearch.match(
+            query: "date of birth",
+            title: "quarterly_roadmap.txt",
+            content: "Ship v2 milestones in Q4",
+            sourceID: "doc-6")
+        XCTAssertNil(unrelated)
+
+        // Normalized filename match outranks content-only synonym match.
+        XCTAssertGreaterThan(exactFile?.score ?? 0, dobContent?.score ?? 0)
     }
     func testDocumentOCRAndPDFText() async throws {
         let image = UIGraphicsImageRenderer(size: CGSize(width: 1000, height: 240)).image { ctx in

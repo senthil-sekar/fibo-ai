@@ -339,6 +339,8 @@ struct OnboardingView: View {
     @Environment(\.fiboPalette) private var palette
     @AppStorage(FiboAvatarStyle.storageKey) private var avatarStyleRaw = FiboAvatarStyle.defaultStyle.rawValue
     @AppStorage(FiboPalette.storageKey) private var storedPalette = FiboPalette.defaultPalette
+    @AppStorage(FiboAppearance.storageKey) private var appearance = FiboAppearance.system
+    @AppStorage(FiboTextSize.storageKey) private var textSize = FiboTextSize.medium
     @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocal = PrivacyPolicy.strictLocalDefault
     @AppStorage(LLMService.backendKey) private var selectedBackendRaw = AIBackend.appleIntelligence.rawValue
     @StateObject private var rag = RAGService.shared
@@ -725,6 +727,68 @@ struct OnboardingView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Appearance")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 2)
+
+                    setupDisplayPicker(
+                        title: "Appearance",
+                        icon: "circle.lefthalf.filled",
+                        value: appearance.rawValue.capitalized,
+                        id: "SetupAppearance"
+                    ) {
+                        ForEach(FiboAppearance.allCases, id: \.self) { option in
+                            Button {
+                                appearance = option
+                            } label: {
+                                HStack {
+                                    Text(option.rawValue.capitalized)
+                                    if appearance == option { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    }
+
+                    setupDisplayPicker(
+                        title: "Text size",
+                        icon: "textformat.size",
+                        value: textSize.title,
+                        id: "SetupTextSize"
+                    ) {
+                        ForEach(FiboTextSize.allCases, id: \.self) { option in
+                            Button {
+                                textSize = option
+                            } label: {
+                                HStack {
+                                    Text(option.title)
+                                    if textSize == option { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    }
+
+                    setupDisplayPicker(
+                        title: "Color palette",
+                        icon: "paintpalette.fill",
+                        value: storedPalette.title,
+                        dotColor: storedPalette.accent,
+                        id: "SetupColorPalette"
+                    ) {
+                        ForEach(FiboPalette.allCases) { option in
+                            Button {
+                                storedPalette = option
+                            } label: {
+                                HStack {
+                                    Text(option.title)
+                                    if storedPalette == option { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
         case .modelSetup:
@@ -909,6 +973,52 @@ struct OnboardingView: View {
                 ? "Strict Local is ON — turn it off on the next step to use OpenAI, Anthropic, Gemini, or OpenRouter keys."
                 : "Bring your own key for OpenAI, Anthropic, Gemini, OpenRouter, or a custom OpenAI-compatible URL."
         }
+    }
+
+    private func setupDisplayPicker<Content: View>(
+        title: String,
+        icon: String,
+        value: String,
+        dotColor: Color? = nil,
+        id: String,
+        @ViewBuilder menuContent: () -> Content
+    ) -> some View {
+        Menu {
+            menuContent()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .frame(width: 34, height: 34)
+                    .background(palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(value)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if let dotColor {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 12, height: 12)
+                }
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
+        .accessibilityIdentifier(id)
     }
 
     private func guideCard(icon: String, title: String, detail: String) -> some View {

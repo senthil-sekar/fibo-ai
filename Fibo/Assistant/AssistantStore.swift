@@ -297,7 +297,7 @@ enum AssistantError: LocalizedError {
         case .unsupported:
             return "Use a readable PDF, Word (.docx or Word 97–2003 .doc), RTF, text, Markdown, CSV, or image file. Encrypted, malformed, and older unsupported formats cannot be imported."
         case .emptyDocument: return "No readable text was found. Your existing copy was kept."
-        case .noImageText: return "No text was found in this image. This chat currently reads image text; it cannot describe photos or objects."
+        case .noImageText: return "No text or visual details could be extracted from this image on-device."
         case .tooLarge:
             return "This file is too large. Import files up to 25 MB and PDFs up to 100 pages."
         case .invalidArchive: return "This is not a supported Fibo backup. Nothing was imported."
