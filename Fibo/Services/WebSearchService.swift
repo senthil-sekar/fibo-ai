@@ -247,10 +247,12 @@ enum WebSearchService {
     private static func incumbent(in text: String, office: String) -> (name: String, excerpt: String)? {
         let role = NSRegularExpression.escapedPattern(for: office)
         let name = #"(\p{Lu}[\p{L}’'-]+(?: \p{Lu}[\p{L}’'-]+){0,5})"#
+        let ordinal = #"(?:\d+(?:st|nd|rd|th)\s+and\s+)?"#
         let patterns = [
             #"(?i:\b(?:current|incumbent) \#(role) is )\#(name)\b"#,
-            #"\b\#(name)(?i:(?:, who)? is (?:the )?(?:current|incumbent) \#(role)(?=[.,;:]|$| since | serving ))"#,
-            #"\b\#(name)(?i: (?:has been serving as|has served as|has been) (?:the )?\#(role) since \d+)"#,
+            #"(?i:\bcurrent officeholder is )\#(name)\b"#,
+            #"\b\#(name)(?i:(?:, who)? (?:is|has served as|has been serving as|has been) (?:the )?\#(ordinal)(?:current|incumbent) \#(role)(?=[.,;:]|$| since | serving ))"#,
+            #"\b\#(name)(?i: (?:has been serving as|has served as|has been) (?:the )?(?:\d+(?:st|nd|rd|th) )?\#(role) since \d+)"#,
         ]
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern),

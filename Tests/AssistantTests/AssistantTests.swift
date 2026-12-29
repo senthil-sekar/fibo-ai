@@ -1154,20 +1154,28 @@ final class AssistantTests: XCTestCase {
             let body: String
             switch url.lastPathComponent {
             case "files":
-                XCTAssertTrue(queryItems.contains { $0.name == "q" && $0.value?.contains(#"fullText contains 'O\'Brien'"#) == true })
-                body = """
-                    {"files":[{"id":"a","name":"Roadmap","mimeType":"application/vnd.google-apps.document"},
-                    {"id":"b","name":"Notes.txt","mimeType":"text/plain"},
-                    {"id":"excluded","name":"Old copy","mimeType":"text/plain"},
-                    {"id":"x","name":"Diagram","mimeType":"application/octet-stream"},
-                    {"id":"extra","name":"Not fetched","mimeType":"text/plain"}]}
-                    """
+                let q = queryItems.first(where: { $0.name == "q" })?.value ?? ""
+                if q.contains("mimeType = 'application/vnd.google-apps.folder'") {
+                    body = #"{"files":[]}"#
+                } else {
+                    XCTAssertTrue(q.contains(#"fullText contains 'O\'Brien'"#))
+                    body = """
+                        {"files":[{"id":"a","name":"Roadmap","mimeType":"application/vnd.google-apps.document"},
+                        {"id":"b","name":"Notes.txt","mimeType":"text/plain"},
+                        {"id":"excluded","name":"Old copy","mimeType":"text/plain"},
+                        {"id":"x","name":"Diagram","mimeType":"application/octet-stream"},
+                        {"id":"extra","name":"Not fetched","mimeType":"text/plain"}]}
+                        """
+                }
             case "export":
                 XCTAssertTrue(queryItems.contains { $0.name == "mimeType" && $0.value == "text/plain" })
                 body = "Private roadmap"
             case "b":
                 XCTAssertTrue(queryItems.contains { $0.name == "alt" && $0.value == "media" })
                 body = "Private notes"
+            case "extra":
+                XCTAssertTrue(queryItems.contains { $0.name == "alt" && $0.value == "media" })
+                body = "Extra notes"
             default:
                 XCTFail("Only matching readable files should be requested")
                 body = ""
@@ -1181,8 +1189,8 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(paths.isEmpty)
         UserDefaults.standard.set(false, forKey: "strictLocalMode")
         let matches = try await DriveService.fetchMatchingFiles(query, excluding: ["excluded"], transport: transport)
-        XCTAssertEqual(paths, ["/drive/v3/files", "/drive/v3/files/a/export", "/drive/v3/files/b"])
-        XCTAssertEqual(matches.map(\.id), ["a", "b", "x"])
+        XCTAssertEqual(paths, ["/drive/v3/files", "/drive/v3/files", "/drive/v3/files/a/export", "/drive/v3/files/b", "/drive/v3/files/extra"])
+        XCTAssertEqual(matches.map(\.id), ["a", "b", "x", "extra"])
         XCTAssertEqual(matches.prefix(2).map(\.text), ["Private roadmap", "Private notes"])
         XCTAssertTrue(try database.mainContext.fetch(FetchDescriptor<DriveDocument>()).isEmpty)
         XCTAssertEqual(LocalVectorStore.shared.documentCount, indexCount)
@@ -1414,12 +1422,24 @@ final class AssistantTests: XCTestCase {
 
         XCTAssertFalse(FollowUpAgent.isInAppAction("Switch to DuckDuckGo as your default search engine"))
         XCTAssertFalse(FollowUpAgent.isInAppAction("Review DuckDuckGo's privacy policy to understand how they handle user data"))
+        XCTAssertFalse(FollowUpAgent.isInAppAction("Draft a reply email to U.S. president Donald Trump about the bilateral meeting"))
+        XCTAssertFalse(FollowUpAgent.isInAppAction("Check saved info for the president of the United States"))
         XCTAssertTrue(FollowUpAgent.isInAppAction("Set a reminder tomorrow at 9 AM to pay the electric bill"))
         let scoped = FollowUpAgent.groundedSuggestions(
             from: "ACT: Switch to DuckDuckGo as your default search engine\nACT: Review DuckDuckGo's privacy policy to understand how they handle user data\nASK: How does DuckDuckGo handle tracking?",
             question: "What is the difference between DuckDuckGo and Google Search?",
             answer: "DuckDuckGo focuses on privacy and avoids tracking compared to Google Search.")
         XCTAssertTrue(scoped.allSatisfy { !$0.isAction })
+        let publicWebScoped = FollowUpAgent.displayActions(
+            saved: [
+                "ACT: Set a reminder to follow the bilateral meeting",
+                "ASK: What did President Donald Trump discuss at the bilateral meeting?",
+            ],
+            question: "Latest news on the U.S. president",
+            answer: "President Donald Trump attended the bilateral meeting.\nNext steps:\n- Contact the press office.\n\n**Web sources**\n- [News](https://example.com)",
+            isPublicWebReply: true)
+        XCTAssertTrue(publicWebScoped.allSatisfy { !$0.isAction })
+        XCTAssertFalse(publicWebScoped.isEmpty)
 
         XCTAssertEqual(FollowUpAgent.lookupTerms(from: "Add the new appointment to the calendar for Edward Cowen, MD"), ["Edward", "Cowen"])
         XCTAssertEqual(FollowUpAgent.lookupTerms(from: "Check the updated shipment information"), ["shipment"])
@@ -1983,6 +2003,29 @@ final class AssistantTests: XCTestCase {
         XCTAssertThrowsError(try WebSearchService.decodeTavily(Data(#"{"results":[]}"#.utf8)))
         XCTAssertThrowsError(try WebSearchService.decodeWikipedia(Data(#"{"query":{"pages":{}}}"#.utf8)))
         XCTAssertThrowsError(try WebSearchService.decodeDuckDuckGo(Data(#"{"AbstractText":"","RelatedTopics":[]}"#.utf8)))
+
+        let indiaWiki = Data(#"""
+        {"query":{"pages":{"1":{"title":"Droupadi Murmu","index":1,"fullurl":"https://en.wikipedia.org/wiki/Droupadi_Murmu","extract":"Droupadi Murmu has served as the 15th and current president of India since 25 July 2022."}}}}
+        """#.utf8)
+        let indiaHit = try WebSearchService.decodeWikipedia(indiaWiki, office: "president of india")
+        XCTAssertEqual(indiaHit.first?.title, "Droupadi Murmu")
+
+        let usWiki = Data(#"""
+        {"query":{"pages":{"1":{"title":"Donald Trump","index":1,"fullurl":"https://en.wikipedia.org/wiki/Donald_Trump","extract":"Donald Trump is the 47th and current president of the United States."}}}}
+        """#.utf8)
+        let usHit = try WebSearchService.decodeWikipedia(usWiki, office: "president of the united states")
+        XCTAssertEqual(usHit.first?.title, "Donald Trump")
+
+        let currentOfficeholderWiki = Data(#"""
+        {"query":{"pages":{"1":{"title":"President of Exampleland","index":1,"fullurl":"https://en.wikipedia.org/wiki/President_of_Exampleland","extract":"The current officeholder is Maya Lin."}}}}
+        """#.utf8)
+        let officeholderHit = try WebSearchService.decodeWikipedia(currentOfficeholderWiki, office: "president of exampleland")
+        XCTAssertTrue(officeholderHit.first?.snippet.contains("Maya Lin") == true)
+
+        let historicalWiki = Data(#"""
+        {"query":{"pages":{"1":{"title":"Zakir Husain","index":1,"fullurl":"https://en.wikipedia.org/wiki/Zakir_Husain","extract":"Zakir Husain served as the 3rd president of India from 1967 until his death in 1969."}}}}
+        """#.utf8)
+        XCTAssertThrowsError(try WebSearchService.decodeWikipedia(historicalWiki, office: "president of india"))
         do {
             _ = try await WebSearchService.search(query: "latest NASA news", key: "tvly-test", transport: { request in
                 (Data(), HTTPURLResponse(url: request.url!, statusCode: 429, httpVersion: nil, headerFields: nil)!)
@@ -2671,14 +2714,18 @@ final class AssistantTests: XCTestCase {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             let body: String
             if url.lastPathComponent == "files" {
-                listCalls += 1
                 let q = items.first(where: { $0.name == "q" })?.value ?? ""
-                if listCalls == 1 {
-                    XCTAssertTrue(q.contains(" or "))
+                if q.contains("mimeType = 'application/vnd.google-apps.folder'") {
                     body = #"{"files":[]}"#
                 } else {
-                    XCTAssertFalse(q.contains("birthday"))
-                    body = #"{"files":[{"id":"chat","name":"WhatsApp Chat.txt","mimeType":"text/plain"},{"id":"mompdf","name":"Mom Passport.pdf","mimeType":"application/pdf"}]}"#
+                    listCalls += 1
+                    if listCalls == 1 {
+                        XCTAssertTrue(q.contains(" or "))
+                        body = #"{"files":[]}"#
+                    } else {
+                        XCTAssertFalse(q.contains("birthday"))
+                        body = #"{"files":[{"id":"chat","name":"WhatsApp Chat.txt","mimeType":"text/plain"},{"id":"mompdf","name":"Mom Passport.pdf","mimeType":"application/pdf"}]}"#
+                    }
                 }
             } else {
                 downloadedIDs.append(url.lastPathComponent)
@@ -2691,6 +2738,35 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(listCalls, 2)
         XCTAssertEqual(downloadedIDs.first, "mompdf")
         XCTAssertEqual(results.map(\.id), ["mompdf", "chat"])
+    }
+
+    func testDriveSearchPrioritizesSubjectMatchedFolderAndRecordsFolderName() async throws {
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        defer { UserDefaults.standard.set(true, forKey: "strictLocalMode") }
+
+        let query = try XCTUnwrap(DriveReadRequest("What is my moms birthday? Search for her doc in my Google Drive"))
+        let transport: (URLRequest) async throws -> (Data, URLResponse) = { request in
+            let url = try XCTUnwrap(request.url)
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let body: String
+            if url.lastPathComponent == "files" {
+                let q = items.first(where: { $0.name == "q" })?.value ?? ""
+                if q.contains("mimeType = 'application/vnd.google-apps.folder'") {
+                    body = #"{"files":[{"id":"folder_mom","name":"Mom","mimeType":"application/vnd.google-apps.folder"}]}"#
+                } else if q.contains("'folder_mom' in parents") {
+                    body = #"{"files":[{"id":"mom_doc","name":"IMG_001.pdf","mimeType":"application/pdf","parents":["folder_mom"]}]}"#
+                } else {
+                    body = #"{"files":[{"id":"resume","name":"Senthil_Sekar_Resume.pdf","mimeType":"application/pdf"},{"id":"dl","name":"US_Driving_License.pdf","mimeType":"application/pdf"}]}"#
+                }
+            } else {
+                body = url.lastPathComponent == "mom_doc" ? "Mom Passport DOB 1960-05-12" : "Owner DOB 1985-11-19"
+            }
+            return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+
+        let results = try await DriveService.fetchMatchingFiles(query, transport: transport)
+        XCTAssertEqual(results.first?.id, "mom_doc")
+        XCTAssertEqual(results.first?.folderName, "Mom")
     }
 
     func testEmailCleaningStripsStyleBlocksAndHiddenCharacters() {

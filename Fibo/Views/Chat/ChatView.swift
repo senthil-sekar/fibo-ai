@@ -937,9 +937,11 @@ struct ChatView: View {
         let recent = messages.dropLast(2).suffix(4)
             .filter { !$0.isDetachedFromStore }
             .map { (role: $0.role, content: $0.content) }
+        let isPublicWebReply = reply.content.contains("\n\n**Web sources**\n")
         let suggestions = await AssistantOrchestrator.suggestFollowUps(
             question: question, answer: answer, modelPath: modelPath, recent: recent,
-            canRetry: canRetryConnectorReply(reply))
+            canRetry: canRetryConnectorReply(reply),
+            isPublicWebReply: isPublicWebReply)
         guard !Task.isCancelled, revision == AssistantStore.recallRevision,
               followUpGeneration?.run == run, replyAwaitingFollowUps?.id == id else { return }
         reply.suggestedFollowUps = suggestions.map(\.storedValue)
@@ -955,12 +957,14 @@ struct ChatView: View {
         } else if let starters {
             suggestions = starters.filter { ragService.isReady || ConversationRouter.directReply(for: $0.prompt) != nil }
         } else {
+            let isPublicWeb = message.content.contains("\n\n**Web sources**\n")
             let answer = message.content.components(separatedBy: "\n\n**Web sources**\n").first ?? message.content
             suggestions = FollowUpAgent.displayActions(
                 saved: message.suggestedFollowUps,
                 question: previousUserPrompt(before: message) ?? "",
                 answer: answer,
-                canRetry: canRetryConnectorReply(message))
+                canRetry: canRetryConnectorReply(message),
+                isPublicWebReply: isPublicWeb)
         }
 
         let header: String? = {

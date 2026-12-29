@@ -320,22 +320,87 @@ class DriveService: NSObject, ObservableObject {
     ) async throws -> [DriveExcerpt] {
         let api = URL(string: "https://www.googleapis.com/drive/v3/files")!
         let baseClauses = ["trashed = false", "mimeType != 'application/vnd.google-apps.folder'"]
+        let subjectTerms = DriveReadRequest.subjectTerms(from: request.terms)
+
+        func escape(_ term: String) -> String {
+            term.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+        }
+
+        // 1. Search matching folder names first (e.g. "Mom", "Mom's Passport") so family/topic
+        //    folders beat unrelated files whose text merely contains "DOB" or "birth".
+        var folderNamesByID: [String: String] = [:]
+        var folderIDsInOrder: [String] = []
+        var subjectMatchedFolderIDs: Set<String> = []
+        if !request.terms.isEmpty {
+            let folderSearchTerms = subjectTerms.isEmpty ? request.terms : subjectTerms + request.terms.filter { t in
+                !subjectTerms.contains { $0.caseInsensitiveCompare(t) == .orderedSame }
+            }
+            let nameClauses = folderSearchTerms.prefix(6).map { "name contains '\(escape($0))'" }
+            let folderQuery = "trashed = false and mimeType = 'application/vnd.google-apps.folder' and ("
+                + nameClauses.joined(separator: " or ") + ")"
+            if let folderData = try? await fetch(api, query: [
+                URLQueryItem(name: "q", value: folderQuery),
+                URLQueryItem(name: "fields", value: "files(id,name,mimeType)"),
+                URLQueryItem(name: "pageSize", value: "8"),
+            ], transport: transport),
+               let folders = try? JSONDecoder().decode(DriveFilesResponse.self, from: folderData).files {
+                let loweredSubjects = subjectTerms.map { $0.lowercased() }
+                for folder in folders where !excludedIDs.contains(folder.id) {
+                    if folderNamesByID[folder.id] == nil {
+                        folderIDsInOrder.append(folder.id)
+                    }
+                    folderNamesByID[folder.id] = folder.name
+                    let fname = folder.name.lowercased()
+                    if loweredSubjects.contains(where: { fname.contains($0) }) {
+                        subjectMatchedFolderIDs.insert(folder.id)
+                    }
+                }
+            }
+        }
+
+        // 2. Fetch non-trashed files inside matched folders (prioritizing subject-matched folders).
+        var seenMatchIDs: Set<String> = []
+        var matches: [DriveFile] = []
+        let orderedFolderIDs = folderIDsInOrder.enumerated().sorted { lhs, rhs in
+            let lSub = subjectMatchedFolderIDs.contains(lhs.element) ? 1 : 0
+            let rSub = subjectMatchedFolderIDs.contains(rhs.element) ? 1 : 0
+            return lSub == rSub ? lhs.offset < rhs.offset : lSub > rSub
+        }.map(\.element).prefix(4)
+        for folderID in orderedFolderIDs {
+            let inFolderQuery = "'\(escape(folderID))' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'"
+            if let childData = try? await fetch(api, query: [
+                URLQueryItem(name: "q", value: inFolderQuery),
+                URLQueryItem(name: "fields", value: "files(id,name,mimeType,size,modifiedTime,parents)"),
+                URLQueryItem(name: "pageSize", value: "8"),
+                URLQueryItem(name: "orderBy", value: "modifiedTime desc"),
+            ], transport: transport),
+               let children = try? JSONDecoder().decode(DriveFilesResponse.self, from: childData).files {
+                for child in children where !excludedIDs.contains(child.id) && seenMatchIDs.insert(child.id).inserted {
+                    matches.append(child)
+                }
+            }
+        }
+
+        // 3. Direct file search across names & fullText.
         var clauses = baseClauses
         if !request.terms.isEmpty {
             let termClauses = request.terms.map { term in
-                let escaped = term.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+                let escaped = escape(term)
                 return "(name contains '\(escaped)' or fullText contains '\(escaped)')"
             }
             clauses.append(termClauses.count == 1 ? termClauses[0] : "(" + termClauses.joined(separator: " or ") + ")")
         }
         let list = try await fetch(api, query: [
             URLQueryItem(name: "q", value: clauses.joined(separator: " and ")),
-            URLQueryItem(name: "fields", value: "files(id,name,mimeType,size,modifiedTime)"),
+            URLQueryItem(name: "fields", value: "files(id,name,mimeType,size,modifiedTime,parents)"),
             URLQueryItem(name: "pageSize", value: "16"),
             URLQueryItem(name: "orderBy", value: "modifiedTime desc"),
         ], transport: transport)
-        var matches = (try JSONDecoder().decode(DriveFilesResponse.self, from: list).files ?? [])
+        let directFiles = (try JSONDecoder().decode(DriveFilesResponse.self, from: list).files ?? [])
             .filter { !excludedIDs.contains($0.id) }
+        for file in directFiles where seenMatchIDs.insert(file.id).inserted {
+            matches.append(file)
+        }
 
         // Scanned PDFs/images often lack Drive server-side fullText matches; fall back to recent readable files.
         var usedFallback = false
@@ -343,7 +408,7 @@ class DriveService: NSObject, ObservableObject {
             usedFallback = true
             let recentList = try await fetch(api, query: [
                 URLQueryItem(name: "q", value: baseClauses.joined(separator: " and ")),
-                URLQueryItem(name: "fields", value: "files(id,name,mimeType,size,modifiedTime)"),
+                URLQueryItem(name: "fields", value: "files(id,name,mimeType,size,modifiedTime,parents)"),
                 URLQueryItem(name: "pageSize", value: "12"),
                 URLQueryItem(name: "orderBy", value: "modifiedTime desc"),
             ], transport: transport)
@@ -351,12 +416,18 @@ class DriveService: NSObject, ObservableObject {
                 .filter { !excludedIDs.contains($0.id) && DriveFormats.readingMimeType($0.mimeType) != nil }
         }
 
-        let rankedMatches = rankDriveFiles(matches, terms: request.terms, prioritizeReadable: usedFallback)
+        let rankedMatches = rankDriveFiles(
+            matches,
+            terms: request.terms,
+            subjectTerms: subjectTerms,
+            folderNamesByID: folderNamesByID,
+            subjectMatchedFolderIDs: subjectMatchedFolderIDs,
+            prioritizeReadable: usedFallback)
         let dates = ISO8601DateFormatter()
         dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let datesWithoutFractions = ISO8601DateFormatter()
         var results: [DriveExcerpt] = []
-        let candidateLimit = rankedMatches.prefix(usedFallback ? 5 : 3)
+        let candidateLimit = rankedMatches.prefix(usedFallback ? 5 : 4)
         for file in candidateLimit {
             try Task.checkCancellation()
             var text = "This file matched the search, but its contents could not be read."
@@ -381,9 +452,11 @@ class DriveService: NSObject, ObservableObject {
                     // A matched file can still be cited by name even if it cannot be downloaded or read.
                 }
             }
+            let parentName = file.parents?.compactMap { folderNamesByID[$0] }.first
             results.append(.init(
                 id: file.id, name: file.name, text: text,
-                modifiedAt: file.modifiedTime.flatMap { dates.date(from: $0) ?? datesWithoutFractions.date(from: $0) }))
+                modifiedAt: file.modifiedTime.flatMap { dates.date(from: $0) ?? datesWithoutFractions.date(from: $0) },
+                folderName: parentName))
         }
         try Task.checkCancellation()
         try PrivacyPolicy.requireConnection()
@@ -391,26 +464,48 @@ class DriveService: NSObject, ObservableObject {
     }
 
     private static func rankDriveFiles(
-        _ files: [DriveFile], terms: [String], prioritizeReadable: Bool
+        _ files: [DriveFile],
+        terms: [String],
+        subjectTerms: [String],
+        folderNamesByID: [String: String],
+        subjectMatchedFolderIDs: Set<String>,
+        prioritizeReadable: Bool
     ) -> [DriveFile] {
         guard !terms.isEmpty else { return files }
         let loweredTerms = terms.map { $0.lowercased() }
+        let loweredSubjects = subjectTerms.map { $0.lowercased() }
         return files.enumerated().sorted { lhs, rhs in
-            let lScore = driveMatchScore(lhs.element, terms: loweredTerms, prioritizeReadable: prioritizeReadable)
-            let rScore = driveMatchScore(rhs.element, terms: loweredTerms, prioritizeReadable: prioritizeReadable)
+            let lScore = driveMatchScore(
+                lhs.element, terms: loweredTerms, subjectTerms: loweredSubjects,
+                folderNamesByID: folderNamesByID, subjectMatchedFolderIDs: subjectMatchedFolderIDs,
+                prioritizeReadable: prioritizeReadable)
+            let rScore = driveMatchScore(
+                rhs.element, terms: loweredTerms, subjectTerms: loweredSubjects,
+                folderNamesByID: folderNamesByID, subjectMatchedFolderIDs: subjectMatchedFolderIDs,
+                prioritizeReadable: prioritizeReadable)
             return lScore == rScore ? lhs.offset < rhs.offset : lScore > rScore
         }.map(\.element)
     }
 
     private static func driveMatchScore(
-        _ file: DriveFile, terms: [String], prioritizeReadable: Bool
+        _ file: DriveFile,
+        terms: [String],
+        subjectTerms: [String],
+        folderNamesByID: [String: String],
+        subjectMatchedFolderIDs: Set<String>,
+        prioritizeReadable: Bool
     ) -> Int {
         let name = file.name.lowercased()
+        let parents = file.parents ?? []
+        let subjectFolderBonus = parents.contains(where: { subjectMatchedFolderIDs.contains($0) }) ? 60 : 0
+        let anyFolderBonus = (subjectFolderBonus == 0 && parents.contains(where: { folderNamesByID[$0] != nil })) ? 25 : 0
+        let subjectNameBonus = subjectTerms.filter { name.contains($0) }.count * 30
         let nameHits = terms.filter { name.contains($0) }.count * 10
-        guard prioritizeReadable else { return nameHits }
+        let total = subjectFolderBonus + anyFolderBonus + subjectNameBonus + nameHits
+        guard prioritizeReadable else { return total }
         let readableBonus = DriveFormats.readingMimeType(file.mimeType) != nil ? 2 : 0
         let pdfBonus = file.mimeType.contains("pdf") ? 1 : 0
-        return nameHits + readableBonus + pdfBonus
+        return total + readableBonus + pdfBonus
     }
 
     private static func fetch(
@@ -461,6 +556,7 @@ private struct DriveFile: Decodable {
     let mimeType: String
     let size: String?
     let modifiedTime: String?
+    let parents: [String]?
 }
 
 struct DriveExcerpt {
@@ -468,6 +564,7 @@ struct DriveExcerpt {
     let name: String
     let text: String
     let modifiedAt: Date?
+    var folderName: String? = nil
 }
 
 enum DriveError: LocalizedError {

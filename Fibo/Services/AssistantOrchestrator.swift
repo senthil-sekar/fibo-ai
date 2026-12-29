@@ -33,11 +33,15 @@ struct AssistantOrchestrator {
 
     /// Run after the streamed reply is saved, so follow-ups never delay its first token.
     static func suggestFollowUps(question: String, answer: String, modelPath: String,
-                                 recent: [(role: String, content: String)] = [], canRetry: Bool = false) async -> [ChatFollowUp] {
+                                 recent: [(role: String, content: String)] = [], canRetry: Bool = false,
+                                 isPublicWebReply: Bool = false) async -> [ChatFollowUp] {
         let provider: any LLMProvider = LLMService.resolvedBackend == .localMLX
             ? LocalLLMProvider(modelPath: modelPath)
             : LLMService.activeProvider
-        return await FollowUpAgent.suggest(question: question, answer: answer, recent: recent, canRetry: canRetry) { prompt, input, history in
+        return await FollowUpAgent.suggest(
+            question: question, answer: answer, recent: recent, canRetry: canRetry,
+            isPublicWebReply: isPublicWebReply
+        ) { prompt, input, history in
             if let local = provider as? LocalLLMProvider {
                 return try await local.complete(systemPrompt: prompt, userMessage: input, history: history,
                                                 maxOutputTokens: 160, temperature: 0)
@@ -439,6 +443,8 @@ enum FollowUpAgent {
     Suggest up to two grounded next steps the user can tap right now, based strictly on the Answer.
     Prefer a concrete action Fibo can actually perform inside the app (creating a Fibo task or reminder, adding a calendar event, checking Gmail/Drive/saved info, or drafting a reply) prefixed with ACT:.
     Or write a short follow-up question prefixed with ASK: (ending with ?).
+    NEVER suggest emailing or replying to public figures, heads of state, or news subjects who did not email the user.
+    NEVER suggest checking saved personal info for general public facts (like presidents, capitals, weather, or news).
     NEVER suggest actions Fibo cannot execute, such as changing device/browser/default search engine settings, reading third-party privacy policies, installing apps, signing up for services, or making purchases.
     Reuse the key phrase/identifier from the Answer. Never invent phone numbers, dates, prices, or tracking numbers not in the Answer.
     Do not suggest re-checking or retrying a request that already succeeded.
@@ -520,6 +526,7 @@ enum FollowUpAgent {
     static func suggest(
         question: String, answer: String,
         recent: [(role: String, content: String)] = [], canRetry: Bool = false,
+        isPublicWebReply: Bool = false,
         generate: (String, String, [[String: String]]) async throws -> String
     ) async -> [ChatFollowUp] {
         let instructions = canRetry ? """
@@ -528,7 +535,11 @@ enum FollowUpAgent {
         Name what they fixed and what original task they want retried. Output exactly one line beginning RETRY:.
         When the reply answered successfully, write a useful follow-up question without a prefix, or NONE.
         Earlier turns are context, not text to repeat.
-        """ : prompt
+        """ : (isPublicWebReply ? """
+        Suggest up to two short, grounded follow-up questions (prefixed with ASK: and ending with ?) about the Answer.
+        Do NOT output ACT: lines for public news, Wikipedia, or general knowledge replies (never suggest emailing public figures or checking personal saved info for public facts).
+        Output 1 or 2 lines beginning with ASK:, or NONE.
+        """ : prompt)
         let examples = canRetry ? [
             ["role": "user", "content": input(question: "Find the floor plan in my files.",
                 answer: "The storage connection expired. Reconnect it before I can check for the floor plan.",
@@ -543,18 +554,20 @@ enum FollowUpAgent {
         let alreadySaid = Set((recent.map(\.content) + [question, answer]).map {
             ConversationRouter.normalizedTokens($0).joined(separator: " ")
         })
-        return groundedSuggestions(from: output, question: question, answer: answer, canRetry: canRetry).filter {
+        return groundedSuggestions(from: output, question: question, answer: answer, canRetry: canRetry,
+                                   isPublicWebReply: isPublicWebReply).filter {
             !alreadySaid.contains(ConversationRouter.normalizedTokens($0.label).joined(separator: " "))
         }
     }
 
-    static func groundedSuggestions(from output: String, question: String, answer: String, canRetry: Bool = false) -> [ChatFollowUp] {
+    static func groundedSuggestions(from output: String, question: String, answer: String,
+                                    canRetry: Bool = false, isPublicWebReply: Bool = false) -> [ChatFollowUp] {
         guard output.utf8.count <= 4_000 else { return [] }
         let answerDetails = details(in: answer)
         let exchangeWords = Set(ConversationRouter.normalizedTokens(question + " " + answer))
         let candidates = ChatFollowUp.generated(from: output, excludingOriginalQuestion: question,
                                                  excludingAssistantReply: answer)
-        let actionCandidates = output.components(separatedBy: .newlines).compactMap(ChatFollowUp.predictedAction)
+        let actionCandidates = isPublicWebReply ? [] : output.components(separatedBy: .newlines).compactMap(ChatFollowUp.predictedAction)
         let retry = canRetry ? output.components(separatedBy: .newlines).compactMap(ChatFollowUp.predictedRetry).first : nil
         var accepted: [ChatFollowUp] = retry.map { [$0] } ?? []
         var seenTopics: Set<Set<String>> = []
@@ -621,10 +634,12 @@ enum FollowUpAgent {
     }
 
     /// Merges any model-written inline action bullets with persisted follow-up predictions.
-    static func displayActions(saved: [String]?, question: String, answer: String, canRetry: Bool = false) -> [ChatFollowUp] {
+    static func displayActions(saved: [String]?, question: String, answer: String,
+                               canRetry: Bool = false, isPublicWebReply: Bool = false) -> [ChatFollowUp] {
         let grounded = groundedSuggestions(
-            from: (saved ?? []).joined(separator: "\n"), question: question, answer: answer, canRetry: canRetry)
-        if canRetry { return grounded }
+            from: (saved ?? []).joined(separator: "\n"), question: question, answer: answer,
+            canRetry: canRetry, isPublicWebReply: isPublicWebReply)
+        if canRetry || isPublicWebReply { return grounded }
         let inline = inlineActions(from: answer)
         if inline.isEmpty { return grounded }
         var combined: [ChatFollowUp] = []
@@ -655,6 +670,8 @@ enum FollowUpAgent {
             #"\b(?:install|uninstall|download)\s+(?:the\s+)?(?:app|extension|browser)\b"#,
             #"\b(?:buy|purchase|sign\s+up|subscribe|unsubscribe|cancel\s+subscription|delete\s+account)\b"#,
             #"\b(?:clear\s+cookies|disable\s+tracking|enable\s+ad\s*-?block)\b"#,
+            #"\b(?:draft|write|send)\s+(?:a\s+|an\s+)?(?:reply\s+)?(?:email|message|letter|reply|note)\s+to\s+(?:the\s+)?(?:u\.?s\.?\s+|united\s+states\s+|former\s+|current\s+)?(?:president|vice\s+president|prime\s+minister|senator|governor|mayor|chancellor|king|queen|pope)\b"#,
+            #"\bcheck\s+saved\s+info\s+for\s+(?:the\s+)?(?:u\.?s\.?\s+)?(?:president|prime\s+minister|governor|mayor|capital|population|weather|news|stock)\b"#,
         ]
         return !outOfScopePatterns.contains {
             lower.range(of: $0, options: .regularExpression) != nil

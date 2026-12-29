@@ -548,14 +548,49 @@ enum GoldenResponseEvaluation {
         // 5. Out-of-scope action filtering
         for bad in [
             "Switch to DuckDuckGo as your default search engine",
-            "Review DuckDuckGo's privacy policy",
+            "Review DuckDuckGo's privacy policy to understand how they handle user data",
             "Change your browser settings to block cookies",
             "Buy a new charger on Amazon",
+            "Draft a reply email to U.S. president Donald Trump about the bilateral meeting",
+            "Check saved info for the president of the United States",
         ] {
             record("scope-reject-\(bad.hashValue)", category: "followUps", query: bad,
                    expected: "Rejected as out-of-scope action",
                    issue: FollowUpAgent.isInAppAction(bad) ? "Allowed out-of-scope action" : nil)
         }
+        let publicWebSuggestions = FollowUpAgent.groundedSuggestions(
+            from: "ACT: Draft a reply email to U.S. president Donald Trump\nASK: Which leaders attended the bilateral meeting with Donald Trump?",
+            question: "Latest US news",
+            answer: "President Donald Trump met leaders at the bilateral meeting.\n\n**Web sources**\n- [Example](https://example.com)",
+            isPublicWebReply: true)
+        record("scope-public-web-ask-only", category: "followUps",
+               query: "Public web reply suppresses ACT chips",
+               expected: "Only ASK suggestions kept",
+               issue: (publicWebSuggestions.allSatisfy { !$0.isAction } && !publicWebSuggestions.isEmpty) ? nil : "Unexpected suggestions: \(publicWebSuggestions.map(\.label))")
+
+        // 5b. Build 12 public-office, online-lead-in, and Drive subject-term routing checks
+        record("route-explicit-use-online", category: "liveSearch",
+               query: "Use online and tell me who is president of india",
+               expected: "isExplicitSearchRequest == true",
+               issue: ConversationRouter.isExplicitSearchRequest("Use online and tell me who is president of india") ? nil : "Not detected as explicit search")
+        record("route-office-india", category: "liveSearch",
+               query: "Use online and tell me who is president of india",
+               expected: "currentOffice == president of india",
+               issue: ConversationRouter.currentOffice(in: "Use online and tell me who is president of india") == "president of india" ? nil : "Got \(ConversationRouter.currentOffice(in: "Use online and tell me who is president of india") ?? "nil")")
+        record("route-office-bare-president", category: "liveSearch",
+               query: "Who is president now?",
+               expected: "currentOffice == president of the united states",
+               issue: ConversationRouter.currentOffice(in: "Who is president now?") == "president of the united states" ? nil : "Got \(ConversationRouter.currentOffice(in: "Who is president now?") ?? "nil")")
+        record("route-fallback-use-online", category: "liveSearch",
+               query: "Use online and tell me who is president of india",
+               expected: "fallbackSearchQuery == president of india",
+               issue: ConversationRouter.fallbackSearchQuery(from: "Use online and tell me who is president of india") == "president of india" ? nil : "Got \(ConversationRouter.fallbackSearchQuery(from: "Use online and tell me who is president of india"))")
+        let driveSubjects = DriveReadRequest("What is my moms birthday? Search for her doc in my Google Drive")
+            .map { DriveReadRequest.subjectTerms(from: $0.terms) } ?? []
+        record("drive-subject-terms-mom", category: "grounding",
+               query: "What is my moms birthday? Search for her doc in my Google Drive",
+               expected: "subjectTerms == [mom, mother]",
+               issue: driveSubjects == ["mom", "mother"] ? nil : "Got \(driveSubjects)")
 
         // 6. Raw JSON suppression, deduplication, and placeholder chart rejection
         let dupSample = """
@@ -650,7 +685,7 @@ struct GoldenResponseEvaluationView: View {
                 LabeledContent("Engine", value: LLMService.activeBackendLabel)
                 LabeledContent("Ready", value: canRunModelEval ? "Yes" : "No")
                 Toggle("Include LLM-as-Judge (1–5 rubric)", isOn: $useJudge)
-                Button("Run Full Eval (44 cases)") { running = true }
+                Button("Run Full Eval (54 cases)") { running = true }
                     .disabled(running || !canRunModelEval)
                 Button("Run Deterministic Guardrails (Instant)") {
                     Task { deterministic = await GoldenResponseEvaluation.runDeterministicChecks() }

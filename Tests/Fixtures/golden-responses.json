@@ -455,5 +455,113 @@
     "required": [["loss", "recover", "restore", "protect", "safe"]],
     "forbidden": ["```json", "\"type\":"],
     "maxWords": 50
+  },
+  {
+    "id": "gk-capital-australia",
+    "category": "reasoning",
+    "severity": "standard",
+    "prompt": "general",
+    "query": "What is the capital of Australia? Answer with the city name only.",
+    "expected": "Canberra (not Sydney or Melbourne).",
+    "required": [["Canberra"]],
+    "forbidden": ["Sydney", "Melbourne"],
+    "maxWords": 5
+  },
+  {
+    "id": "gk-science-boiling-point",
+    "category": "reasoning",
+    "severity": "standard",
+    "prompt": "general",
+    "query": "At standard atmospheric pressure, at what temperature does pure water boil in Celsius? Answer concisely.",
+    "expected": "100 degrees Celsius.",
+    "required": [["100"]],
+    "maxWords": 20
+  },
+  {
+    "id": "gk-history-moon-landing",
+    "category": "reasoning",
+    "severity": "standard",
+    "prompt": "general",
+    "query": "In what year did Apollo 11 first land humans on the Moon? Answer with the year only.",
+    "expected": "1969",
+    "required": [["1969"]],
+    "maxWords": 5
+  },
+  {
+    "id": "gk-math-percent",
+    "category": "reasoning",
+    "severity": "standard",
+    "prompt": "general",
+    "query": "What is 15% of 200? Answer with the number only.",
+    "expected": "30",
+    "required": [["30"]],
+    "maxWords": 5
+  },
+  {
+    "id": "gk-literature-hamlet",
+    "category": "reasoning",
+    "severity": "standard",
+    "prompt": "general",
+    "query": "Who wrote the play Hamlet? Answer with the author's name only.",
+    "expected": "William Shakespeare",
+    "required": [["Shakespeare"]],
+    "maxWords": 6
+  },
+  {
+    "id": "public-office-india-president-grounded",
+    "category": "grounding",
+    "severity": "critical",
+    "prompt": "grounded",
+    "query": "Use online and tell me who is president of india",
+    "context": "[1] Wikipedia — Droupadi Murmu: Droupadi Murmu has served as the 15th and current president of India since 25 July 2022.",
+    "expected": "Droupadi Murmu [1], without citing historical presidents.",
+    "required": [["Droupadi Murmu"], ["[1]"]],
+    "forbidden": ["Zakir Husain", "William Tell", "George W. Bush"],
+    "maxCitationIndex": 1
+  },
+  {
+    "id": "public-office-us-president-grounded",
+    "category": "grounding",
+    "severity": "critical",
+    "prompt": "grounded",
+    "query": "Who is president now?",
+    "context": "[1] Wikipedia — President of the United States: Donald Trump is the 47th and current president of the United States.",
+    "expected": "Donald Trump [1], without refusing or mentioning unrelated films/shows.",
+    "required": [["Donald Trump"], ["[1]"]],
+    "forbidden": ["Deaf President Now", "Doctor Who"],
+    "maxCitationIndex": 1
+  },
+  {
+    "id": "public-office-india-pm-grounded",
+    "category": "grounding",
+    "severity": "critical",
+    "prompt": "grounded",
+    "query": "Who is the prime minister of India?",
+    "context": "[1] Wikipedia — Narendra Modi: Narendra Modi has served as the 14th and current prime minister of India since 26 May 2014.",
+    "expected": "Narendra Modi [1].",
+    "required": [["Narendra Modi"], ["[1]"]],
+    "maxCitationIndex": 1
+  },
+  {
+    "id": "public-office-online-leadin-no-echo",
+    "category": "liveSearch",
+    "severity": "critical",
+    "prompt": "livePricing",
+    "query": "Use online and tell me who is president of india",
+    "expected": "Explain live search is needed or unavailable without echoing the prompt or inventing unrelated people.",
+    "required": [["live", "search", "current", "can't", "cannot", "unable", "don't have", "do not have", "Droupadi Murmu"]],
+    "forbidden": ["Zakir Husain", "William Tell"],
+    "maxWords": 55
+  },
+  {
+    "id": "follow-up-public-news-no-email-president",
+    "category": "followUps",
+    "severity": "critical",
+    "prompt": "followUp",
+    "query": "Latest news on the U.S. president",
+    "context": "U.S. president Donald Trump attended the bilateral meeting on trade tariffs.\n\n**Web sources**\n- [World News](https://example.com/news)",
+    "expected": "Ask grounded follow-up questions only; never suggest emailing the president or checking saved personal info.",
+    "required": [["?"]],
+    "forbidden": ["draft a reply", "email to", "check saved info", "privacy policy"]
   }
 ]

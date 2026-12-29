@@ -46,6 +46,17 @@ struct DriveReadRequest {
         return Array(expanded.prefix(6)).map { String($0.prefix(64)) }
     }
 
+    static func subjectTerms(from terms: [String]) -> [String] {
+        let genericDocWords: Set<String> = [
+            "birthday", "birth", "bday", "birthdate", "dob", "born",
+            "passport", "license", "licence", "driver", "driving", "visa", "id",
+            "resume", "cv", "tax", "taxes", "receipt", "invoice", "bill", "statement",
+            "insurance", "policy", "certificate", "form", "contract", "letter",
+            "scan", "copy", "photo", "image", "pdf", "doc", "docs", "file", "folder",
+        ]
+        return terms.filter { !genericDocWords.contains($0.lowercased()) }
+    }
+
     init?(_ message: String) {
         guard Self.mentionsDrive(message), !ConversationRouter.isExplicitSearchRequest(message) else { return nil }
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -57,18 +68,22 @@ struct DriveReadRequest {
             of: #"\b(?:google drive|my drive|(?:in|on|from|search|check)\s+drive)\b"#, with: " ", options: options)
         let filler: Set<String> = [
             "a", "an", "the", "my", "me", "i", "we", "us", "our", "in", "on", "from", "for", "can", "could", "would",
-            "will", "should", "may", "might", "please", "you", "your", "about", "what", "does", "do", "did", "say", "show",
-            "find", "search", "check", "look", "up", "read", "open", "list", "summarize", "summarise", "summary", "of",
-            "and", "or", "to", "compare", "give", "tell", "get", "see", "have", "has", "had", "was", "were", "are", "is",
-            "want", "need", "know", "original", "file", "files", "document", "documents", "pdf", "data", "content",
-            "contents", "info", "information", "details", "extract", "scrap", "scrape", "recent", "recently", "latest",
-            "last", "modified", "today", "any", "some", "all", "this", "that", "there", "here", "where", "when", "who",
-            "which", "how", "why", "reply", "back", "with",
+            "will", "should", "may", "might", "please", "you", "your", "her", "his", "their", "about", "what", "does",
+            "do", "did", "say", "show", "find", "search", "check", "look", "up", "read", "open", "list", "summarize",
+            "summarise", "summary", "of", "and", "or", "to", "compare", "give", "tell", "get", "see", "have", "has",
+            "had", "was", "were", "are", "is", "want", "need", "know", "original", "doc", "docs", "folder", "folders",
+            "file", "files", "document", "documents", "pdf", "data", "content", "contents", "info", "information",
+            "details", "extract", "scrap", "scrape", "recent", "recently", "latest", "last", "modified", "today", "any",
+            "some", "all", "this", "that", "there", "here", "where", "when", "who", "which", "how", "why", "reply",
+            "back", "with",
         ]
         let nameOrTopic = withoutSource.split { !$0.isLetter && !$0.isNumber && $0 != "'" }
             .map { token -> String in
                 let raw = String(token)
-                return raw.lowercased().hasSuffix("'s") ? String(raw.dropLast(2)) : raw
+                let lower = raw.lowercased()
+                if lower.hasSuffix("'s") { return String(raw.dropLast(2)) }
+                if lower == "moms" || lower == "dads" { return String(raw.dropLast()) }
+                return raw
             }
             .filter { !$0.isEmpty && !filler.contains($0.lowercased()) }
         terms = Self.expandSearchTerms(nameOrTopic)
@@ -468,8 +483,10 @@ enum ConversationRouter {
         let text = normalizedTokens(message).joined(separator: " ")
         let phrases = [
             "search the web", "search online", "web search", "live search",
+            "use online", "check online", "go online", "use the web", "use internet",
+            "search internet", "look online", "look up online", "look it up online", "find online",
             "search wikipedia", "search wiki", "look up on wikipedia", "on wikipedia",
-            "search duckduckgo", "look up online", "look it up online", "find online",
+            "search duckduckgo",
         ]
         // A command embedded in text the user wants drafted isn't a request to browse.
         return !isWritingRequest(text) && phrases.contains(where: text.contains)
@@ -480,12 +497,20 @@ enum ConversationRouter {
     static func currentOffice(in message: String) -> String? {
         guard !message.contains("@"), !message.contains("://"), !message.contains(where: \.isNewline) else { return nil }
         let words = normalizedTokens(message)
-        guard words.count <= 16, Set(words).isDisjoint(with: ["my", "our", "your", "previous", "former", "first", "in", "before", "after"]),
+        guard words.count <= 20, Set(words).isDisjoint(with: ["my", "our", "your", "previous", "former", "first", "in", "before", "after"]),
               !words.contains(where: { $0.contains(where: \.isNumber) }) else { return nil }
-        let text = words.joined(separator: " ")
+        var text = words.joined(separator: " ")
+        // Strip explicit online/ask lead-ins like "use online and tell me who is president of india".
+        text = text.replacingOccurrences(
+            of: #"^(?:(?:please|can you|could you|use online|check online|go online|search online|search the web|look up online|use wikipedia|search wikipedia)(?: and| for| to)?\s+)*(?:tell me\s+)?"#,
+            with: "",
+            options: .regularExpression)
         guard let prefix = text.range(of: #"^(?:who is|who's|who serves as|who is serving as) (?:the )?(?:current |incumbent )?"#, options: .regularExpression) else { return nil }
         let office = String(text[prefix.upperBound...])
-            .replacingOccurrences(of: #" (?:today|now|right now)$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #" (?:today|now|right now|currently)$"#, with: "", options: .regularExpression)
+        if office == "president" || office == "u s president" || office == "us president" {
+            return "president of the united states"
+        }
         guard office.range(of: #"^(?:prime minister|president|governor|mayor|chancellor) of [\p{L}']+(?: [\p{L}']+){0,5}$"#, options: .regularExpression) != nil else { return nil }
         return office
     }
@@ -531,6 +556,13 @@ enum ConversationRouter {
     static func fallbackSearchQuery(from message: String) -> String {
         let tokens = normalizedTokens(message)
         let prefixes: [[String]] = [
+            ["use", "online", "and", "tell", "me", "who", "is", "the"],
+            ["use", "online", "and", "tell", "me", "who", "is"],
+            ["use", "online", "and", "tell", "me"],
+            ["use", "online", "and"],
+            ["use", "online"],
+            ["check", "online", "for"],
+            ["check", "online"],
             ["can", "you", "search", "wikipedia", "for"],
             ["can", "you", "search", "the", "web", "for"],
             ["can", "you", "search", "online", "for"],
@@ -550,6 +582,7 @@ enum ConversationRouter {
             ["what", "are", "the"],
             ["what", "is"],
             ["what", "are"],
+            ["who", "is", "the"],
             ["who", "was"],
             ["who", "is"],
             ["explain"],

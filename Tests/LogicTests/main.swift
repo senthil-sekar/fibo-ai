@@ -174,6 +174,24 @@ check(ConversationRouter.route("Cancel") == .smallTalk,
       "standalone Cancel routes to smallTalk instead of general/search")
 check(DriveReadRequest("Can i search my drive and find my mom birthday?")?.terms == ["mom", "mother", "birthday", "birth", "dob"],
       "DriveReadRequest drops filler pronouns and expands mom/birthday terms for Drive search")
+let momDocReq = DriveReadRequest("What is my moms birthday? Search for her doc in my Google Drive")
+check(momDocReq?.terms == ["mom", "mother", "birthday", "birth", "dob"],
+      "DriveReadRequest normalizes moms and strips her/doc filler")
+check(momDocReq.map { DriveReadRequest.subjectTerms(from: $0.terms) } == ["mom", "mother"],
+      "DriveReadRequest.subjectTerms isolates person/subject terms from generic doc nouns")
+check(ConversationRouter.isExplicitSearchRequest("Use online and tell me who is president of india"),
+      "explicit 'use online' phrasing triggers search")
+check(ConversationRouter.isExplicitSearchRequest("Check online for the latest weather"),
+      "explicit 'check online' phrasing triggers search")
+check(ConversationRouter.currentOffice(in: "Use online and tell me who is president of india") == "president of india",
+      "currentOffice strips online/ask lead-in for president of india")
+check(ConversationRouter.currentOffice(in: "Who is president now?") == "president of the united states",
+      "bare 'Who is president now?' resolves to president of the united states")
+check(ConversationRouter.currentOffice(in: "Who is the US president currently?") == "president of the united states"
+      || ConversationRouter.currentOffice(in: "Who is the president currently?") == "president of the united states",
+      "trailing 'currently' stripped on bare president lookup")
+check(ConversationRouter.fallbackSearchQuery(from: "Use online and tell me who is president of india") == "president of india",
+      "fallbackSearchQuery strips 'use online and tell me who is' prefix")
 
 // Zero-RAM Intent Decider & Prompt Builder tests
 let shortBirthday = ConversationRouter.intentPlan(for: "mom birthday?")
