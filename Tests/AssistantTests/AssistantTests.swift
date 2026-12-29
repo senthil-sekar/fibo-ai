@@ -1678,6 +1678,40 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(try AssistantStore.records(in: context).filter { $0.kind == "task" }.count, 1)
     }
 
+    func testActionExecutionAgentIgnoresStaleEmailDateForNonReminderChip() async throws {
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        let database = try container()
+        let context = database.mainContext
+        let rag = RAGService(provider: ScriptedProvider { _, _ in
+            #"{"tool":"create_task","title":"Explore new features in ChatGPT","notes":"Email received on Dec 1, 2025.","dueDate":"2025-12-01T09:00:00-05:00","notifyUser":true}"#
+        })
+        let source = ActionSourceContext(
+            reply: "Actions to take\n• Explore new features in ChatGPT",
+            contexts: [],
+            originalUserPrompt: "Summarize my email"
+        )
+        var reply = ""
+        var performed = false
+        try await ActionExecutionAgent.execute(
+            action: "Explore new features in ChatGPT",
+            source: source,
+            rag: rag,
+            context: context,
+            now: Date()
+        ) { event in
+            switch event {
+            case .reply(let text): reply = text
+            case .actionPerformed: performed = true
+            default: break
+            }
+        }
+        XCTAssertNotEqual(reply, ReminderTiming.expiredReply)
+        XCTAssertTrue(performed, reply)
+        let saved = try XCTUnwrap(try AssistantStore.records(in: context).first { $0.kind == "task" })
+        XCTAssertEqual(saved.title, "Explore new features in ChatGPT")
+        XCTAssertNil(saved.dueDate, "Stale past email date must be cleared for non-scheduling action chips")
+    }
+
     func testActionExecutionAgentLooksUpShipmentAndFallsBackOnInvalidPlan() async throws {
         UserDefaults.standard.set(false, forKey: "strictLocalMode")
         let database = try container()
