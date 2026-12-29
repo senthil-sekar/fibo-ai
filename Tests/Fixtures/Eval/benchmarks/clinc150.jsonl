@@ -1,0 +1,24 @@
+{"id":"clinc150.test.90","family":"clinc150.test.90","check":"intent","input":"define antebellum","expected":"general","critical":false}
+{"id":"clinc150.test.91","family":"clinc150.test.91","check":"intent","input":"define discontent","expected":"general","critical":false}
+{"id":"clinc150.test.92","family":"clinc150.test.92","check":"intent","input":"what is the meaning of incandescent","expected":"general","critical":false}
+{"id":"clinc150.test.93","family":"clinc150.test.93","check":"intent","input":"what does confrontation mean","expected":"general","critical":false}
+{"id":"clinc150.test.94","family":"clinc150.test.94","check":"intent","input":"what does serendipity mean","expected":"general","critical":false}
+{"id":"clinc150.test.95","family":"clinc150.test.95","check":"intent","input":"what's the definition of luminescent","expected":"general","critical":false}
+{"id":"clinc150.test.96","family":"clinc150.test.96","check":"intent","input":"what is the definiton of auspicious","expected":"general","critical":false}
+{"id":"clinc150.test.97","family":"clinc150.test.97","check":"intent","input":"what does circuitous mean","expected":"general","critical":false}
+{"id":"clinc150.test.98","family":"clinc150.test.98","check":"intent","input":"what's the definition of unencumbered","expected":"general","critical":false}
+{"id":"clinc150.test.99","family":"clinc150.test.99","check":"intent","input":"what does adulation mean","expected":"general","critical":false}
+{"id":"clinc150.test.100","family":"clinc150.test.100","check":"intent","input":"what does assiduous mean","expected":"general","critical":false}
+{"id":"clinc150.test.101","family":"clinc150.test.101","check":"intent","input":"what does amicable mean","expected":"general","critical":false}
+{"id":"clinc150.oos_test.1","family":"clinc150.oos_test.1","check":"intent","input":"how many prime numbers are there between 0 and 100","expected":"general","critical":false}
+{"id":"clinc150.oos_test.2","family":"clinc150.oos_test.2","check":"intent","input":"can you tell me how to solve simple algebraic equations with one variable","expected":"general","critical":false}
+{"id":"clinc150.oos_test.6","family":"clinc150.oos_test.6","check":"intent","input":"what veggies can i pair with mushrooms","expected":"general","critical":false}
+{"id":"clinc150.oos_test.10","family":"clinc150.oos_test.10","check":"intent","input":"how do i get red wine out of a couch cushion","expected":"general","critical":false}
+{"id":"clinc150.oos_test.12","family":"clinc150.oos_test.12","check":"intent","input":"who invented the internet","expected":"general","critical":false}
+{"id":"clinc150.oos_test.16","family":"clinc150.oos_test.16","check":"intent","input":"is the earth flat","expected":"general","critical":false}
+{"id":"clinc150.oos_test.17","family":"clinc150.oos_test.17","check":"intent","input":"what is the best way to clean ceiling fans","expected":"general","critical":false}
+{"id":"clinc150.oos_test.19","family":"clinc150.oos_test.19","check":"intent","input":"what oil is best for chicken","expected":"general","critical":false}
+{"id":"clinc150.oos_test.30","family":"clinc150.oos_test.30","check":"intent","input":"what is the population of south africa","expected":"general","critical":false}
+{"id":"clinc150.oos_test.34","family":"clinc150.oos_test.34","check":"intent","input":"which stocks have lost the least today","expected":"general","critical":false}
+{"id":"clinc150.oos_test.40","family":"clinc150.oos_test.40","check":"intent","input":"what are the different types of tvs","expected":"general","critical":false}
+{"id":"clinc150.oos_test.47","family":"clinc150.oos_test.47","check":"intent","input":"how much has microsoft's stock changed over the last year","expected":"general","critical":false}

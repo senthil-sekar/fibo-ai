@@ -11,7 +11,8 @@ import Security
 class KeychainService {
     static let shared = KeychainService()
     
-    private let service = "com.fibo.app"
+    private let service = Bundle.main.bundleIdentifier == "com.fibo.personalai.eval"
+        ? "com.fibo.app.evaluation" : "com.fibo.app"
     
     private init() {}
     

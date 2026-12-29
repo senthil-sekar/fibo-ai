@@ -1,22 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd "$(dirname "$0")/.."
 
-# Runs Fibo's complete automated eval & regression suite:
-#   1. Fast Foundation logic tests (scripts/test-logic.sh)
-#   2. Full FiboTests suite including the 44-case Golden Eval fixtures & deterministic guardrails
-#
-# Usage:
-#   ./scripts/run-eval.sh [simulator-UUID]
-
-export PATH="/Applications/Xcode.app/Contents/Developer/usr/bin:$PATH"
-export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
-
-SIM_ID="${1:-CF179163-6BA8-4EDA-898B-EFDD6750EEF9}"
-
-echo "=== [1/2] Logic Tests ==="
+# Foundation logic and hosted integration tests. This is not real-model evidence.
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 ./scripts/test-logic.sh
+./scripts/fibo-eval fast smoke
 
-echo "=== [2/2] FiboTests + Golden Eval Suite ==="
+sim_id="${1:-CF179163-6BA8-4EDA-898B-EFDD6750EEF9}"
+options=()
+if [[ -n "${FIBO_EVAL_PACKAGES_DIR:-}" ]]; then
+    options+=(-clonedSourcePackagesDirPath "$FIBO_EVAL_PACKAGES_DIR" -disableAutomaticPackageResolution)
+fi
 xcodebuild test -project Fibo.xcodeproj -scheme Fibo \
-  -destination "platform=iOS Simulator,id=${SIM_ID}" \
-  -only-testing:FiboTests
+  -destination "platform=iOS Simulator,id=$sim_id" \
+  -derivedDataPath .build/eval-xctest -parallel-testing-enabled NO \
+  -only-testing:FiboTests "${options[@]}"

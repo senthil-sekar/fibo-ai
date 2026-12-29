@@ -22,6 +22,21 @@ final class RAGService: ObservableObject {
     private let readGmail: @MainActor (ModelContext, GmailReadRequest) async throws -> [GmailMessage]
 
     private let provider: (any LLMProvider)?
+    var activeProvider: any LLMProvider { provider ?? LLMService.activeProvider }
+    var driveConnected: @MainActor () -> Bool = { DriveService.shared.isAuthenticated }
+    var readDrive: ActionExecutionAgent.DriveSearch = { request, excluded in
+        try await DriveService.shared.readFiles(request, excluding: excluded)
+    }
+    var now: @MainActor () -> Date = { .now }
+    typealias LocalSearch = @MainActor (String, String?, Int, Date?, Date?, Set<String>) async throws -> [RetrievedChunk]
+    var localSearch: LocalSearch = { query, type, topK, since, until, excluded in
+        try await VectorDBService.shared.search(query: query, type: type, topK: topK, since: since, until: until, excludedIDs: excluded)
+    }
+
+    private func searchLocal(query: String, type: String?, topK: Int = Configuration.RAG.topK,
+                             since: Date?, until: Date?, excludedIDs: Set<String>) async throws -> [RetrievedChunk] {
+        try await localSearch(query, type, topK, since, until, excludedIDs)
+    }
 
     // Ground direct recall in the latest matching statement the user made.
     static func recentStatement(for question: String, history: [(role: String, content: String)]) -> String? {
@@ -80,7 +95,7 @@ final class RAGService: ObservableObject {
         systemPrompt: String, userMessage: String, history: [[String: String]] = [],
         maxOutputTokens: Int = 512, temperature: Double? = 0.2
     ) async throws -> String {
-        let active = provider ?? LLMService.activeProvider
+        let active = activeProvider
         if let local = active as? LocalLLMProvider {
             return try await local.complete(
                 systemPrompt: systemPrompt, userMessage: userMessage, history: history,
@@ -239,7 +254,7 @@ final class RAGService: ObservableObject {
         minimumScore: Float = Configuration.RAG.minRelevanceScore
     ) async -> Bool {
         let excluded = modelContext.map { AssistantStore.excludedIDs(in: $0) } ?? []
-        let hits = (try? await vectorDB.search(
+        let hits = (try? await searchLocal(
             query: query, type: sourceType, topK: 1,
             since: since, until: until, excludedIDs: excluded)) ?? []
         return hits.contains { $0.score >= minimumScore }
@@ -277,7 +292,7 @@ final class RAGService: ObservableObject {
                     let writingTurn = ConversationRouter.isWritingTurn(route, after: previousUser)
                     let mailFollowUp = route == .followUp && previousUser.map(GmailReadRequest.mentionsMailbox) == true
                     let driveFollowUp = route == .followUp && previousUser.map(DriveReadRequest.mentionsDrive) == true
-                    if let reply = AssistantSafety.refusal(for: query) ?? ConversationRouter.directReply(for: query) {
+                    if let reply = AssistantSafety.refusal(for: query) ?? ConversationRouter.directReply(for: query, now: now()) {
                         continuation.yield(.sources([])); continuation.yield(.token(reply))
                         continuation.finish(); return
                     }
@@ -308,7 +323,8 @@ final class RAGService: ObservableObject {
                     if let driveRequest {
                         do {
                             let excluded = modelContext.map { AssistantStore.excludedIDs(in: $0) } ?? []
-                            let files = try await DriveService.shared.readFiles(driveRequest, excluding: excluded)
+                            try PrivacyPolicy.requireConnection()
+                            let files = try await readDrive(driveRequest, excluded)
                             hits = files.map { Self.driveChunk($0, query: query) }
                             if hits.isEmpty {
                                 continuation.yield(.sources([]))
@@ -414,7 +430,7 @@ final class RAGService: ObservableObject {
                                 continuation.finish()
                                 return
                             }
-                            hits = (try? await vectorDB.search(
+                            hits = (try? await searchLocal(
                                 query: query, type: "email", since: gmailRequest.since, until: gmailRequest.until,
                                 excludedIDs: modelContext.map { AssistantStore.excludedIDs(in: $0) } ?? [])) ?? []
                             continuation.yield(.token(hits.isEmpty ? gmailUnavailable : GmailChatFailure.withSavedMailNotice(gmailUnavailable)))
@@ -431,7 +447,7 @@ final class RAGService: ObservableObject {
                         let searchText = ConversationRouter.retrievalQuery(
                             for: query, previousUserMessage: previousUserMessage)
                         do {
-                            hits = try await vectorDB.search(
+                            hits = try await searchLocal(
                                 query: searchText, type: sourceType, since: since, until: until,
                                 excludedIDs: modelContext.map { AssistantStore.excludedIDs(in: $0) } ?? [])
                         } catch {
@@ -445,7 +461,7 @@ final class RAGService: ObservableObject {
                         && !ConversationRouter.isExplicitSearchRequest(query)
                     {
                         let excluded = modelContext.map { AssistantStore.excludedIDs(in: $0) } ?? []
-                        let strongLocal = (try? await vectorDB.search(
+                        let strongLocal = (try? await searchLocal(
                             query: query, type: nil, since: since, until: until, excludedIDs: excluded)) ?? []
                         hits = strongLocal.filter { $0.score >= 0.75 }
                     }
@@ -459,14 +475,14 @@ final class RAGService: ObservableObject {
                     if driveRequest == nil && gmailRequest == nil && attachmentIDs.isEmpty && webResults.isEmpty
                         && intentPlan.kind == .personalLookup && hits.isEmpty
                     {
-                        if !PrivacyPolicy.isStrict && DriveService.shared.isAuthenticated && !intentPlan.searchTerms.isEmpty {
+                        if !PrivacyPolicy.isStrict && driveConnected() && !intentPlan.searchTerms.isEmpty {
                             let excluded = modelContext.map { AssistantStore.excludedIDs(in: $0) } ?? []
                             let escalatedRequest = DriveReadRequest(terms: intentPlan.searchTerms)
-                            if let files = try? await DriveService.shared.readFiles(escalatedRequest, excluding: excluded), !files.isEmpty {
+                            if let files = try? await readDrive(escalatedRequest, excluded), !files.isEmpty {
                                 hits = files.map { Self.driveChunk($0, query: query) }
                                 usedEscalatedDrive = true
                             }
-                        } else if PrivacyPolicy.isStrict && DriveService.shared.isAuthenticated {
+                        } else if PrivacyPolicy.isStrict && driveConnected() {
                             driveSkippedDueToStrictLocal = true
                         }
                     }
@@ -632,7 +648,7 @@ final class RAGService: ObservableObject {
                         ? ResponseFeedbackOption.styleInstructions(preferences: stylePrefs, extraAdjustment: styleAdjustment)
                         : nil
                     let clockSuffix = includeClock
-                        ? "\nToday is \(Date().formatted(date: .complete, time: .shortened))."
+                        ? "\nToday is \(now().formatted(date: .complete, time: .shortened))."
                         : ""
                     let chartSuffix: String
                     if ConversationRouter.wantsChart(query) {
@@ -671,7 +687,7 @@ final class RAGService: ObservableObject {
                         nil
                     }
                     if let gmailRequest, gmailRequest.isInboxOverview, !usedHits.isEmpty {
-                        let active = provider ?? LLMService.activeProvider
+                        let active = activeProvider
                         var briefs: [InboxBriefingRenderer.Item] = []
                         for (offset, hit) in usedHits.enumerated() {
                             try Task.checkCancellation()
@@ -689,7 +705,7 @@ final class RAGService: ObservableObject {
                         continuation.finish()
                         return
                     }
-                    let stream = (provider ?? LLMService.activeProvider).streamComplete(
+                    let stream = activeProvider.streamComplete(
                         systemPrompt: systemPrompt,
                         userMessage: contextPrefix + userMessage,
                         history: providerHistory,

@@ -49,11 +49,27 @@ final class NetworkAccess: @unchecked Sendable {
     static let shared = NetworkAccess()
     private let lock = NSLock()
     private var remote = URLSession(configuration: .ephemeral)
+    #if DEBUG
+    private var evaluationModelHost: String?
+    func allowEvaluationModelHost(_ host: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        evaluationModelHost = host
+    }
+    #endif
+
     private init() {}
-    private func connectedSession() throws -> URLSession {
+    private func connectedSession(for url: URL?) throws -> URLSession {
         lock.lock()
         defer { lock.unlock() }
         try PrivacyPolicy.requireConnection()
+        #if DEBUG
+        if AssistantReplayEvaluation.isRequested {
+            guard AssistantReplayEvaluation.isHost, let evaluationModelHost,
+                  url?.scheme == "https", url?.host == evaluationModelHost
+            else { throw PrivacyPolicy.PolicyError.localOnly }
+        }
+        #endif
         return remote
     }
     func cancelRemoteRequests() {
@@ -63,13 +79,13 @@ final class NetworkAccess: @unchecked Sendable {
         remote = URLSession(configuration: .ephemeral)
     }
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-        try await connectedSession().data(for: request)
+        try await connectedSession(for: request.url).data(for: request)
     }
     func data(from url: URL) async throws -> (Data, URLResponse) {
         try await data(for: URLRequest(url: url))
     }
     func bytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
-        try await connectedSession().bytes(for: request)
+        try await connectedSession(for: request.url).bytes(for: request)
     }
 }
 

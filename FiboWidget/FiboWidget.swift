@@ -45,7 +45,8 @@ private struct FiboWidgetProvider: TimelineProvider {
     }
 
     private func loadSnapshot() -> FiboWidgetSnapshot {
-        guard let defaults = UserDefaults(suiteName: FiboWidgetSnapshot.appGroup),
+        guard Bundle.main.bundleIdentifier != "com.fibo.personalai.eval.widget",
+              let defaults = UserDefaults(suiteName: FiboWidgetSnapshot.appGroup),
               let data = defaults.data(forKey: FiboWidgetSnapshot.storageKey),
               let decoded = try? JSONDecoder().decode(FiboWidgetSnapshot.self, from: data)
         else { return .placeholder }

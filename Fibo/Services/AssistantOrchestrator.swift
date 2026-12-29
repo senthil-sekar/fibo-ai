@@ -31,6 +31,11 @@ struct AssistantOrchestrator {
     let context: ModelContext
     var webTransport: WebSearchService.Transport = { try await NetworkAccess.shared.data(for: $0) }
 
+    var webMode: @MainActor () -> WebSearchService.SearchMode = { WebSearchService.savedMode }
+    var webKey: @MainActor () -> String = {
+        (try? KeychainService.shared.retrieveAPIKey(for: WebSearchService.tavilyKeyAccount)) ?? ""
+    }
+
     /// Run after the streamed reply is saved, so follow-ups never delay its first token.
     static func suggestFollowUps(question: String, answer: String, modelPath: String,
                                  recent: [(role: String, content: String)] = [], canRetry: Bool = false,
@@ -38,6 +43,13 @@ struct AssistantOrchestrator {
         let provider: any LLMProvider = LLMService.resolvedBackend == .localMLX
             ? LocalLLMProvider(modelPath: modelPath)
             : LLMService.activeProvider
+        return await suggestFollowUps(question: question, answer: answer, provider: provider,
+            recent: recent, canRetry: canRetry, isPublicWebReply: isPublicWebReply)
+    }
+
+    static func suggestFollowUps(question: String, answer: String, provider: any LLMProvider,
+                                 recent: [(role: String, content: String)] = [], canRetry: Bool = false,
+                                 isPublicWebReply: Bool = false) async -> [ChatFollowUp] {
         return await FollowUpAgent.suggest(
             question: question, answer: answer, recent: recent, canRetry: canRetry,
             isPublicWebReply: isPublicWebReply
@@ -67,7 +79,7 @@ struct AssistantOrchestrator {
         }
 
         // A suggested question may bypass both action planners and go straight to RAG.
-        if ReminderTiming.isExpiredRequest(message) {
+        if ReminderTiming.isExpiredRequest(message, now: rag.now()) {
             actions.reset()
             onEvent(.reply(ReminderTiming.expiredReply))
             return .finished
@@ -80,14 +92,20 @@ struct AssistantOrchestrator {
             try await PublicResearchAgent.answerPublicRequest(
                 message, command: command, history: history,
                 hasAttachments: !attachmentIDs.isEmpty || actionContext?.contexts.isEmpty == false,
-                rag: rag, transport: webTransport, onEvent: onEvent)
+                rag: rag, transport: webTransport, mode: webMode(), key: webKey, onEvent: onEvent)
             return .finished
         }
 
         if let actionContext {
             actions.reset()
             try await ActionExecutionAgent.execute(
-                action: message, source: actionContext, rag: rag, context: context, onEvent: onEvent)
+                action: message, source: actionContext, rag: rag, context: context, now: rag.now(),
+                searchWeb: { query, intent in
+                    try await WebSearchService.search(query: query, intent: intent, mode: webMode(),
+                                                      key: webKey(), transport: webTransport)
+                },
+                searchDrive: rag.readDrive,
+                onEvent: onEvent)
             return .finished
         }
 
@@ -96,7 +114,7 @@ struct AssistantOrchestrator {
                                              isLocalReminder: isLocalReminder, answersPreviousReply: answersPreviousReply)
         if let reply = try await LocalActionAgent.reply(
             to: turn, sources: sources, actions: actions, in: context,
-            isLocalReminder: isLocalReminder, allowChatActions: allowChatActions
+            isLocalReminder: isLocalReminder, allowChatActions: allowChatActions, rag: rag
         ) {
             if reply.didPerformAction { onEvent(.actionPerformed) }
             if reply.clearedRecall { return .recallCleared(reply.text) }
@@ -104,7 +122,7 @@ struct AssistantOrchestrator {
             return .finished
         }
 
-        let research = try await PublicResearchAgent.research(turn, sources: sources, rag: rag) {
+        let research = try await PublicResearchAgent.research(turn, sources: sources, rag: rag, transport: webTransport, mode: webMode(), key: webKey) {
             onEvent(.researching($0))
         }
         try Task.checkCancellation()
@@ -172,9 +190,9 @@ enum PrivateSourceAgent {
 private enum LocalActionAgent {
     static func reply(
         to turn: AssistantTurn, sources: PrivateSourceAgent.Plan, actions: ChatActionSession,
-        in context: ModelContext, isLocalReminder: Bool, allowChatActions: Bool
+        in context: ModelContext, isLocalReminder: Bool, allowChatActions: Bool, rag: RAGService
     ) async throws -> ChatActionSession.Reply? {
-        if let direct = ConversationRouter.directReply(for: turn.message) {
+        if let direct = ConversationRouter.directReply(for: turn.message, now: rag.now()) {
             return .init(text: direct)
         }
         if ConversationRouter.isWakeScheduleQuestion(turn.message) {
@@ -186,7 +204,7 @@ private enum LocalActionAgent {
         guard allowChatActions, !sources.usesPreviousReply, !sources.hasPrivateSource,
               isLocalReminder || turn.isReminder || !turn.explicitSearch else { return nil }
         return try await actions.respond(to: turn.message, in: context, planner: { prompt, input in
-            try await LLMService.activeProvider.complete(systemPrompt: prompt, userMessage: input, history: [])
+            try await rag.activeProvider.complete(systemPrompt: prompt, userMessage: input, history: [])
         })
     }
 }
@@ -204,9 +222,10 @@ private enum PublicResearchAgent {
         _ message: String, command: WebSearchService.SearchCommand?,
         history: [(role: String, content: String)], hasAttachments: Bool,
         rag: RAGService, transport: @escaping WebSearchService.Transport,
+        mode initialMode: WebSearchService.SearchMode, key resolveKey: () -> String,
         onEvent: (AssistantOrchestrator.Event) -> Void
     ) async throws {
-        var mode = WebSearchService.savedMode
+        var mode = initialMode
         var notice = ""
         if command == .switchToReference {
             UserDefaults.standard.set(WebSearchService.SearchMode.reference.rawValue, forKey: WebSearchService.modeKey)
@@ -222,7 +241,7 @@ private enum PublicResearchAgent {
             return
         }
         let office = ConversationRouter.currentOffice(in: question)
-        let key = mode == .reference ? "" : (try? KeychainService.shared.retrieveAPIKey(for: WebSearchService.tavilyKeyAccount)) ?? ""
+        let key = mode == .reference ? "" : resolveKey()
         if mode == .automatic && key.isEmpty { mode = .reference }
         let results: [WebSearchResult]
         onEvent(.researching(true))
@@ -248,7 +267,9 @@ private enum PublicResearchAgent {
     }
 
     static func research(
-        _ turn: AssistantTurn, sources: PrivateSourceAgent.Plan, rag: RAGService, onProgress: (Bool) -> Void
+        _ turn: AssistantTurn, sources: PrivateSourceAgent.Plan, rag: RAGService,
+        transport: @escaping WebSearchService.Transport, mode initialMode: WebSearchService.SearchMode,
+        key resolveKey: () -> String, onProgress: (Bool) -> Void
     ) async throws -> Result {
         let intent = ConversationRouter.intentPlan(for: turn.message, route: turn.route)
         let privateTurn = PrivateSourceAgent.mentionsConnector(turn.message) || intent.kind == .personalLookup
@@ -258,14 +279,14 @@ private enum PublicResearchAgent {
 
         let writingTurn = ConversationRouter.isWritingTurn(turn.route, after: turn.previousUser)
         let personalFollowUp = turn.route == .followUp && turn.previousUser.map { ConversationRouter.route($0) == .retrieve } == true
-        let activePlanner = LLMService.activeProvider
+        let activePlanner = rag.activeProvider
         let plan: (String, String) async throws -> String = { prompt, input in
             if let local = activePlanner as? LocalLLMProvider {
                 return try await local.complete(systemPrompt: prompt, userMessage: input, history: [], maxOutputTokens: 48, temperature: 0)
             }
             return try await activePlanner.complete(systemPrompt: prompt, userMessage: input, history: [])
         }
-        var mode = WebSearchService.savedMode
+        var mode = initialMode
         let query: String
         let requiresResults: Bool
         if turn.explicitSearch {
@@ -290,11 +311,11 @@ private enum PublicResearchAgent {
             }
         }
         try Task.checkCancellation()
-        let key = (try? KeychainService.shared.retrieveAPIKey(for: WebSearchService.tavilyKeyAccount)) ?? ""
+        let key = mode == .reference ? "" : resolveKey()
         onProgress(true)
         defer { onProgress(false) }
         do {
-            let excerpts = try await WebSearchService.search(query: query, intent: turn.message, mode: mode, key: key)
+            let excerpts = try await WebSearchService.search(query: query, intent: turn.message, mode: mode, key: key, transport: transport)
             return Result(excerpts: excerpts)
         } catch {
             if requiresResults { throw error }
@@ -853,7 +874,7 @@ enum ActionExecutionAgent {
             onEvent(.reply(ReminderTiming.expiredReply))
             return
         }
-        RAGService.shared.configure(modelContext: context)
+        rag.configure(modelContext: context)
         let hadGmailSources = source.contexts.contains { $0.documentType == "gmail" }
         onEvent(.readingSources(true))
         let evidence = await gatherEvidence(for: action, source: source, rag: rag, context: context)

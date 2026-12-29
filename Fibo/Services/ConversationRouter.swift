@@ -502,7 +502,7 @@ enum ConversationRouter {
         var text = words.joined(separator: " ")
         // Strip explicit online/ask lead-ins like "use online and tell me who is president of india".
         text = text.replacingOccurrences(
-            of: #"^(?:(?:please|can you|could you|use online|check online|go online|search online|search the web|look up online|use wikipedia|search wikipedia)(?: and| for| to)?\s+)*(?:tell me\s+)?"#,
+            of: #"^(?:(?:please|can you|could you|would you|use online|check online|go online|search online|search the web|look up online|use wikipedia|search wikipedia)(?: and| for| to)?\s+)*(?:tell me\s+)?"#,
             with: "",
             options: .regularExpression)
         guard let prefix = text.range(of: #"^(?:who is|who's|who serves as|who is serving as) (?:the )?(?:current |incumbent )?"#, options: .regularExpression) else { return nil }
@@ -764,11 +764,16 @@ enum ConversationRouter {
             return IntentPlan(kind: .personalLookup, explicitSource: nil, searchTerms: extractLookupTerms(from: message))
         case .general:
             // Catch short elliptical personal fact lookups like "mom birthday?" or "passport number?"
-            let lower = message.lowercased()
+            let words = Set(normalizedTokens(message))
             let personalHints = ["birthday", "bday", "birthdate", "dob", "passport", "license", "ssn", "visa",
                                  "anniversary", "phone number", "address", "flight", "reservation", "insurance",
                                  "mom", "mother", "dad", "father", "wife", "husband", "son", "daughter", "sister", "brother"]
-            if personalHints.contains(where: { lower.contains($0) }) {
+            let normalizedMessage = " " + normalizedTokens(message).joined(separator: " ") + " "
+            let matchesPersonalHint = personalHints.contains { hint in
+                if hint.contains(" ") { return normalizedMessage.contains(" \(hint) ") }
+                return words.contains(hint) || words.contains(hint + "s") || words.contains(hint + "'s")
+            }
+            if matchesPersonalHint {
                 return IntentPlan(kind: .personalLookup, explicitSource: nil, searchTerms: extractLookupTerms(from: message))
             }
             return IntentPlan(kind: .general, explicitSource: nil, searchTerms: [])

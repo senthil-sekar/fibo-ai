@@ -104,6 +104,8 @@ final class DiagnosticsService: NSObject, ObservableObject, @unchecked Sendable 
             }
         }
 
+        var sampledPeakMB: Int { max(startMB, peakMB) }
+
         fileprivate var peakMB: Int { lock.withLock { peak } }
     }
 

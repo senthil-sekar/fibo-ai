@@ -1,0 +1,43 @@
+name: Fibo assistant nightly evaluation
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 5 * * *'
+
+jobs:
+  local-device-models:
+    if: vars.FIBO_EVAL_ENABLED == 'true'
+    runs-on: [self-hosted, macOS, ARM64, fibo-eval]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deterministic regression suite
+        run: ./scripts/fibo-eval fast full
+      - name: Apple Intelligence reference
+        env:
+          FIBO_EVAL_DEVICE: ${{ vars.FIBO_EVAL_DEVICE }}
+          FIBO_EVAL_TIMEOUT_SECONDS: '4500'
+        run: ./scripts/run-assistant-eval.sh device "$FIBO_EVAL_DEVICE" apple nightly
+      - name: MLX reference
+        if: '!cancelled()'
+        env:
+          FIBO_EVAL_DEVICE: ${{ vars.FIBO_EVAL_DEVICE }}
+          FIBO_EVAL_MODEL: ${{ vars.FIBO_EVAL_MODEL }}
+          FIBO_EVAL_TIMEOUT_SECONDS: '4500'
+        run: ./scripts/run-assistant-eval.sh device "$FIBO_EVAL_DEVICE" mlx nightly 0 1 "$FIBO_EVAL_MODEL"
+      - name: Configured test cloud preset
+        if: "!cancelled() && vars.FIBO_EVAL_CLOUD_ENABLED == 'true'"
+        env:
+          FIBO_EVAL_DEVICE: ${{ vars.FIBO_EVAL_DEVICE }}
+          FIBO_EVAL_TIMEOUT_SECONDS: '4500'
+        run: ./scripts/run-assistant-eval.sh device "$FIBO_EVAL_DEVICE" cloud nightly
+      - name: Upload sanitized verdicts
+        if: '!cancelled()'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fibo-nightly-eval
+          path: |
+            .build/evaluations/**/report.json
+          if-no-files-found: warn
+          retention-days: 14

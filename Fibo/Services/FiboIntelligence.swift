@@ -793,6 +793,11 @@ struct FiboWidgetSnapshot: Codable, Equatable {
 
 @MainActor
 enum WidgetSnapshotStore {
+    private static func storage(override: UserDefaults?) -> UserDefaults {
+        if let override { return override }
+        if Bundle.main.bundleIdentifier == "com.fibo.personalai.eval" { return .standard }
+        return UserDefaults(suiteName: FiboWidgetSnapshot.appGroup) ?? .standard
+    }
     static func update(from brief: DailyBriefSnapshot, defaults: UserDefaults? = nil) {
         let avatar = UserDefaults.standard.string(forKey: FiboAvatarStyle.storageKey)
             .flatMap(FiboAvatarStyle.init(rawValue:))?.title ?? "Drift"
@@ -812,10 +817,10 @@ enum WidgetSnapshotStore {
             updatedAt: brief.generatedAt
         )
         guard let data = try? JSONEncoder().encode(payload) else { return }
-        let store = defaults ?? UserDefaults(suiteName: FiboWidgetSnapshot.appGroup) ?? .standard
+        let store = storage(override: defaults)
         store.set(data, forKey: FiboWidgetSnapshot.storageKey)
         #if canImport(WidgetKit)
-        if defaults == nil {
+        if defaults == nil && Bundle.main.bundleIdentifier != "com.fibo.personalai.eval" {
             WidgetCenter.shared.reloadAllTimelines()
         }
         #endif
@@ -826,7 +831,7 @@ enum WidgetSnapshotStore {
     }
 
     static func load(defaults: UserDefaults? = nil) -> FiboWidgetSnapshot {
-        let store = defaults ?? UserDefaults(suiteName: FiboWidgetSnapshot.appGroup) ?? .standard
+        let store = storage(override: defaults)
         guard let data = store.data(forKey: FiboWidgetSnapshot.storageKey),
               let decoded = try? JSONDecoder().decode(FiboWidgetSnapshot.self, from: data)
         else { return .placeholder }

@@ -12,7 +12,11 @@ struct SharedCaptureItem: Codable, Identifiable {
 enum SharedCaptureQueue {
     static let groupID = "group.com.fibo.personalai"
     static var directory: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)?
+        let bundleID = Bundle.main.bundleIdentifier ?? ""
+        if bundleID == "com.fibo.personalai.eval" || bundleID.hasPrefix("com.fibo.personalai.eval.") {
+            return nil
+        }
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)?
             .appendingPathComponent("CaptureInbox", isDirectory: true)
     }
     static func save(_ item: SharedCaptureItem) throws {

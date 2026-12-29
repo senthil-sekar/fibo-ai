@@ -21,6 +21,14 @@ struct FiboApp: App {
     @AppStorage(FiboPalette.storageKey) private var palette = FiboPalette.defaultPalette
     @Environment(\.scenePhase) private var scenePhase
 
+    private static var isEvaluationRun: Bool {
+        #if DEBUG
+        AssistantReplayEvaluation.isRequested
+        #else
+        false
+        #endif
+    }
+
     init() {
         do {
             let schema = Schema([
@@ -38,7 +46,7 @@ struct FiboApp: App {
 
             let modelConfiguration = ModelConfiguration(
                 schema: schema,
-                isStoredInMemoryOnly: false,
+                isStoredInMemoryOnly: Self.isEvaluationRun,
                 cloudKitDatabase: .none
             )
 
@@ -47,11 +55,11 @@ struct FiboApp: App {
                 configurations: [modelConfiguration]
             )
             Self.sharedModelContainer = modelContainer
-            try DataProtection.protectExistingFiles()
+            if !Self.isEvaluationRun { try DataProtection.protectExistingFiles() }
         } catch {
             fatalError("Could not initialize ModelContainer: \(error)")
         }
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+        if !Self.isEvaluationRun, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
             DiagnosticsService.shared.start()
             UNUserNotificationCenter.current().delegate = FiboNotificationDelegate.shared
             let container = modelContainer
@@ -75,64 +83,20 @@ struct FiboApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
-                .environmentObject(appState)
-                .modifier(PrivacyShield())
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
-                    DiagnosticsService.shared.recordBreadcrumb("terminated")
-                }
-                .tint(palette.accent)
-                .environment(\.fiboPalette, palette)
-                .modifier(FiboDisplayPreferences())
-                .onOpenURL { url in
-                    handleDeepLink(url)
-                }
-                .onAppear {
-                    Self.sharedAppState = appState
-                    WidgetSnapshotStore.refresh(in: modelContainer.mainContext)
-                    #if DEBUG
-                    if ProcessInfo.processInfo.arguments.contains("--run-golden-eval") {
-                        Task { @MainActor in
-                            let path = Configuration.LocalModel.path
-                            NSLog("GOLDEN_EVAL_START modelPath=%@", path)
-                            print("GOLDEN_EVAL_START modelPath=\(path)")
-                            fflush(stdout)
-                            do {
-                                let report = try await GoldenResponseEvaluation.run(modelPath: path)
-                                let summary = "GOLDEN_EVAL_SUMMARY model=\(report.model) passed=\(report.passed)/\(report.total)"
-                                NSLog("%@", summary)
-                                print(summary)
-                                for item in report.cases {
-                                    let statusText = item.issues.isEmpty ? "PASS" : "FAIL: " + item.issues.joined(separator: "; ")
-                                    let resp = (item.response ?? "<nil>").replacingOccurrences(of: "\n", with: " ⏎ ")
-                                    let line = "CASE[\(item.id)] \(statusText) (\(String(format: "%.2f", item.seconds))s) :: \(resp)"
-                                    NSLog("%@", line)
-                                    print(line)
-                                }
-                                fflush(stdout)
-                                try? await Task.sleep(for: .seconds(2))
-                                exit(0)
-                            } catch {
-                                NSLog("GOLDEN_EVAL_ERROR: %@", error.localizedDescription)
-                                print("GOLDEN_EVAL_ERROR: \(error.localizedDescription)")
-                                fflush(stdout)
-                                try? await Task.sleep(for: .seconds(2))
-                                exit(1)
-                            }
-                        }
-                    }
-                    #endif
-                    FiboNotificationDelegate.shared.onOpenSchedule = {
-                        appState.selectedTab = .today
-                        Task { @MainActor in
-                            _ = await LocalScheduleService.runDueSchedules(
-                                in: modelContainer.mainContext, allowGeneration: true)
-                        }
-                    }
-                }
+            #if DEBUG
+            if Self.isEvaluationRun {
+                Text("Running synthetic Fibo evaluation")
+                    .task { exit(await AssistantReplayEvaluation.run()) }
+            } else {
+                mainContent
+            }
+            #else
+            mainContent
+            #endif
         }
         .modelContainer(modelContainer)
         .onChange(of: scenePhase) { _, newPhase in
+            guard !Self.isEvaluationRun else { return }
             if newPhase == .active {
                 DiagnosticsService.shared.recordBreadcrumb("active")
                 Task { @MainActor in
@@ -155,6 +119,32 @@ struct FiboApp: App {
                 }
             }
         }
+    }
+
+    private var mainContent: some View {
+        ContentView()
+            .environmentObject(appState)
+            .modifier(PrivacyShield())
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+                DiagnosticsService.shared.recordBreadcrumb("terminated")
+            }
+            .tint(palette.accent)
+            .environment(\.fiboPalette, palette)
+            .modifier(FiboDisplayPreferences())
+            .onOpenURL { url in
+                handleDeepLink(url)
+            }
+            .onAppear {
+                Self.sharedAppState = appState
+                WidgetSnapshotStore.refresh(in: modelContainer.mainContext)
+                FiboNotificationDelegate.shared.onOpenSchedule = {
+                    appState.selectedTab = .today
+                    Task { @MainActor in
+                        _ = await LocalScheduleService.runDueSchedules(
+                            in: modelContainer.mainContext, allowGeneration: true)
+                    }
+                }
+            }
     }
 
     @MainActor

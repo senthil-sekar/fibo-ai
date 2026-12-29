@@ -26,3 +26,13 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  fibo-contracts:
+    name: Fibo assistant deterministic contracts
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Foundation logic and full evaluation contracts
+        run: |
+          ./scripts/test-logic.sh
+          ./scripts/fibo-eval fast full

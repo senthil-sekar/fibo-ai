@@ -1,0 +1,4 @@
+{"id":"build12.office-india","family":"build12.office","check":"office","input":"Use online and tell me who is president of india","expected":"president of india","critical":true}
+{"id":"build12.office-bare","family":"build12.office","check":"office","input":"Who is president now?","expected":"president of the united states","critical":true}
+{"id":"build12.drive-mom","family":"build12.drive","check":"driveSubject","input":"What is my moms birthday? Search for her doc in my Google Drive","expected":"mom,mother","critical":true}
+{"id":"build11.live-local-gold","family":"build11.live","check":"live","input":"What is the gold rate today in my area?","expected":"true","critical":true}

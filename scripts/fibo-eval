@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case "${1:-}" in
+  fast)
+    suite="${2:-smoke}"
+    shard_index="${3:-0}"
+    shard_count="${4:-1}"
+    mkdir -p .build/evaluations
+    contracts=Tests/Fixtures/Eval/contracts.jsonl
+    if [[ "$suite" == benchmark ]]; then
+      contracts=Tests/Fixtures/Eval/benchmarks/clinc150.jsonl
+    elif [[ "$suite" != smoke && "$suite" != full ]]; then
+      echo "Suite must be smoke, full or benchmark" >&2
+      exit 2
+    fi
+    run_dir="$(mktemp -d ".build/evaluations/fast-$suite.XXXXXX")"
+    swiftc -O -D FIBO_EVAL_CLI -o "$run_dir/evaluate" Fibo/Services/ConversationRouter.swift \
+      Fibo/Assistant/AssistantRules.swift Tests/Evaluation/EvalCore.swift Tests/Evaluation/main.swift
+    echo "Results: $run_dir/results.jsonl"
+    "$run_dir/evaluate" "$suite" "$shard_index" "$shard_count" \
+      "$contracts" "$run_dir/results.jsonl"
+    ;;
+  replay)
+    shift
+    exec ./scripts/run-eval.sh "$@"
+    ;;
+  *)
+    echo "Usage: ./scripts/fibo-eval fast [smoke|full|benchmark [shard-index shard-count]] | replay [sim-uuid]" >&2
+    exit 2
+    ;;
+esac
