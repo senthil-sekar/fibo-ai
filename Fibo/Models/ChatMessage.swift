@@ -27,6 +27,9 @@ final class ChatMessage {
     var contextData: Data?
     var isReminderReply: Bool?
     var suggestedFollowUps: [String]?
+    var replyToMessageID: UUID? = nil
+    var replyToRole: String? = nil
+    var replyToSnippet: String? = nil
 
     // Feedback
     var isHelpful: Bool?
@@ -44,7 +47,10 @@ final class ChatMessage {
         contextTypes: [String]? = nil,
         contextScores: [Float]? = nil,
         isHelpful: Bool? = nil,
-        feedback: String? = nil
+        feedback: String? = nil,
+        replyToMessageID: UUID? = nil,
+        replyToRole: String? = nil,
+        replyToSnippet: String? = nil
     ) {
         self.id = id
         self.content = content
@@ -58,6 +64,13 @@ final class ChatMessage {
         self.contextScores = contextScores
         self.isHelpful = isHelpful
         self.feedback = feedback
+        self.replyToMessageID = replyToMessageID
+        self.replyToRole = replyToRole
+        self.replyToSnippet = replyToSnippet
+    }
+
+    var replyContext: ChatReplyContext {
+        ChatReplyContext(messageID: id, role: role, content: content, timestamp: timestamp)
     }
     
     var isUser: Bool {
@@ -300,6 +313,27 @@ enum MessageRole: String, Codable {
     case user = "user"
     case assistant = "assistant"
     case system = "system"
+}
+
+/// Identifies a specific recent or past chat message that a user is replying to.
+struct ChatReplyContext: Sendable, Equatable {
+    let messageID: UUID
+    let role: String
+    let content: String
+    let timestamp: Date
+
+    var isUser: Bool { role == MessageRole.user.rawValue }
+    var speakerLabel: String { isUser ? "you" : "Fibo" }
+    var promptSpeakerLabel: String { isUser ? "User" : "Fibo" }
+
+    var snippet: String {
+        let singleLine = content
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard singleLine.count > 120 else { return singleLine }
+        return String(singleLine.prefix(119)).trimmingCharacters(in: .whitespaces) + "…"
+    }
 }
 
 // MARK: - Suggested Questions

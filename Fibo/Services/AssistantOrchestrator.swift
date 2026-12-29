@@ -79,6 +79,7 @@ struct AssistantOrchestrator {
         conversationSummary: String? = nil,
         otherChatsContext: String? = nil,
         actionContext: ActionSourceContext? = nil,
+        replyContext: ChatReplyContext? = nil,
         onEvent: (Event) -> Void
     ) async throws -> Outcome {
         try Task.checkCancellation()
@@ -96,7 +97,7 @@ struct AssistantOrchestrator {
         }
 
         let command = WebSearchService.SearchCommand(message)
-        if command != nil || (ConversationRouter.currentOffice(in: message) != nil && attachmentIDs.isEmpty
+        if command != nil || (replyContext == nil && ConversationRouter.currentOffice(in: message) != nil && attachmentIDs.isEmpty
                               && !PrivateSourceAgent.mentionsConnector(message)) {
             actions.reset()
             try await PublicResearchAgent.answerPublicRequest(
@@ -121,7 +122,8 @@ struct AssistantOrchestrator {
 
         let turn = AssistantTurn(message: message, history: history)
         let sources = PrivateSourceAgent.plan(for: turn, attachmentIDs: attachmentIDs,
-                                             isLocalReminder: isLocalReminder, answersPreviousReply: answersPreviousReply)
+                                             isLocalReminder: isLocalReminder,
+                                             answersPreviousReply: answersPreviousReply || (replyContext != nil && !turn.explicitSearch))
         if let reply = try await LocalActionAgent.reply(
             to: turn, sources: sources, actions: actions, in: context,
             isLocalReminder: isLocalReminder, allowChatActions: allowChatActions, rag: rag
@@ -141,6 +143,7 @@ struct AssistantOrchestrator {
         try await AnswerAgent.respond(to: turn, sources: sources, research: research,
                                       styleAdjustment: styleAdjustment, conversationSummary: conversationSummary,
                                       otherChatsContext: otherChatsContext,
+                                      replyContext: replyContext,
                                       rag: rag, onEvent: onEvent)
         return .finished
     }
@@ -425,7 +428,7 @@ private enum AnswerAgent {
     static func respond(
         to turn: AssistantTurn, sources: PrivateSourceAgent.Plan,
         research: PublicResearchAgent.Result, styleAdjustment: String?, conversationSummary: String?,
-        otherChatsContext: String? = nil, rag: RAGService,
+        otherChatsContext: String? = nil, replyContext: ChatReplyContext? = nil, rag: RAGService,
         onEvent: (AssistantOrchestrator.Event) -> Void
     ) async throws {
         let standaloneJoke = ConversationRouter.isJokeRequest(turn.message) && !sources.hasPrivateSource
@@ -436,7 +439,8 @@ private enum AnswerAgent {
             gmailRequest: sources.gmail, driveRequest: sources.drive,
             answersPreviousReply: sources.usesPreviousReply, prefersLocalExplanation: research.prefersLocalExplanation,
             conversationSummary: standaloneJoke ? nil : conversationSummary,
-            otherChatsContext: standaloneJoke ? nil : otherChatsContext
+            otherChatsContext: standaloneJoke ? nil : otherChatsContext,
+            replyContext: replyContext
         ) {
             try Task.checkCancellation()
             switch event {

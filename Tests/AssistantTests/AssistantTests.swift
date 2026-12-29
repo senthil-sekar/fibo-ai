@@ -1712,6 +1712,77 @@ final class AssistantTests: XCTestCase {
         XCTAssertNil(saved.dueDate, "Stale past email date must be cleared for non-scheduling action chips")
     }
 
+    func testScopedReplyContextTargetsSpecificPastMessage() async throws {
+        UserDefaults.standard.set(false, forKey: "strictLocalMode")
+        let database = try container()
+        let context = database.mainContext
+
+        let oldDate = Date(timeIntervalSince1970: 1_760_000_000)
+        let oldAssistant = ChatMessage(
+            content: "Option B uses a titanium bracket with 12mm clearance.",
+            role: MessageRole.assistant.rawValue,
+            timestamp: oldDate
+        )
+        let oldUser = ChatMessage(
+            content: "My workshop shelf width is 84 cm.",
+            role: MessageRole.user.rawValue,
+            timestamp: oldDate.addingTimeInterval(-60)
+        )
+        context.insert(oldAssistant)
+        context.insert(oldUser)
+
+        let linkedReply = ChatMessage(
+            content: "Explain the clearance on Option B",
+            role: MessageRole.user.rawValue,
+            replyToMessageID: oldAssistant.id,
+            replyToRole: oldAssistant.role,
+            replyToSnippet: oldAssistant.replyContext.snippet
+        )
+        context.insert(linkedReply)
+        try context.save()
+
+        XCTAssertEqual(linkedReply.replyToMessageID, oldAssistant.id)
+        XCTAssertEqual(linkedReply.replyToRole, "assistant")
+        XCTAssertEqual(linkedReply.replyToSnippet, "Option B uses a titanium bracket with 12mm clearance.")
+
+        var capturedPrompt = ""
+        let rag = RAGService(provider: ScriptedProvider { _, input in
+            capturedPrompt = input
+            return "Scoped answer about the 12mm clearance."
+        })
+        let orchestrator = AssistantOrchestrator(rag: rag, actions: ChatActionSession(), context: context)
+
+        // Reply scoped to old AI response should include that exact text even with unrelated recent history.
+        var replyText = ""
+        let unrelatedHistory: [(role: String, content: String)] = (1...12).map { idx in
+            (idx.isMultiple(of: 2) ? "assistant" : "user", "Unrelated message \(idx)")
+        }
+        _ = try await orchestrator.respond(
+            to: "Who is president of India?",
+            history: unrelatedHistory,
+            attachmentIDs: [],
+            replyContext: oldAssistant.replyContext
+        ) { event in
+            if case .token(let delta) = event { replyText += delta }
+            if case .reply(let text) = event { replyText = text }
+        }
+        XCTAssertTrue(capturedPrompt.contains("REPLIED-TO MESSAGE (Fibo,"), capturedPrompt)
+        XCTAssertTrue(capturedPrompt.contains("12mm clearance"), capturedPrompt)
+        XCTAssertFalse(capturedPrompt.contains("Unrelated message"), capturedPrompt)
+        XCTAssertTrue(replyText.contains("12mm clearance"), replyText)
+
+        // Reply scoped to old user message should label speaker as User.
+        capturedPrompt = ""
+        _ = try await orchestrator.respond(
+            to: "Convert this to inches",
+            history: unrelatedHistory,
+            attachmentIDs: [],
+            replyContext: oldUser.replyContext
+        ) { _ in }
+        XCTAssertTrue(capturedPrompt.contains("REPLIED-TO MESSAGE (User,"), capturedPrompt)
+        XCTAssertTrue(capturedPrompt.contains("84 cm"), capturedPrompt)
+    }
+
     func testActionExecutionAgentLooksUpShipmentAndFallsBackOnInvalidPlan() async throws {
         UserDefaults.standard.set(false, forKey: "strictLocalMode")
         let database = try container()

@@ -79,6 +79,9 @@ struct ChatView: View {
     @State private var companionFeedbackTask: Task<Void, Never>?
     @State private var feedbackTargetMessage: ChatMessage?
     @State private var feedbackPreviousHelpful: (id: UUID, wasHelpful: Bool?)?
+    @State private var replyingTo: ChatMessage?
+    @State private var deleteMessageTarget: ChatMessage?
+    @State private var scrollTargetMessageID: UUID?
 
     private var companionState: FiboCompanionState {
         FiboCompanionState.resolve(
@@ -232,6 +235,22 @@ struct ChatView: View {
             .alert("Fibo", isPresented: Binding(
                 get: { actionNotice != nil }, set: { if !$0 { actionNotice = nil } }
             )) { Button("OK") { actionNotice = nil } } message: { Text(actionNotice ?? "") }
+            .alert("Delete message?", isPresented: Binding(
+                get: { deleteMessageTarget != nil },
+                set: { if !$0 { deleteMessageTarget = nil } }
+            )) {
+                Button("Delete", role: .destructive) {
+                    if let target = deleteMessageTarget {
+                        deleteMessage(target)
+                    }
+                    deleteMessageTarget = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    deleteMessageTarget = nil
+                }
+            } message: {
+                Text("This permanently removes the message from this chat.")
+            }
             .confirmationDialog(
                 "What should Fibo adjust?",
                 isPresented: Binding(
@@ -395,6 +414,8 @@ struct ChatView: View {
         messages = []
         streamModel.reset()
         hasStreamingTokens = false
+        replyingTo = nil
+        deleteMessageTarget = nil
         sourcePresentation = nil
         nativeActionPresentation = nil
         isLoading = false
@@ -677,6 +698,15 @@ struct ChatView: View {
                             },
                             onFeedback: { isHelpful in
                                 provideFeedback(message: message, isHelpful: isHelpful)
+                            },
+                            onReply: {
+                                startReply(to: message)
+                            },
+                            onDelete: {
+                                deleteMessageTarget = message
+                            },
+                            onJumpToReplySource: { sourceID in
+                                scrollTargetMessageID = sourceID
                             }
                         )
                         .id(message.id)
@@ -721,6 +751,13 @@ struct ChatView: View {
                     await Task.yield()
                     scrollToLatestReply(using: proxy, animated: false)
                 }
+            }
+            .onChange(of: scrollTargetMessageID) { _, targetID in
+                guard let targetID else { return }
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    proxy.scrollTo(targetID, anchor: .center)
+                }
+                scrollTargetMessageID = nil
             }
         }
     }
@@ -979,6 +1016,38 @@ struct ChatView: View {
                 .shadow(color: .black.opacity(0.08), radius: 8, x: 0, y: 2)
                 .padding(.horizontal, 12)
             }
+            if let target = replyingTo, !target.isDetachedFromStore {
+                let ctx = target.replyContext
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(palette.accent)
+                        .frame(width: 3, height: 28)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Replying to \(ctx.speakerLabel)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                        Text(ctx.snippet)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Button {
+                        replyingTo = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel reply")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(palette.accent.opacity(0.22), lineWidth: 0.6))
+                .padding(.horizontal, 12)
+            }
             if speechRecognition.isRecording {
                 Text("Listening · \(inputText.count) characters kept in your draft")
                     .font(.caption.weight(.medium)).foregroundStyle(palette.accent).padding(.vertical, 2)
@@ -1118,7 +1187,13 @@ struct ChatView: View {
         guard currentConversation != nil else { return }
 
         let sentAttachments = suggestion != nil || isLocalReminder || isDirectEmailLookup ? [] : attachments
-        if suggestion == nil { inputText = "" }
+        let activeReplyContext: ChatReplyContext? = suggestion == nil
+            ? replyingTo.flatMap { $0.isDetachedFromStore ? nil : $0.replyContext }
+            : nil
+        if suggestion == nil {
+            inputText = ""
+            replyingTo = nil
+        }
         showNavigation()
 
         // Conversation history (prior turns) before we append the new message.
@@ -1137,7 +1212,10 @@ struct ChatView: View {
         let userChatMessage = ChatMessage(
             content: userMessage,
             role: MessageRole.user.rawValue,
-            conversationId: activeConversation.id
+            conversationId: activeConversation.id,
+            replyToMessageID: activeReplyContext?.messageID,
+            replyToRole: activeReplyContext?.role,
+            replyToSnippet: activeReplyContext?.snippet
         )
         modelContext.insert(userChatMessage)
         userChatMessage.contextData = try? JSONEncoder().encode(sentAttachments.map {
@@ -1166,7 +1244,8 @@ struct ChatView: View {
             answersPreviousReply: answersPreviousReply,
             conversationSummary: conversationSummary,
             otherChatsContext: otherChatsContext,
-            actionContext: actionContext)
+            actionContext: actionContext,
+            replyContext: activeReplyContext)
     }
 
     private func streamAssistantReply(
@@ -1181,6 +1260,7 @@ struct ChatView: View {
         conversationSummary: String? = nil,
         otherChatsContext: String? = nil,
         actionContext: ActionSourceContext? = nil,
+        replyContext: ChatReplyContext? = nil,
         replacing targetMessage: ChatMessage? = nil,
         insertIndex: Int? = nil
     ) {
@@ -1225,7 +1305,8 @@ struct ChatView: View {
                     allowChatActions: allowChatActions, answersPreviousReply: answersPreviousReply,
                     conversationSummary: conversationSummary,
                     otherChatsContext: otherChatsContext,
-                    actionContext: actionContext
+                    actionContext: actionContext,
+                    replyContext: replyContext
                 ) { event in
                     guard activeResponseRunID == runID else { return }
                     switch event {
@@ -1423,6 +1504,8 @@ struct ChatView: View {
         actions.reset()
         streamModel.reset()
         hasStreamingTokens = false
+        replyingTo = nil
+        deleteMessageTarget = nil
         sourcePresentation = nil
         nativeActionPresentation = nil
         applyConversation(target, messages: loaded)
@@ -1538,6 +1621,34 @@ struct ChatView: View {
                 } catch { reportCompanionError("\(url.lastPathComponent): \(error.localizedDescription)") }
             }
         }
+    }
+
+    private func startReply(to message: ChatMessage) {
+        guard !message.isDetachedFromStore else { return }
+        replyingTo = message
+        if ProcessInfo.processInfo.isiOSAppOnMac {
+            isMacInputFocused = true
+        } else {
+            isInputFocused = true
+        }
+    }
+
+    private func deleteMessage(_ target: ChatMessage) {
+        guard !target.isDetachedFromStore else { return }
+        if replyingTo?.id == target.id {
+            replyingTo = nil
+        }
+        if followUpGeneration?.reply == target.id {
+            followUpGeneration = nil
+        }
+        if let conversation = currentConversation, conversation.summaryThroughMessageID == target.id {
+            conversation.summary = nil
+            conversation.summaryThroughMessageID = nil
+        }
+        messages.removeAll { $0.id == target.id }
+        modelContext.delete(target)
+        currentConversation?.updatedAt = Date()
+        try? modelContext.save()
     }
 
     private func provideFeedback(message: ChatMessage, isHelpful: Bool) {
@@ -1850,6 +1961,9 @@ struct MessageBubble: View {
     var isFeedbackDisabled = false
     let onShowContext: () -> Void
     let onFeedback: (Bool) -> Void
+    var onReply: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
+    var onJumpToReplySource: ((UUID) -> Void)? = nil
 
     @State private var saveKind: RecordKind?
     @State private var didCopy = false
@@ -1861,13 +1975,31 @@ struct MessageBubble: View {
             EmptyView()
         } else if message.isUser {
             bubbleContent
+                .contextMenu {
+                    if let onReply {
+                        Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)
+                    }
+                    Button("Copy text", systemImage: "doc.on.doc", action: copyResponse)
+                    if let onDelete {
+                        Divider()
+                        Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
+                    }
+                }
+                .onDisappear { copyResetTask?.cancel() }
         } else {
             bubbleContent
                 .contextMenu {
+                    if let onReply {
+                        Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)
+                    }
                     Button("Copy text", systemImage: "doc.on.doc") { copyResponse() }
                     Button("Save as output", systemImage: "doc.badge.plus") { saveKind = .output }
                     Button("Review as memory", systemImage: "brain") { saveKind = .memory }
                     Button("Create a task", systemImage: "checklist") { saveKind = .task }
+                    if let onDelete {
+                        Divider()
+                        Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
+                    }
                 }
                 .onDisappear { copyResetTask?.cancel() }
                 .sheet(item: $saveKind) { kind in
@@ -1886,6 +2018,27 @@ struct MessageBubble: View {
 
             VStack(alignment: message.isUser ? .trailing : .leading, spacing: 8) {
                 if message.isUser {
+                    if let sourceID = message.replyToMessageID, let snippet = message.replyToSnippet, !snippet.isEmpty {
+                        let speaker = message.replyToRole == MessageRole.user.rawValue ? "you" : "Fibo"
+                        Button {
+                            onJumpToReplySource?(sourceID)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrowshape.turn.up.left")
+                                    .font(.caption2)
+                                Text("Replying to \(speaker): \(snippet)")
+                                    .font(.caption2)
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.9), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Replying to \(speaker): \(snippet)")
+                    }
                     ForEach(AssistantStore.references(for: message), id: \.documentId) { attachment in
                         Label(attachment.title, systemImage: "paperclip").font(.caption).foregroundStyle(.secondary)
                     }
@@ -1915,8 +2068,58 @@ struct MessageBubble: View {
                     }
                 }
 
+                if message.isUser {
+                    HStack(spacing: 6) {
+                        if let onReply {
+                            Button(action: onReply) {
+                                Image(systemName: "arrowshape.turn.up.left")
+                                    .font(.caption)
+                                    .padding(5)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Reply to message")
+                            .foregroundStyle(.secondary.opacity(0.8))
+                        }
+
+                        Button(action: copyResponse) {
+                            Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
+                                .font(.caption)
+                                .padding(5)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(didCopy ? "Copied message" : "Copy message")
+                        .foregroundStyle(didCopy ? .green : .secondary.opacity(0.8))
+
+                        if let onDelete {
+                            Button(action: onDelete) {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                                    .padding(5)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Delete message")
+                            .foregroundStyle(.secondary.opacity(0.8))
+                        }
+                    }
+                }
+
                 if message.isAssistant {
                     HStack(spacing: 12) {
+                        if let onReply {
+                            Button(action: onReply) {
+                                Image(systemName: "arrowshape.turn.up.left")
+                                    .font(.caption)
+                                    .padding(6)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Reply to response")
+                            .foregroundStyle(.secondary)
+                        }
+
                         // Speaker button for AI responses
                         Button {
                             if textToSpeech.isSpeaking {
@@ -1999,8 +2202,14 @@ struct MessageBubble: View {
     }
 
     private func copyResponse() {
-        let displayText = isGreetingReply ? ConversationRouter.greetingDisplayText(message.content) : message.content
-        UIPasteboard.general.string = ChatMarkdownParser.plainText(from: displayText)
+        let displayText: String
+        if message.isUser {
+            displayText = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            UIPasteboard.general.string = displayText
+        } else {
+            displayText = isGreetingReply ? ConversationRouter.greetingDisplayText(message.content) : message.content
+            UIPasteboard.general.string = ChatMarkdownParser.plainText(from: displayText)
+        }
         didCopy = true
         copyResetTask?.cancel()
         copyResetTask = Task {
