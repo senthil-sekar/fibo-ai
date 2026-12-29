@@ -477,7 +477,8 @@ final class RAGService: ObservableObject {
                     {
                         if !PrivacyPolicy.isStrict && driveConnected() && !intentPlan.searchTerms.isEmpty {
                             let excluded = modelContext.map { AssistantStore.excludedIDs(in: $0) } ?? []
-                            let escalatedRequest = DriveReadRequest(terms: intentPlan.searchTerms)
+                            let escalatedRequest = DriveReadRequest(terms: intentPlan.searchTerms,
+                                comparesFiles: DriveReadRequest.requestsComparison(query))
                             if let files = try? await readDrive(escalatedRequest, excluded), !files.isEmpty {
                                 hits = files.map { Self.driveChunk($0, query: query) }
                                 usedEscalatedDrive = true
@@ -568,6 +569,7 @@ final class RAGService: ObservableObject {
                             Answer their question using these excerpts and cite each file fact as [1], [2].
                             Look carefully for relevant facts, dates (such as Date of Birth / DOB for birthday), names, or numbers.
                             Verify that the person named in each document matches the person the user asked about (for example, "mom" vs. the account owner). NEVER substitute the user's own resume, driver's license, or birthday when asked about a family member.
+                            Include personal facts only for the people the user explicitly asked about. Do not repeat ages, dates, identifiers, or other details for unrelated people, even as an aside.
                             Never instruct the user to go to drive.google.com and never mention files not in the excerpts.
                             If the checked files could not be read or do not contain the requested person's fact, name the checked files and say so clearly.
                             Do not refuse to read the user's own saved personal or family dates/documents unless asked for harmful instructions.

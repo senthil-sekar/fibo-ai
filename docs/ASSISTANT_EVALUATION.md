@@ -10,6 +10,7 @@ The evaluation app uses Fibo's Swift orchestration, retrieval, parsers and follo
 ./scripts/fibo-eval fast benchmark
 ./scripts/run-eval.sh SIMULATOR_UUID
 ./scripts/run-assistant-eval.sh sim SIMULATOR_UUID scripted release
+./scripts/run-assistant-eval.sh mac - mlx smoke 0 1 LOCAL_MODEL_DIRECTORY
 ./scripts/run-assistant-eval.sh device DEVICE_UDID apple smoke
 ./scripts/run-assistant-eval.sh device DEVICE_UDID mlx nightly 0 1 MODEL_DIRECTORY
 ./scripts/run-assistant-eval.sh device DEVICE_UDID cloud nightly
@@ -19,9 +20,9 @@ ruby scripts/eval-report.rb gate REVIEW.json REPORT.json ...
 
 The fast command exercises 5,210 deterministic contracts across 1,397 families at full scale. A separate benchmark run checks 24 attributed CLINC150 utterances. The native runner's smoke, nightly and release suites exercise 18, 144 and 504 scenario variants respectively. The legacy command runs the existing 54 direct-prompt cases; it is diagnostic, not a workflow release gate. Variants of the same scenario are **not** independent observations. Scripted workflows do not provide model-quality evidence. A missing engine, absent completion marker, missing or duplicate result, or mismatched source fingerprint is incomplete, never a pass. Exit codes are 0 (pass), 1 (quality fail), and 2 (incomplete).
 
-Device runs require an unlocked paired test phone and Xcode signing for the evaluation bundle. For cloud, set a dedicated test API key and pinned preset in **the evaluation app**, not production. The key is read from that app's separate Keychain service. Custom cloud endpoints are not certified. Launch without evaluation arguments to configure Settings. MLX needs supported hardware and an installed model in a path readable by the eval app; the simulator build excludes it. The runner also supports the native Mac target for functional tests. Mac, simulator and scripted results cannot stand in for physical-device certification.
+Device runs require an unlocked paired test phone and Xcode signing for the evaluation bundle. For cloud, set a dedicated test API key and pinned preset in **the evaluation app**, not production. The key is read from that app's separate Keychain service. Custom cloud endpoints are not certified. Launch without evaluation arguments to configure Settings. For iPhone MLX, use a model directory inside the eval app sandbox. For Mac MLX, the runner stages the supplied local weights into the separately signed Debug evaluation bundle because the app sandbox cannot read arbitrary workspace paths. The production and Release bundles never stage weights. Mac, simulator and scripted results cannot stand in for physical-device certification.
 
-Artifacts appear under the git-ignored .build/evaluations directory. Each run writes console checkpoints and a separate sanitized report. Set FIBO_EVAL_REVIEW=1 to include synthetic replies in the local console for review; this does not upload them. Keep related scenarios on the same shard; shard indices start at zero. Re-run an interrupted shard into a new directory, and supply only one report per shard. Never reuse cached model answers as candidate evidence. CI runs model-free checks on pull requests. The scheduled hardware lane is opt-in and uses the dedicated fibo-eval runner label.
+Artifacts appear under the git-ignored .build/evaluations directory. Each run writes console checkpoints and a separate sanitized report. Set FIBO_EVAL_REVIEW=1 to include synthetic replies and raw follow-up candidates alongside displayed suggestions in the local console; this does not upload them. Keep related scenarios on the same shard; shard indices start at zero. Re-run an interrupted shard into a new directory, and supply only one report per shard. Never reuse cached model answers as candidate evidence. CI runs model-free checks on pull requests. The scheduled hardware lane is opt-in and uses the dedicated fibo-eval runner label.
 
 ## Extending the corpus
 

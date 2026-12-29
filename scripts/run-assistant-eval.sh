@@ -56,6 +56,10 @@ printf '%s\n' "$target" > "$run_dir/target"
 
 options=()
 if [[ "$target" != sim ]]; then options+=(-allowProvisioningUpdates); fi
+if [[ "$target" == mac && "$engine" == mlx && -n "$model_path" ]]; then
+    model_path="$(cd "$model_path" && pwd -P)"
+    options+=("FIBO_EVAL_MODEL_DIRECTORY=$model_path")
+fi
 if [[ -n "${FIBO_EVAL_PACKAGES_DIR:-}" ]]; then
     options+=(-clonedSourcePackagesDirPath "$FIBO_EVAL_PACKAGES_DIR" -disableAutomaticPackageResolution)
 fi
@@ -73,7 +77,13 @@ if [[ "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" != "$app_id"
     exit 2
 fi
 args=(--run-golden-eval --engine "$engine" --suite "$suite" --shard-index "$shard_index" --shard-count "$shard_count")
-if [[ -n "$model_path" ]]; then args+=(--model-path "$model_path"); fi
+if [[ -n "$model_path" ]]; then
+    if [[ "$target" == mac && "$engine" == mlx ]]; then
+        args+=(--bundled-model "$(basename "$model_path")")
+    else
+        args+=(--model-path "$model_path")
+    fi
+fi
 if [[ "${FIBO_EVAL_REVIEW:-0}" == 1 ]]; then args+=(--review-output); fi
 
 case "$target" in
@@ -92,7 +102,7 @@ case "$target" in
     mac)
         wrapper="$run_dir/FiboEvalMac.app"
         mkdir -p "$wrapper/Wrapper"
-        cp -a "$app" "$wrapper/Wrapper/Fibo.app"
+        cp -ac "$app" "$wrapper/Wrapper/Fibo.app"
         ln -s Wrapper/Fibo.app "$wrapper/WrappedBundle"
         launch=(open -n -W --stdout "$PWD/$run_dir/console.log" --stderr "$PWD/$run_dir/stderr.log" "$wrapper" --args "${args[@]}")
         ;;

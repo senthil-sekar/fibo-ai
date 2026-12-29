@@ -521,7 +521,7 @@ D1B000000000000000000004,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# Type a script or drag a script file from your workspace to insert its path.\n# Enable MLX Macros\n";
+			shellScript = "/bin/sh \"$SRCROOT/scripts/stage-eval-model.sh\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

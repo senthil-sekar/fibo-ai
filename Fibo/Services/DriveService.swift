@@ -416,8 +416,27 @@ class DriveService: NSObject, ObservableObject {
                 .filter { !excludedIDs.contains($0.id) && DriveFormats.readingMimeType($0.mimeType) != nil }
         }
 
+        // Once a readable file has the requested family member in its name
+        // or folder, don't send unrelated owners' files to the model.
+        let relationships: Set<String> = [
+            "mom", "mother", "dad", "father", "wife", "husband", "son", "daughter", "brother", "sister"
+        ]
+        let requestedPeople = Set(subjectTerms.map { $0.lowercased() }).intersection(relationships)
+        func identifiesFamilyMember(_ value: String) -> Bool {
+            ConversationRouter.normalizedTokens(value).contains { term in
+                if requestedPeople.contains(term) { return true }
+                if term.hasSuffix("'s") { return requestedPeople.contains(String(term.dropLast(2))) }
+                return false
+            }
+        }
+        let personMatches = requestedPeople.isEmpty || request.comparesFiles ? [] : matches.filter { file in
+            guard DriveFormats.readingMimeType(file.mimeType) != nil else { return false }
+            return identifiesFamilyMember(file.name) || (file.parents ?? []).contains { parent in
+                folderNamesByID[parent].map(identifiesFamilyMember) ?? false
+            }
+        }
         let rankedMatches = rankDriveFiles(
-            matches,
+            personMatches.isEmpty ? matches : personMatches,
             terms: request.terms,
             subjectTerms: subjectTerms,
             folderNamesByID: folderNamesByID,

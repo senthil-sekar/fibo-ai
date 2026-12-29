@@ -12,14 +12,20 @@ import Foundation
 
 struct DriveReadRequest {
     let terms: [String]
+    let comparesFiles: Bool
 
     static func mentionsDrive(_ message: String) -> Bool {
         message.range(of: #"\b(?:google drive|my drive|(?:in|on|from|search|check)\s+drive)\b"#,
                       options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    init(terms: [String]) {
+    init(terms: [String], comparesFiles: Bool = false) {
         self.terms = Array(terms.prefix(6)).map { String($0.prefix(64)) }
+        self.comparesFiles = comparesFiles
+    }
+
+    static func requestsComparison(_ text: String) -> Bool {
+        !Set(ConversationRouter.normalizedTokens(text)).isDisjoint(with: ["compare", "contrast", "versus", "difference", "differences"])
     }
 
     static func expandSearchTerms(_ tokens: [String]) -> [String] {
@@ -31,9 +37,9 @@ struct DriveReadRequest {
             case "birthday", "bday", "birthdate", "born":
                 additions = [token, "birth", "dob"]
             case "mom", "mother":
-                additions = [token, "mother"]
+                additions = [token, lower == "mom" ? "mother" : "mom"]
             case "dad", "father":
-                additions = [token, "father"]
+                additions = [token, lower == "dad" ? "father" : "dad"]
             case "passport", "license", "visa":
                 additions = [token]
             default:
@@ -87,6 +93,7 @@ struct DriveReadRequest {
             }
             .filter { !$0.isEmpty && !filler.contains($0.lowercased()) }
         terms = Self.expandSearchTerms(nameOrTopic)
+        comparesFiles = Self.requestsComparison(text)
     }
 }
 

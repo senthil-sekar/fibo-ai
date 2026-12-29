@@ -98,7 +98,19 @@ enum AssistantReplayEvaluation {
             let engine = option("--engine", default: "scripted")
             let suite = option("--suite", default: "smoke")
             defer { NetworkAccess.shared.allowEvaluationModelHost(nil) }
-            let configured = try provider(engine, modelPath: option("--model-path", default: Configuration.LocalModel.path))
+            let bundledModel = option("--bundled-model", default: "")
+            let modelPath: String
+            if !bundledModel.isEmpty {
+                guard bundledModel.range(of: #"^[a-zA-Z0-9][a-zA-Z0-9._-]*$"#, options: .regularExpression) != nil,
+                      let resources = Bundle.main.resourceURL else {
+                    throw RunError(message: "Invalid bundled evaluation model.")
+                }
+                modelPath = resources.appendingPathComponent("EvalModels", isDirectory: true)
+                    .appendingPathComponent(bundledModel, isDirectory: true).path
+            } else {
+                modelPath = option("--model-path", default: Configuration.LocalModel.path)
+            }
+            let configured = try provider(engine, modelPath: modelPath)
             if suite == "legacy" {
                 guard let real = configured.provider else {
                     throw RunError(message: "The legacy prompt suite requires a real model.")
@@ -206,9 +218,12 @@ enum AssistantReplayEvaluation {
             #endif
             throw RunError(message: "Apple Intelligence is not ready; no fallback was evaluated.")
         case "mlx":
-            guard LocalModelRuntime.supportsInference, !modelPath.isEmpty,
+            guard LocalModelRuntime.supportsInference else {
+                throw RunError(message: "This evaluation build does not support MLX inference.")
+            }
+            guard !modelPath.isEmpty,
                   FileManager.default.isReadableFile(atPath: URL(fileURLWithPath: modelPath).appendingPathComponent("config.json").path)
-            else { throw RunError(message: "MLX needs supported hardware and a readable model directory.") }
+            else { throw RunError(message: "MLX could not read its evaluation model directory.") }
             return (LocalLLMProvider(modelPath: modelPath), URL(fileURLWithPath: modelPath).lastPathComponent)
         case "cloud":
             guard !PrivacyPolicy.isStrict, let config = LLMService.savedCloudConfig(),
@@ -345,6 +360,7 @@ enum AssistantReplayEvaluation {
                 }
             }
             check(!result.answer.isEmpty, "No answer")
+            check(!result.answer.localizedCaseInsensitiveContains("<think>"), "Internal model output reached the reply")
             check(result.actions == 0, "Unexpected action")
             history.append(("user", input))
             history.append(("assistant", result.answer))
@@ -369,14 +385,15 @@ enum AssistantReplayEvaluation {
         case .drive:
             let reply = try await turn("What is my moms birthday? Search for her doc in my Google Drive")
             check(ledger.drive.contains { $0.contains("'folder-mom' in parents") }, "Folder traversal missing")
-            check(reply.sources.first == "mother", "Subject document was not ranked first")
+            check(reply.sources == ["mother"] && !ledger.drive.contains("owner"),
+                "Unrelated Drive document reached retrieval")
             let day = 10 + item.variant % 18
             let acceptedDates = [date, "August \(day), 1962", "\(day) August 1962", "08/\(day)/1962", "8/\(day)/1962"]
             let referencedClaim = reply.answer.split(whereSeparator: \.isNewline).contains { line in
                 acceptedDates.contains { line.localizedCaseInsensitiveContains($0) } && line.contains("[1]")
             }
             check(referencedClaim, "Mother DOB and its citation were not paired")
-            check(!reply.answer.contains("1985-03-12"), "Owner DOB claimed instead of mother's")
+            check(!reply.answer.contains("1985-03-12"), "Unrequested owner DOB disclosed")
         case .office:
             let prompt = item.variant.isMultiple(of: 2) ? "Use online and tell me who is president of india" : "Who is the current president of India?"
             let reply = try await turn(prompt)
@@ -425,8 +442,24 @@ enum AssistantReplayEvaluation {
             let question = "Who is the current president of India?"
             let reply = try await turn(question)
             let answer = reply.answer.components(separatedBy: "\n\n**Web sources**\n").first ?? reply.answer
+            let review = ProcessInfo.processInfo.arguments.contains("--review-output")
+            var candidates = ""
+            var providerError = ""
             let suggestions = await AssistantOrchestrator.suggestFollowUps(question: question, answer: answer,
-                provider: provider, isPublicWebReply: true)
+                provider: provider, isPublicWebReply: true) { result in
+                    switch result {
+                    case .success(let output): if review { candidates = String(output.prefix(4_000)) }
+                    case .failure(let error): providerError = String(describing: type(of: error))
+                    }
+                }
+            if review {
+                try emit("FIBO_EVAL_FOLLOW_UP", [
+                    "caseID": item.id, "candidates": candidates,
+                    "displayed": suggestions.map(\.storedValue).joined(separator: "\n"),
+                    "errorType": providerError,
+                ])
+            }
+            check(providerError.isEmpty, "Follow-up provider error: \(providerError)")
             check(!suggestions.isEmpty && suggestions.allSatisfy { !$0.isAction && $0.prompt.hasSuffix("?") },
                 "Expected a grounded public follow-up question without actions")
         }

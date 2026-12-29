@@ -286,8 +286,41 @@ struct TurnBoundary {
     }
 }
 
+/// Hides internal Qwen blocks, including incomplete tags across stream chunks.
+struct QwenAnswerFilter {
+    private var pending = ""
+    private var inReasoning = false
+
+    mutating func consume(_ chunk: String) -> String {
+        var text = pending + chunk
+        pending = ""
+        var visible = ""
+        while !text.isEmpty {
+            let tag = inReasoning ? "</think>" : "<think>"
+            if let match = text.range(of: tag, options: .caseInsensitive) {
+                if !inReasoning { visible += text[..<match.lowerBound] }
+                text = String(text[match.upperBound...])
+                inReasoning.toggle()
+                continue
+            }
+            let limit = min(tag.count - 1, text.count)
+            let suffixLength = (0...limit).reversed().first {
+                tag.hasPrefix(text.suffix($0).lowercased())
+            } ?? 0
+            if !inReasoning { visible += text.dropLast(suffixLength) }
+            pending = String(text.suffix(suffixLength))
+            break
+        }
+        return visible
+    }
+}
+
 struct LocalLLMProvider: LLMProvider {
     let modelPath: String
+
+    private struct ModelArchitecture: Decodable {
+        let model_type: String
+    }
 
     func complete(systemPrompt: String, userMessage: String, history: [[String: String]]) async throws -> String {
         try await complete(systemPrompt: systemPrompt, userMessage: userMessage, history: history, maxOutputTokens: nil, temperature: nil)
@@ -346,6 +379,9 @@ struct LocalLLMProvider: LLMProvider {
                             attempt.sampleMemory()
 
                             let inference = Configuration.LLM.inference
+                            let architecture = (try? Data(contentsOf: dir.appendingPathComponent("config.json")))
+                                .flatMap { try? JSONDecoder().decode(ModelArchitecture.self, from: $0) }
+                            let isQwen3 = architecture?.model_type.hasPrefix("qwen3") == true
                             let boundedHistory = inference.trimHistory(
                                 history, systemPrompt: systemPrompt, userMessage: userMessage)
                             let prior: [Chat.Message] = boundedHistory.compactMap { entry in
@@ -366,20 +402,24 @@ struct LocalLLMProvider: LLMProvider {
                                     maxKVSize: inference.tokenWindow,
                                     temperature: Float(temperature ?? inference.temperature),
                                     topP: Float(inference.topP),
-                                    topK: inference.topK))
+                                    topK: inference.topK),
+                                additionalContext: isQwen3 ? ["enable_thinking": false] : nil)
                             var hasContent = false
                             var boundary = TurnBoundary()
+                            var answerFilter = QwenAnswerFilter()
                             for try await chunk in session.streamResponse(to: userMessage) {
                                 try Task.checkCancellation()
-                                let output = boundary.consume(chunk)
+                                let text = boundary.consume(chunk)
+                                let output = isQwen3 ? answerFilter.consume(text) : text
                                 if !hasContent { hasContent = output.contains { !$0.isWhitespace } }
                                 attempt.sampleMemory()
                                 if !output.isEmpty, case .terminated = continuation.yield(output) { throw CancellationError() }
                                 if boundary.stopped { break }
                             }
                             try Task.checkCancellation()
-                            if !boundary.pending.isEmpty { continuation.yield(boundary.pending) }
-                            guard hasContent || !boundary.pending.isEmpty else { throw LLMError.emptyResponse }
+                            let trailing = isQwen3 ? answerFilter.consume(boundary.pending) : boundary.pending
+                            if !trailing.isEmpty { continuation.yield(trailing) }
+                            guard hasContent || !trailing.isEmpty else { throw LLMError.emptyResponse }
                         }
                         try Task.checkCancellation()
                         diagnostics.finishGeneration(attempt, outcome: .success)

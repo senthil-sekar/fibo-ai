@@ -1209,6 +1209,21 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(plain.consume("2 <") + plain.consume(" 3"), "2 < 3")
     }
 
+    func testQwenAnswerFilterNeverEmitsSplitOrUnclosedReasoning() {
+        let marked = "<think>hidden example</think>Visible answer"
+        for offset in 0...marked.count {
+            var filter = QwenAnswerFilter()
+            let first = filter.consume(String(marked.prefix(offset)))
+            let second = filter.consume(String(marked.dropFirst(offset)))
+            XCTAssertEqual(first + second, "Visible answer", "Chunk split at \(offset)")
+        }
+        var unclosed = QwenAnswerFilter()
+        XCTAssertEqual(unclosed.consume("<think>"), "")
+        XCTAssertEqual(unclosed.consume("still hidden"), "")
+        var plain = QwenAnswerFilter()
+        XCTAssertEqual(plain.consume("2 <") + plain.consume(" 3"), "2 < 3")
+    }
+
     func testPrimaryInboxUsesLiveHeadersAndHonorsStrictLocal() async throws {
         let database = try container()
         var reads = 0
@@ -1384,6 +1399,34 @@ final class AssistantTests: XCTestCase {
                 stream.finish()
             }
         }
+    }
+
+    func testPublicFollowUpUsesOnlyQuestionInstructionsAndExamples() async {
+        let chips = await FollowUpAgent.suggest(
+            question: "Who is the current president of India?",
+            answer: "Rowan Vale has served as the current president of India since 2022.",
+            isPublicWebReply: true
+        ) { instructions, input, examples in
+            XCTAssertTrue(instructions.contains("Do not propose actions"))
+            XCTAssertTrue(input.contains("Start each line with ASK:"))
+            XCTAssertFalse(input.contains("ACT:"))
+            XCTAssertTrue(examples.filter { $0["role"] == "assistant" }.allSatisfy {
+                $0["content"]?.hasPrefix("ASK:") == true
+            })
+            return """
+            ACT: Change my browser settings
+            ASK: Can you email Rowan Vale?
+            ASK: Can you check my saved notes for Rowan Vale?
+            ASK: What is Rowan Vale’s political party?
+            """
+        }
+        XCTAssertEqual(chips.map(\.prompt), ["What is Rowan Vale’s political party?"])
+
+        let namedSubject = FollowUpAgent.groundedSuggestions(
+            from: "ASK: What role does Rowan Vale play in Indian politics?\nASK: Who founded the Indian National Congress?",
+            question: "Who is the current president of India?",
+            answer: "The current president of India is **Rowan Vale** [1].", isPublicWebReply: true)
+        XCTAssertEqual(namedSubject.map(\.prompt), ["What role does Rowan Vale play in Indian politics?"])
     }
 
     func testFollowUpAgentExtractsInlineActionsAndRejectsUnsafeOrBlockedOnes() {
@@ -2736,8 +2779,8 @@ final class AssistantTests: XCTestCase {
 
         let results = try await DriveService.fetchMatchingFiles(query, transport: transport)
         XCTAssertEqual(listCalls, 2)
-        XCTAssertEqual(downloadedIDs.first, "mompdf")
-        XCTAssertEqual(results.map(\.id), ["mompdf", "chat"])
+        XCTAssertEqual(downloadedIDs, ["mompdf"])
+        XCTAssertEqual(results.map(\.id), ["mompdf"])
     }
 
     func testDriveSearchPrioritizesSubjectMatchedFolderAndRecordsFolderName() async throws {
@@ -2765,8 +2808,13 @@ final class AssistantTests: XCTestCase {
         }
 
         let results = try await DriveService.fetchMatchingFiles(query, transport: transport)
-        XCTAssertEqual(results.first?.id, "mom_doc")
+        XCTAssertEqual(results.map(\.id), ["mom_doc"])
         XCTAssertEqual(results.first?.folderName, "Mom")
+
+        let comparison = try XCTUnwrap(DriveReadRequest("Compare my passport and my mom's passport in Google Drive"))
+        let compared = try await DriveService.fetchMatchingFiles(comparison, transport: transport)
+        XCTAssertTrue(compared.map(\.id).contains("mom_doc"))
+        XCTAssertTrue(compared.map(\.id).contains("resume"))
     }
 
     func testEmailCleaningStripsStyleBlocksAndHiddenCharacters() {
