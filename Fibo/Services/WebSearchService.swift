@@ -308,7 +308,7 @@ enum WebSearchService {
         return urls
     }
 
-    static func tavilyExtractRequest(urls: [URL], key: String) throws -> URLRequest {
+    static func tavilyExtractRequest(urls: [URL], key: String, depth: String = "basic") throws -> URLRequest {
         try PrivacyPolicy.requireConnection()
         let validURLs = urls.compactMap { validatedPublicHTTPSURL($0.absoluteString) }.prefix(3)
         guard !validURLs.isEmpty else { throw SearchError.invalidQuery }
@@ -316,7 +316,7 @@ enum WebSearchService {
         guard !cleanKey.isEmpty else { throw SearchError.setup }
         let body: [String: Any] = [
             "urls": validURLs.map(\.absoluteString),
-            "extract_depth": "basic",
+            "extract_depth": depth,
             "format": "markdown",
         ]
         var request = URLRequest(url: URL(string: "https://api.tavily.com/extract")!)
@@ -327,6 +327,44 @@ enum WebSearchService {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         request.timeoutInterval = 25
         return request
+    }
+
+    static func looksLikeJSShell(_ results: [WebSearchResult]) -> Bool {
+        guard !results.isEmpty else { return true }
+        let shellPhrases = [
+            "requires javascript", "enable javascript", "javascript is required",
+            "turn on javascript", "please enable js", "browser does not support javascript",
+            "markdown version of",
+        ]
+        return results.allSatisfy { item in
+            let lower = item.snippet.lowercased()
+            return shellPhrases.contains(where: lower.contains)
+        }
+    }
+
+    static func markdownAlternateURL(for url: URL, in results: [WebSearchResult] = []) -> URL? {
+        // 1. Check for an explicit `.md` link embedded in the extracted stub.
+        for item in results {
+            if let range = item.snippet.range(of: #"https://[^\s"'<>()]+\.md\b"#, options: .regularExpression),
+               let alt = validatedPublicHTTPSURL(String(item.snippet[range])) {
+                return alt
+            }
+        }
+        // 2. For Apple Developer Documentation URLs, append `.md` directly (official Markdown endpoint).
+        if url.host?.lowercased() == "developer.apple.com",
+           url.path.hasPrefix("/documentation/"),
+           !url.path.lowercased().hasSuffix(".md") {
+            let trimmedPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return validatedPublicHTTPSURL("https://developer.apple.com/\(trimmedPath).md")
+        }
+        return nil
+    }
+
+    private static func stripLeadingHTMLComment(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("<!--"),
+              let end = trimmed.range(of: "-->") else { return trimmed }
+        return trimmed[end.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func tavilyResearchRequest(
@@ -430,7 +468,7 @@ enum WebSearchService {
             // Office pages often list past holders first; the incumbent can be
             // near the end of the introduction, beyond the normal snippet cap.
             if let office {
-                guard let match = incumbent(in: extract, office: office) else { return nil }
+                guard let match = incumbent(in: extract, office: office, title: title) else { return nil }
                 return sanitizedResult(title: title, rawURL: url, snippet: match.excerpt)
             }
             return sanitizedResult(title: title, rawURL: url, snippet: extract)
@@ -441,36 +479,55 @@ enum WebSearchService {
 
     /// Extract only an explicit current-tense attribution for the requested office.
     /// A page mentioning a historical holder or a related office isn't evidence.
-    private static func incumbent(in text: String, office: String) -> (name: String, excerpt: String)? {
-        let role = NSRegularExpression.escapedPattern(for: office)
+    private static func incumbent(in text: String, office: String, title: String = "") -> (name: String, excerpt: String)? {
+        var roles = [office]
+        let lowerTitle = title.lowercased()
+        let lowerText = text.lowercased()
+        let lowerOffice = office.lowercased()
+        // Wikipedia's office articles (e.g. "President of India") often drop "of India" in the
+        // incumbent sentence ("Droupadi Murmu is the 15th and current president, having taken office...").
+        if let ofRange = lowerOffice.range(of: " of "),
+           (lowerTitle == lowerOffice || lowerText.contains(lowerOffice)) {
+            roles.append(String(office[..<ofRange.lowerBound]))
+        }
+
         let name = #"(\p{Lu}[\p{L}’'-]+(?: \p{Lu}[\p{L}’'-]+){0,5})"#
-        let ordinal = #"(?:\d+(?:st|nd|rd|th)\s+and\s+)?"#
-        let patterns = [
-            #"(?i:\b(?:current|incumbent) \#(role) is )\#(name)\b"#,
-            #"(?i:\bcurrent officeholder is )\#(name)\b"#,
-            #"\b\#(name)(?i:(?:, who)? (?:is|has served as|has been serving as|has been) (?:the )?\#(ordinal)(?:current|incumbent) \#(role)(?=[.,;:]|$| since | serving ))"#,
-            #"\b\#(name)(?i: (?:has been serving as|has served as|has been) (?:the )?(?:\d+(?:st|nd|rd|th) )?\#(role) since \d+)"#,
-        ]
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern),
-                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-                  let range = Range(match.range(at: 1), in: text),
-                  let excerpt = Range(match.range, in: text) else { continue }
-            return (String(text[range]), String(text[excerpt]))
+        let ordinal = #"(?:\d+(?:st|nd|rd|th)\s+(?:and\s+)?)?"#
+        let roleSuffix = #"(?=[.,;:]|$| since | serving |,?\s+having taken office)"#
+        for candidateRole in roles {
+            let role = NSRegularExpression.escapedPattern(for: candidateRole)
+            let patterns = [
+                #"(?i:\b(?:current|incumbent) \#(role) is )\#(name)\b"#,
+                #"(?i:\bcurrent officeholder is )\#(name)\b"#,
+                #"\b\#(name)(?i:(?:, who)? (?:is|is serving as|has served as|has been serving as|has been) (?:the )?\#(ordinal)(?:current|incumbent) \#(role)\#(roleSuffix))"#,
+                #"\b\#(name)(?i: (?:has been serving as|has served as|is serving as|has been) (?:the )?(?:\d+(?:st|nd|rd|th) )?\#(role)(?: since \d+|,?\s+having taken office))"#,
+            ]
+            for pattern in patterns {
+                guard let regex = try? NSRegularExpression(pattern: pattern),
+                      let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                      let range = Range(match.range(at: 1), in: text),
+                      let excerpt = Range(match.range, in: text) else { continue }
+                return (String(text[range]), String(text[excerpt]))
+            }
         }
         return nil
     }
 
-    static func officeReply(office: String, results: [WebSearchResult]) -> String {
+    static func verifiedOfficeReply(office: String, results: [WebSearchResult]) -> String? {
         let matches = results.compactMap { result in
-            incumbent(in: result.snippet, office: office).map { ($0.name, result) }
+            incumbent(in: result.snippet, office: office, title: result.title).map { ($0.name, result) }
         }
         if let (name, source) = matches.first, matches.allSatisfy({ $0.0 == name }) {
             let title = office.capitalized.replacingOccurrences(of: " Of ", with: " of ")
                 .replacingOccurrences(of: " The ", with: " the ")
             return "The current \(title) is **\(name)** [1]." + sourceLinks([source])
         }
-        return "I couldn’t verify who currently holds the office of \(office). I don’t want to guess."
+        return nil
+    }
+
+    static func officeReply(office: String, results: [WebSearchResult]) -> String {
+        verifiedOfficeReply(office: office, results: results)
+            ?? "I couldn’t verify who currently holds the office of \(office). I don’t want to guess."
     }
 
     static func decodeDuckDuckGo(_ data: Data, fallbackTitle: String = "DuckDuckGo Instant Answer") throws -> [WebSearchResult] {
@@ -627,8 +684,63 @@ enum WebSearchService {
         transport: @escaping Transport = { try await NetworkAccess.shared.data(for: $0) }
     ) async throws -> [WebSearchResult] {
         try PrivacyPolicy.requireConnection()
-        let request = try tavilyExtractRequest(urls: urls, key: key)
-        return try await perform(request, transport: transport, decode: decodeTavilyExtract)
+        // If a URL has a known official Markdown alternate (e.g. Apple Developer docs),
+        // fetch it directly — fast, clean, and bypasses JS-only shells without extra credits.
+        if urls.count == 1, let first = urls.first,
+           first.host?.lowercased() == "developer.apple.com",
+           let mdURL = markdownAlternateURL(for: first),
+           let mdResult = try? await fetchMarkdown(url: mdURL, displayURL: first, transport: transport) {
+            return [mdResult]
+        }
+
+        let basicReq = try tavilyExtractRequest(urls: urls, key: key, depth: "basic")
+        let basicResults = try await perform(basicReq, transport: transport, decode: decodeTavilyExtract)
+        guard looksLikeJSShell(basicResults) else { return basicResults }
+
+        if let first = urls.first, let mdURL = markdownAlternateURL(for: first, in: basicResults),
+           let mdResult = try? await fetchMarkdown(url: mdURL, displayURL: first, transport: transport) {
+            return [mdResult]
+        }
+
+        let advancedReq = try tavilyExtractRequest(urls: urls, key: key, depth: "advanced")
+        if let advancedResults = try? await perform(advancedReq, transport: transport, decode: decodeTavilyExtract),
+           !looksLikeJSShell(advancedResults) {
+            return advancedResults
+        }
+        throw SearchError.noResults
+    }
+
+    private static func fetchMarkdown(
+        url mdURL: URL,
+        displayURL: URL,
+        transport: Transport
+    ) async throws -> WebSearchResult {
+        try PrivacyPolicy.requireConnection()
+        guard let safeURL = validatedPublicHTTPSURL(mdURL.absoluteString) else {
+            throw SearchError.invalidQuery
+        }
+        var request = URLRequest(url: safeURL)
+        request.setValue("text/markdown, text/plain, */*", forHTTPHeaderField: "Accept")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.timeoutInterval = 15
+        let (data, response) = try await transport(request)
+        try PrivacyPolicy.requireConnection()
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              data.count <= 2 * 1024 * 1024,
+              let raw = String(data: data, encoding: .utf8) else {
+            throw SearchError.unavailable
+        }
+        let cleaned = stripLeadingHTMLComment(raw)
+        guard !cleaned.isEmpty,
+              let result = sanitizedResult(
+                  title: displayURL.lastPathComponent.isEmpty ? (displayURL.host ?? displayURL.absoluteString) : displayURL.lastPathComponent.capitalized,
+                  rawURL: displayURL.absoluteString,
+                  snippet: cleaned,
+                  maxSnippetLength: 2_400
+              ) else {
+            throw SearchError.noResults
+        }
+        return result
     }
 
     static func streamResearch(

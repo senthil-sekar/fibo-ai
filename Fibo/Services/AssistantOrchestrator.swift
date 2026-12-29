@@ -306,8 +306,16 @@ private enum PublicResearchAgent {
         }
         try Task.checkCancellation()
         if let office {
-            onEvent(.reply(notice + WebSearchService.officeReply(office: office, results: results)))
-            return
+            if let verified = WebSearchService.verifiedOfficeReply(office: office, results: results) {
+                onEvent(.reply(notice + verified))
+                return
+            }
+            if results.isEmpty {
+                onEvent(.reply(notice + WebSearchService.officeReply(office: office, results: results)))
+                return
+            }
+            // Fall through to strictly grounded AnswerAgent synthesis when live search
+            // returned results whose wording didn't match a narrow regex pattern.
         }
         if !notice.isEmpty { onEvent(.token(notice)) }
         let turn = AssistantTurn(message: question, history: [])
@@ -337,6 +345,19 @@ private enum PublicResearchAgent {
                     if let extracted = try? await WebSearchService.extract(urls: pastedURLs, key: key, transport: transport),
                        !extracted.isEmpty {
                         return Result(excerpts: extracted)
+                    }
+                    // If extraction hit a JS-only SPA wall even on advanced extract, fall back to web search
+                    // using the URL host + path tokens instead of summarizing a "requires JavaScript" stub.
+                    if let first = pastedURLs.first {
+                        let fallbackTerms = ([first.host ?? ""] + first.pathComponents)
+                            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "/._-")) }
+                            .filter { !$0.isEmpty }
+                            .joined(separator: " ")
+                        if !fallbackTerms.isEmpty,
+                           let hits = try? await WebSearchService.search(query: fallbackTerms, intent: turn.message, mode: .tavily, key: key, transport: transport) {
+                            let usable = hits.filter { !WebSearchService.looksLikeJSShell([$0]) }
+                            if !usable.isEmpty { return Result(excerpts: usable) }
+                        }
                     }
                 }
             }

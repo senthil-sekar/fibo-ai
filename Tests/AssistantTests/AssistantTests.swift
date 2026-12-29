@@ -2144,15 +2144,38 @@ final class AssistantTests: XCTestCase {
         let urls = WebSearchService.publicHTTPSURLs(in: "Summarize https://developer.apple.com/documentation/swift and ignore file:///etc/passwd and http://example.com")
         XCTAssertEqual(urls.map(\.absoluteString), ["https://developer.apple.com/documentation/swift"])
 
-        let extracted = try await WebSearchService.extract(urls: urls, key: "tvly-test", transport: { request in
+        let mdExtracted = try await WebSearchService.extract(urls: urls, key: "tvly-test", transport: { request in
+            XCTAssertEqual(request.url?.absoluteString, "https://developer.apple.com/documentation/swift.md")
+            let md = "<!-- {\"title\":\"Swift\"} -->\n# Swift\nBuild apps using a powerful open language."
+            return (Data(md.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        XCTAssertTrue(mdExtracted.first?.snippet.hasPrefix("# Swift") == true)
+
+        let genericURLs = [URL(string: "https://example.com/docs/guide")!]
+        let extracted = try await WebSearchService.extract(urls: genericURLs, key: "tvly-test", transport: { request in
             XCTAssertEqual(request.url?.absoluteString, "https://api.tavily.com/extract")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer tvly-test")
             let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
             XCTAssertEqual(body["format"] as? String, "markdown")
-            let data = Data(#"{"results":[{"url":"https://developer.apple.com/documentation/swift","raw_content":"Swift is a safe, fast language."}]}"#.utf8)
+            let data = Data(#"{"results":[{"url":"https://example.com/docs/guide","raw_content":"Guide content here."}]}"#.utf8)
             return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         })
-        XCTAssertEqual(extracted.first?.snippet, "Swift is a safe, fast language.")
+        XCTAssertEqual(extracted.first?.snippet, "Guide content here.")
+
+        // JS-shell stub on basic extract automatically retries advanced extract.
+        var extractDepths: [String] = []
+        let rendered = try await WebSearchService.extract(urls: genericURLs, key: "tvly-test", transport: { request in
+            let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+            let depth = body["extract_depth"] as? String ?? ""
+            extractDepths.append(depth)
+            let content = depth == "basic"
+                ? String(repeating: "Navigation menu link ", count: 30) + "This page requires JavaScript to view its content."
+                : "Rendered SPA documentation content."
+            let data = Data("{\"results\":[{\"url\":\"https://example.com/docs/guide\",\"raw_content\":\"\(content)\"}]}".utf8)
+            return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        XCTAssertEqual(extractDepths, ["basic", "advanced"])
+        XCTAssertTrue(rendered.first?.snippet.contains("Rendered SPA") == true)
 
         XCTAssertEqual(
             WebSearchService.SearchCommand("Deep research: Apple Vision framework"),
@@ -2218,6 +2241,13 @@ final class AssistantTests: XCTestCase {
         """#.utf8)
         let officeholderHit = try WebSearchService.decodeWikipedia(currentOfficeholderWiki, office: "president of exampleland")
         XCTAssertTrue(officeholderHit.first?.snippet.contains("Maya Lin") == true)
+
+        let indiaShortWiki = Data(#"""
+        {"query":{"pages":{"1":{"title":"President of India","index":1,"fullurl":"https://en.wikipedia.org/wiki/President_of_India","extract":"The president of India is the head of state of the Republic of India. Droupadi Murmu is the 15th and current president, having taken office on 25 July 2022."}}}}
+        """#.utf8)
+        let indiaShortHit = try WebSearchService.decodeWikipedia(indiaShortWiki, office: "president of india")
+        XCTAssertTrue(indiaShortHit.first?.snippet.contains("Droupadi Murmu") == true)
+        XCTAssertTrue(WebSearchService.officeReply(office: "president of india", results: indiaShortHit).contains("Droupadi Murmu"))
 
         let historicalWiki = Data(#"""
         {"query":{"pages":{"1":{"title":"Zakir Husain","index":1,"fullurl":"https://en.wikipedia.org/wiki/Zakir_Husain","extract":"Zakir Husain served as the 3rd president of India from 1967 until his death in 1969."}}}}
