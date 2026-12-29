@@ -65,7 +65,7 @@ struct TavilySearchOptions: Equatable {
 enum WebSearchService {
     static let tavilyKeyAccount = "tavily-search"
     static let modeKey = "webSearchMode"
-    private static let userAgent = "Fibo/1.0 (local-first iOS assistant)"
+    private static let userAgent = "Fibo/1.0 (https://github.com/senthil-sekar/fibo-ai; local-first iOS assistant)"
 
     static var savedMode: SearchMode {
         let raw = UserDefaults.standard.string(forKey: modeKey) ?? SearchMode.automatic.rawValue
@@ -507,7 +507,13 @@ enum WebSearchService {
                       let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
                       let range = Range(match.range(at: 1), in: text),
                       let excerpt = Range(match.range, in: text) else { continue }
-                return (String(text[range]), String(text[excerpt]))
+                let rawName = String(text[range])
+                let cleanName = rawName.replacingOccurrences(
+                    of: #"^(?:Democrat|Democratic|Republican|Conservative|Labour|Liberal|Independent|Incumbent|Former)\s+"#,
+                    with: "",
+                    options: [.regularExpression, .caseInsensitive]
+                )
+                return (cleanName, String(text[excerpt]))
             }
         }
         return nil

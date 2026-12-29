@@ -2249,6 +2249,13 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(indiaShortHit.first?.snippet.contains("Droupadi Murmu") == true)
         XCTAssertTrue(WebSearchService.officeReply(office: "president of india", results: indiaShortHit).contains("Droupadi Murmu"))
 
+        let caGovWiki = Data(#"""
+        {"query":{"pages":{"1":{"title":"Governor of California","index":1,"fullurl":"https://en.wikipedia.org/wiki/Governor_of_California","extract":"The governor of California is the head of government of California. Democrat Gavin Newsom is the 40th and current governor, having taken office in 2019."}}}}
+        """#.utf8)
+        let caGovHit = try WebSearchService.decodeWikipedia(caGovWiki, office: "governor of california")
+        XCTAssertTrue(WebSearchService.officeReply(office: "governor of california", results: caGovHit).contains("**Gavin Newsom**"))
+        XCTAssertFalse(WebSearchService.officeReply(office: "governor of california", results: caGovHit).contains("Democrat Gavin Newsom"))
+
         let historicalWiki = Data(#"""
         {"query":{"pages":{"1":{"title":"Zakir Husain","index":1,"fullurl":"https://en.wikipedia.org/wiki/Zakir_Husain","extract":"Zakir Husain served as the 3rd president of India from 1967 until his death in 1969."}}}}
         """#.utf8)
