@@ -404,6 +404,8 @@ enum ConversationRouter {
              "what's the date and time", "what is the date and time", "date and time",
              "current date and time", "what's today date and time", "what is today date and time":
             return "It’s \(now.formatted(date: .complete, time: .shortened)) on your device."
+        case "stop", "stop checking", "stop now", "halt":
+            return "Stopped."
         default:
             break
         }

@@ -675,6 +675,17 @@ enum GoldenResponseEvaluation {
                expected: "True",
                issue: Fixture.hasRepetitionLoop("the cat sat on the cat sat on the cat sat on the mat") ? nil : "Missed repetition loop")
 
+        // 10. Core assistant persona & immediate-stop contracts
+        record("stop-halts-immediately", category: "routing", query: "Stop",
+               expected: "Stopped.",
+               issue: ConversationRouter.directReply(for: "Stop") == "Stopped." ? nil : "Did not halt with Stopped.")
+        let personaLower = Configuration.LLM.persona.lowercased()
+        let requiredPersonaSignals = ["short, simple english", "one stable recommendation", "chart", "warn once", "i will", "until confirmed", "stopped."]
+        let missingPersona = requiredPersonaSignals.filter { !personaLower.contains($0) }
+        record("persona-style-contract", category: "formatting", severity: "standard", query: "Configuration.LLM.persona",
+               expected: "Contains core style, honesty, verification, and stop rules",
+               issue: missingPersona.isEmpty ? nil : "Missing: \(missingPersona.joined(separator: ", "))")
+
         return out
     }
 }
