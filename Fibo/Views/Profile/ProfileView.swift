@@ -1205,6 +1205,17 @@ struct AIProviderSettingsView: View {
     @AppStorage(LLMService.cloudModelKey) private var modelID = ""
     @AppStorage(LLMService.cloudCustomURLKey) private var customBaseURL = ""
     @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocal = PrivacyPolicy.strictLocalDefault
+    @AppStorage(LLMService.thinkingModeValueKey) private var thinkingModeRaw = LLMService.ThinkingMode.auto.rawValue
+
+    private var thinkingModeBinding: Binding<LLMService.ThinkingMode> {
+        Binding(
+            get: { LLMService.ThinkingMode(rawValue: thinkingModeRaw) ?? LLMService.thinkingMode },
+            set: {
+                thinkingModeRaw = $0.rawValue
+                LLMService.thinkingMode = $0
+            }
+        )
+    }
 
     @State private var apiKeyInput = ""
     @State private var hasSavedKey = false
@@ -1248,6 +1259,20 @@ struct AIProviderSettingsView: View {
                 Text("Active Engine")
             } footer: {
                 Text("Retrieval, reminders, journals, and Keychain secrets always stay on your device. Apple Intelligence uses iOS 26+ guided generation with zero download.")
+            }
+
+            Section {
+                Picker("Think before answering", selection: thinkingModeBinding) {
+                    ForEach(LLMService.ThinkingMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text("Auto thinks only on comparisons, decisions, planning, attached files, and complex follow-ups—keeping quick questions fast. On enables deeper reasoning on every reply (slower).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Reasoning")
             }
 
             if selectedBackend == .appleIntelligence {

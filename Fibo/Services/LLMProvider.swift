@@ -28,6 +28,14 @@ protocol LLMProvider: Sendable {
         history: [[String: String]],
         temperature: Double?
     ) -> AsyncThrowingStream<String, Error>
+
+    func streamComplete(
+        systemPrompt: String,
+        userMessage: String,
+        history: [[String: String]],
+        temperature: Double?,
+        thinking: Bool?
+    ) -> AsyncThrowingStream<String, Error>
 }
 
 extension LLMProvider {
@@ -38,6 +46,16 @@ extension LLMProvider {
         temperature: Double?
     ) -> AsyncThrowingStream<String, Error> {
         streamComplete(systemPrompt: systemPrompt, userMessage: userMessage, history: history)
+    }
+
+    func streamComplete(
+        systemPrompt: String,
+        userMessage: String,
+        history: [[String: String]],
+        temperature: Double?,
+        thinking: Bool?
+    ) -> AsyncThrowingStream<String, Error> {
+        streamComplete(systemPrompt: systemPrompt, userMessage: userMessage, history: history, temperature: temperature)
     }
 }
 
@@ -348,11 +366,17 @@ struct LocalLLMProvider: LLMProvider {
     func streamComplete(
         systemPrompt: String, userMessage: String, history: [[String: String]], temperature: Double?
     ) -> AsyncThrowingStream<String, Error> {
-        streamComplete(systemPrompt: systemPrompt, userMessage: userMessage, history: history, maxOutputTokens: nil, temperature: temperature)
+        streamComplete(systemPrompt: systemPrompt, userMessage: userMessage, history: history, maxOutputTokens: nil, temperature: temperature, thinking: nil)
+    }
+
+    func streamComplete(
+        systemPrompt: String, userMessage: String, history: [[String: String]], temperature: Double?, thinking: Bool?
+    ) -> AsyncThrowingStream<String, Error> {
+        streamComplete(systemPrompt: systemPrompt, userMessage: userMessage, history: history, maxOutputTokens: nil, temperature: temperature, thinking: thinking)
     }
 
     private func streamComplete(
-        systemPrompt: String, userMessage: String, history: [[String: String]], maxOutputTokens: Int?, temperature: Double? = nil
+        systemPrompt: String, userMessage: String, history: [[String: String]], maxOutputTokens: Int?, temperature: Double? = nil, thinking: Bool? = nil
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -395,15 +419,20 @@ struct LocalLLMProvider: LLMProvider {
                                 }
                             }
 
+                            let requestedThinking = thinking ?? (LLMService.thinkingMode == .on)
+                            let enableThinking = isQwen3 && requestedThinking
+                            let targetMaxTokens = enableThinking
+                                ? max(inference.maxOutputTokens, 900)
+                                : min(maxOutputTokens ?? inference.maxOutputTokens, inference.maxOutputTokens)
                             let session = ChatSession(
                                 container, instructions: systemPrompt, history: prior,
                                 generateParameters: GenerateParameters(
-                                    maxTokens: min(maxOutputTokens ?? inference.maxOutputTokens, inference.maxOutputTokens),
+                                    maxTokens: targetMaxTokens,
                                     maxKVSize: inference.tokenWindow,
                                     temperature: Float(temperature ?? inference.temperature),
                                     topP: Float(inference.topP),
                                     topK: inference.topK),
-                                additionalContext: isQwen3 ? ["enable_thinking": false] : nil)
+                                additionalContext: isQwen3 ? ["enable_thinking": enableThinking] : nil)
                             var hasContent = false
                             var boundary = TurnBoundary()
                             var answerFilter = QwenAnswerFilter()

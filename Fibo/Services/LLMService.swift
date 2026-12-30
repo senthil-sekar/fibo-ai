@@ -96,6 +96,105 @@ enum LLMService {
     static let cloudPresetKey = "cloudLLMPreset"
     static let cloudModelKey = "cloudLLMModel"
     static let cloudCustomURLKey = "cloudLLMCustomBaseURL"
+    static let thinkingModeKey = "assistantThinkingMode"
+    static let thinkingModeValueKey = "assistantThinkingModeValue"
+
+    enum ThinkingMode: String, CaseIterable, Identifiable, Sendable {
+        case auto
+        case on
+        case off
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .auto: return "Auto"
+            case .on: return "On"
+            case .off: return "Off"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .auto: return "sparkles"
+            case .on: return "brain.fill"
+            case .off: return "bolt.fill"
+            }
+        }
+
+        var subtitle: String {
+            switch self {
+            case .auto: return "Think only when needed"
+            case .on: return "Think before every reply (slower)"
+            case .off: return "Fast replies (no thinking)"
+            }
+        }
+
+        var next: ThinkingMode {
+            switch self {
+            case .auto: return .on
+            case .on: return .off
+            case .off: return .auto
+            }
+        }
+    }
+
+    static var thinkingMode: ThinkingMode {
+        get {
+            if let raw = UserDefaults.standard.string(forKey: thinkingModeValueKey),
+               let parsed = ThinkingMode(rawValue: raw) {
+                return parsed
+            }
+            // Migrate legacy boolean toggle if explicitly saved previously.
+            if let legacy = UserDefaults.standard.object(forKey: thinkingModeKey) as? Bool {
+                return legacy ? .on : .off
+            }
+            return .auto
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: thinkingModeValueKey)
+            UserDefaults.standard.set(newValue == .on, forKey: thinkingModeKey)
+        }
+    }
+
+    static var thinkingEnabled: Bool {
+        get { thinkingMode == .on }
+        set { thinkingMode = newValue ? .on : .off }
+    }
+
+    /// Decides whether the assistant should use deeper thinking for this specific turn.
+    static func shouldThink(
+        for query: String,
+        mode: ThinkingMode = thinkingMode,
+        route: ConversationRouter.Route? = nil,
+        hasAttachments: Bool = false,
+        hasPrivateSources: Bool = false
+    ) -> Bool {
+        switch mode {
+        case .on: return true
+        case .off: return false
+        case .auto:
+            let effectiveRoute = route ?? ConversationRouter.route(query)
+            if effectiveRoute == .smallTalk { return false }
+            if ConversationRouter.isSimpleMathQuery(query) { return false }
+            if ConversationRouter.directReply(for: query) != nil { return false }
+            if hasAttachments || hasPrivateSources { return true }
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count >= 120 || trimmed.filter({ $0 == "?" }).count >= 2 { return true }
+            let lower = trimmed.lowercased()
+            let reasoningSignals = [
+                " vs ", "versus", "compare", "pros and cons", "tradeoff", "trade-off",
+                "difference between", "which is better", "which one", "best option",
+                "should i buy", "worth buying", "worth it", "recommend", "decide",
+                "step by step", "debug", "analyze", "analyse", "why does", "why did",
+                "explain why", "calculate", "budget", "conflict", "that's mine", "thats mine",
+                "not mine", "wrong one", "instead", "spouses", "spouse's",
+            ]
+            if reasoningSignals.contains(where: lower.contains) { return true }
+            if effectiveRoute == .writing { return trimmed.count >= 45 }
+            return false
+        }
+    }
 
     static var selectedBackend: AIBackend {
         get {

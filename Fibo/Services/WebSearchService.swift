@@ -1073,6 +1073,24 @@ struct OnlineSearchForm: View {
 // MARK: - On-Device Location & Nearby Store Search (Apple Maps, Privacy-Gated)
 
 enum NearbyPlaceSearchService {
+    static let clarificationPrompt = "What store or product are you looking for nearby?"
+
+    static func isNearbyPlaceFollowUp(message: String, history: [(role: String, content: String)]) -> Bool {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.count <= 60,
+              !trimmed.contains("?"),
+              !ConversationRouter.isGreeting(trimmed),
+              ConversationRouter.directReply(for: trimmed) == nil,
+              !PrivateSourceAgent.mentionsConnector(trimmed),
+              !ReminderTiming.isSchedulingRequest(trimmed),
+              ConversationRouter.route(trimmed) != .smallTalk else { return false }
+        guard let lastAssistant = history.last(where: { $0.role == MessageRole.assistant.rawValue })?.content else {
+            return false
+        }
+        return lastAssistant.trimmingCharacters(in: .whitespacesAndNewlines) == clarificationPrompt
+    }
+
     static func isNearbyPlaceQuery(_ message: String) -> Bool {
         let lower = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let signals = [
@@ -1090,7 +1108,7 @@ enum NearbyPlaceSearchService {
         ) != nil
     }
 
-    static func searchQuery(for message: String, history: [(role: String, content: String)]) -> String {
+    static func searchQuery(for message: String, history: [(role: String, content: String)]) -> String? {
         var cleaned = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let stripPatterns = [
             #"(?i)\b(?:can you|could you|please|find|show|me|a|an|the|where can i buy|where to buy|nearby|near me|around me|close to me|near my location)\b"#,
@@ -1108,19 +1126,29 @@ enum NearbyPlaceSearchService {
         let words = cleaned.lowercased().split(separator: " ").map(String.init)
         let isGeneric = words.isEmpty || words.allSatisfy(generic.contains)
         if isGeneric {
-            // Pull the product or shopping item from recent user turns (e.g., "Dgx spark" -> "Where can i buy?" -> "Find a nearby stores").
+            let questionPrefixes = [
+                "do ", "did ", "does ", "is ", "are ", "was ", "were ", "what ", "what's ",
+                "who ", "when ", "where ", "why ", "how ", "can ", "could ", "should ",
+                "will ", "would ", "have ", "has ", "tell ", "check ", "summarize ", "summarise ",
+                "find my ", "show my ", "list my ",
+            ]
+            // Pull only a real product/shopping topic from recent user turns — never emails, dates, questions, or commands.
             for turn in history.reversed() where turn.role == MessageRole.user.rawValue {
                 let candidate = turn.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 let lower = candidate.lowercased()
                 guard !candidate.isEmpty,
+                      !candidate.contains("?"),
                       !isNearbyPlaceQuery(candidate),
                       !ConversationRouter.isGreeting(candidate),
-                      lower != "where can i buy?",
-                      lower != "where can i buy" else { continue }
+                      !PrivateSourceAgent.mentionsConnector(candidate),
+                      !ReminderTiming.isSchedulingRequest(candidate),
+                      ConversationRouter.directReply(for: candidate) == nil,
+                      ConversationRouter.route(candidate) != .smallTalk,
+                      !questionPrefixes.contains(where: lower.hasPrefix) else { continue }
                 let trimmedTopic = String(candidate.prefix(60))
                 return "\(trimmedTopic) store"
             }
-            return "electronics store"
+            return nil
         }
         return String(cleaned.prefix(80))
     }
@@ -1130,7 +1158,9 @@ enum NearbyPlaceSearchService {
         guard !PrivacyPolicy.isStrict else {
             return "Strict Local mode is on, so nearby store lookup is paused. Turn off Strict Local in **Settings → Privacy** to search Apple Maps."
         }
-        let query = searchQuery(for: message, history: history)
+        guard let query = searchQuery(for: message, history: history) else {
+            return clarificationPrompt
+        }
         let locationResult = await OneShotLocationProvider.requestCurrentLocation()
         guard let location = locationResult.location else {
             switch locationResult.status {
@@ -1172,6 +1202,9 @@ enum NearbyPlaceSearchService {
             }
             return "### Nearby stores for \(query)\n" + lines.joined(separator: "\n")
         } catch {
+            if let mkError = error as? MKError, mkError.code == .placemarkNotFound {
+                return "I didn’t find nearby places matching **\(query)**. Try a store type or product name (like *Target*, *grocery store*, or *electronics store*)."
+            }
             return "Apple Maps search couldn’t complete for **\(query)** (\(error.localizedDescription)). Please try again shortly."
         }
     }

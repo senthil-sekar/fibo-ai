@@ -19,6 +19,11 @@ struct ChatView: View {
     @EnvironmentObject private var appState: AppState
     @AppStorage("localModelPath") private var selectedModelPath = ""
     @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocalMode = PrivacyPolicy.strictLocalDefault
+    @AppStorage(LLMService.thinkingModeValueKey) private var thinkingModeRaw = LLMService.ThinkingMode.auto.rawValue
+
+    private var thinkingMode: LLMService.ThinkingMode {
+        LLMService.ThinkingMode(rawValue: thinkingModeRaw) ?? LLMService.thinkingMode
+    }
 
     @State private var currentConversation: Conversation?
     @State private var messages: [ChatMessage] = []
@@ -1053,7 +1058,7 @@ struct ChatView: View {
                     .font(.caption.weight(.medium)).foregroundStyle(palette.accent).padding(.vertical, 2)
             }
 
-            HStack(alignment: .bottom, spacing: 8) {
+            HStack(alignment: .bottom, spacing: 6) {
                 Menu {
                     Button("Choose files", systemImage: "folder") { showingFileImporter = true }
                         .disabled(attachments.count >= 4)
@@ -1061,9 +1066,9 @@ struct ChatView: View {
                         .disabled(attachments.count >= 4)
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(palette.accent)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                         .background(palette.accent.opacity(0.10), in: Circle())
                 }
                 .accessibilityLabel("Attach files")
@@ -1074,9 +1079,9 @@ struct ChatView: View {
                     toggleVoiceInput()
                 } label: {
                     Image(systemName: speechRecognition.isRecording ? "mic.fill" : "mic")
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(speechRecognition.isRecording ? .red : palette.accent)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                         .background(
                             speechRecognition.isRecording ? Color.red.opacity(0.12) : palette.accent.opacity(0.10),
                             in: Circle()
@@ -1085,6 +1090,40 @@ struct ChatView: View {
                 .accessibilityLabel(speechRecognition.isRecording ? "Stop dictation" : "Start dictation")
                 .accessibilityValue(speechRecognition.isRecording ? "Recording" : "Not recording")
                 .disabled(isLoading || !ragService.isReady || isStartingVoiceInput)
+
+                // Thinking mode menu: pick Auto, On, or Off directly with clear icons and labels.
+                Menu {
+                    ForEach(LLMService.ThinkingMode.allCases) { mode in
+                        Button {
+                            thinkingModeRaw = mode.rawValue
+                            LLMService.thinkingMode = mode
+                        } label: {
+                            Label {
+                                Text("\(mode.title) — \(mode.subtitle)")
+                            } icon: {
+                                Image(systemName: thinkingMode == mode ? "checkmark" : mode.icon)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: thinkingMode.icon)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(
+                            thinkingMode == .on ? .white : (thinkingMode == .auto ? palette.accent : .secondary)
+                        )
+                        .frame(width: 34, height: 34)
+                        .background(
+                            thinkingMode == .on
+                                ? palette.fill
+                                : (thinkingMode == .auto ? palette.accent.opacity(0.14) : Color.primary.opacity(0.06)),
+                            in: Circle()
+                        )
+                }
+                .accessibilityIdentifier("ChatThinkingToggle")
+                .accessibilityLabel("Thinking mode")
+                .accessibilityValue(thinkingMode.title)
+                .help("Thinking mode: \(thinkingMode.title) — \(thinkingMode.subtitle)")
+                .disabled(isLoading)
 
                 Group {
                     if ProcessInfo.processInfo.isiOSAppOnMac {

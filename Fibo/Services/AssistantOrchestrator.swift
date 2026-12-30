@@ -109,7 +109,8 @@ struct AssistantOrchestrator {
 
         if replyContext == nil, attachmentIDs.isEmpty, actionContext == nil,
            !PrivateSourceAgent.mentionsConnector(message),
-           NearbyPlaceSearchService.isNearbyPlaceQuery(message) {
+           NearbyPlaceSearchService.isNearbyPlaceQuery(message)
+               || NearbyPlaceSearchService.isNearbyPlaceFollowUp(message: message, history: history) {
             actions.reset()
             onEvent(.researching(true))
             let reply = await NearbyPlaceSearchService.searchReply(for: message, history: history)
@@ -877,6 +878,7 @@ enum FollowUpAgent {
             #"\bdocument\s+titled\s+["']?(?:file\s+content\s+limitation|available\s+data|no\s+image\s+details)"#,
             #"\bdraft\s+a\s+reply\s+to\s+confirm\b"#,
             #"\bsuggest\s+exploring\s+topics\b"#,
+            #"\b(?:check|review)\s+your\s+inbox\s+manually\b"#,
         ]
         return !outOfScopePatterns.contains {
             lower.range(of: $0, options: .regularExpression) != nil

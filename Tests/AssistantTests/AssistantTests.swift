@@ -1791,9 +1791,11 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(dateTimeReply?.contains("2026") == true, dateTimeReply ?? "nil")
         XCTAssertNotNil(ConversationRouter.directReply(for: "What is today's date?", now: fixedDate))
 
-        // 2. "unopened emails" routes to Gmail unread lookup.
+        // 2. "unopened emails" routes to deterministic Gmail unread lookup.
         let unopened = try XCTUnwrap(GmailReadRequest("Do I have any unopened emails"))
         XCTAssertTrue(unopened.query.contains("is:unread"), unopened.query)
+        XCTAssertTrue(unopened.listUnread)
+        XCTAssertTrue(unopened.canAnswerWithoutModel)
 
         // 3. Leaked <end_of_turn> tokens are stripped on display.
         let cleaned = ChatMarkdownParser.sanitizeForDisplay("Hello<end_of_turn>.<end_of_turn>.<end_of_turn>")
@@ -1815,16 +1817,58 @@ final class AssistantTests: XCTestCase {
         XCTAssertNotNil(retryPlan.drive)
         XCTAssertFalse(retryPlan.usesPreviousReply)
 
-        // 6. Nearby store detection extracts shopping topic from recent chat turns.
+        // 6. Nearby store detection extracts shopping topic and ignores non-shopping questions/emails.
         XCTAssertTrue(NearbyPlaceSearchService.isNearbyPlaceQuery("Find a nearby stores"))
         let storeQuery = NearbyPlaceSearchService.searchQuery(
             for: "Find a nearby stores",
             history: [("user", "Dgx spark"), ("user", "Where can i buy?")]
         )
-        XCTAssertTrue(storeQuery.lowercased().contains("dgx spark"), storeQuery)
+        XCTAssertTrue(storeQuery?.lowercased().contains("dgx spark") == true, storeQuery ?? "nil")
+        XCTAssertNil(NearbyPlaceSearchService.searchQuery(
+            for: "Find a nearby stores",
+            history: [("user", "Do I have any unopened emails")]
+        ))
+        XCTAssertTrue(NearbyPlaceSearchService.isNearbyPlaceFollowUp(
+            message: "bestbuy",
+            history: [("user", "Find a nearby stores"), ("assistant", NearbyPlaceSearchService.clarificationPrompt)]
+        ))
+        XCTAssertFalse(NearbyPlaceSearchService.isNearbyPlaceFollowUp(
+            message: "Stop",
+            history: [("user", "Find a nearby stores"), ("assistant", NearbyPlaceSearchService.clarificationPrompt)]
+        ))
 
-        // 7. Bad small-talk actions are blocked.
+        // Thinking mode defaults to Auto, migrates legacy Bool, and picks deeper reasoning only when warranted.
+        let prevThinking = UserDefaults.standard.object(forKey: LLMService.thinkingModeKey)
+        let prevThinkingValue = UserDefaults.standard.object(forKey: LLMService.thinkingModeValueKey)
+        defer {
+            if let prevThinking { UserDefaults.standard.set(prevThinking, forKey: LLMService.thinkingModeKey) }
+            else { UserDefaults.standard.removeObject(forKey: LLMService.thinkingModeKey) }
+            if let prevThinkingValue { UserDefaults.standard.set(prevThinkingValue, forKey: LLMService.thinkingModeValueKey) }
+            else { UserDefaults.standard.removeObject(forKey: LLMService.thinkingModeValueKey) }
+        }
+        UserDefaults.standard.removeObject(forKey: LLMService.thinkingModeKey)
+        UserDefaults.standard.removeObject(forKey: LLMService.thinkingModeValueKey)
+        XCTAssertEqual(LLMService.thinkingMode, .auto)
+        XCTAssertFalse(LLMService.shouldThink(for: "Hi"))
+        XCTAssertFalse(LLMService.shouldThink(for: "Stop"))
+        XCTAssertFalse(LLMService.shouldThink(for: "What's today's date and time?"))
+        XCTAssertFalse(LLMService.shouldThink(for: "2 + 2"))
+        XCTAssertTrue(LLMService.shouldThink(for: "Compare Mac Studio vs RTX 3090"))
+        XCTAssertTrue(LLMService.shouldThink(for: "Should I buy a second laptop?"))
+        XCTAssertTrue(LLMService.shouldThink(for: "These are my spouses, find my moms"))
+        XCTAssertTrue(LLMService.shouldThink(for: "Summarize this", hasAttachments: true))
+        XCTAssertTrue(LLMService.shouldThink(for: "Hi", mode: .on))
+        XCTAssertFalse(LLMService.shouldThink(for: "Compare A vs B", mode: .off))
+        // Legacy Bool migration
+        UserDefaults.standard.removeObject(forKey: LLMService.thinkingModeValueKey)
+        UserDefaults.standard.set(true, forKey: LLMService.thinkingModeKey)
+        XCTAssertEqual(LLMService.thinkingMode, .on)
+        LLMService.thinkingMode = .off
+        XCTAssertEqual(LLMService.thinkingMode, .off)
+
+        // 7. Bad small-talk and manual-inbox actions are blocked.
         XCTAssertFalse(FollowUpAgent.isInAppAction("Draft a reply to confirm you're doing well and suggest exploring topics together"))
+        XCTAssertFalse(FollowUpAgent.isInAppAction("Check your inbox manually to confirm unopened emails"))
 
         // 8. Daily Brief learns recurring on-device topics from records and chats.
         let records = [

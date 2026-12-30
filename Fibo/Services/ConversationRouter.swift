@@ -158,7 +158,8 @@ struct GmailReadRequest {
     let resummarize: Bool
     let primaryOnly: Bool
     let listPrimary: Bool
-    var canAnswerWithoutModel: Bool { isLatestLookup || listPrimary }
+    let listUnread: Bool
+    var canAnswerWithoutModel: Bool { isLatestLookup || listPrimary || listUnread }
     let since: Date?
     let until: Date?
     var fetchLimit: Int { filtersInboxNoise ? limit + 4 : limit }
@@ -198,6 +199,7 @@ struct GmailReadRequest {
         self.resummarize = false
         self.primaryOnly = false
         self.listPrimary = false
+        self.listUnread = false
         self.since = nil
         self.until = nil
     }
@@ -254,6 +256,7 @@ struct GmailReadRequest {
             in: text)
 
         var filters: [String] = []
+        var hasCustomTopicOrSender = false
         // Gmail date strings default to Pacific time; seconds apply the user's calendar instead.
         if let start { filters.append("after:\(Int(start.timeIntervalSince1970))") }
         if let end { filters.append("before:\(Int(end.timeIntervalSince1970))") }
@@ -280,16 +283,23 @@ struct GmailReadRequest {
         // Explicit Gmail syntax is passed through only after an explicit Gmail search command.
         if let raw = Self.capture(#"\bsearch\s+g-?mail\s*:\s*(.+)$"#, in: prompt) {
             filters.append(raw)
+            hasCustomTopicOrSender = true
         } else {
             if let sender = Self.capture(#"\bfrom\s+(?!(?:today|yesterday|this week|last week)\b)(.+?)(?=\s+(?:about|regarding|today|yesterday|this week|last week)\b|[?!]|$)"#, in: prompt) {
                 let term = Self.searchTerm(sender)
-                if !term.isEmpty { filters.append("from:\"\(term)\"") }
+                if !term.isEmpty {
+                    filters.append("from:\"\(term)\"")
+                    hasCustomTopicOrSender = true
+                }
             }
             let topic = Self.capture(#"\b(?:about|regarding|search\s+(?:my\s+)?(?:g-?mail|inbox|mailbox|e-?mails?)\s+for)\s+(.+?)(?=\s+(?:from|today|yesterday|this week|last week)\b|[?!]|$)"#, in: prompt)
-                ?? (primaryOnly ? nil : Self.capture(#"\b(?:find|show|search for)\s+(?:me\s+)?(?:my\s+)?(?!(?:the|last|latest|recent|unread|starred|sent|all|any)\b)(.+?)\s+e-?mails?\b"#, in: prompt))
+                ?? (primaryOnly ? nil : Self.capture(#"\b(?:find|show|search for)\s+(?:me\s+)?(?:my\s+)?(?!(?:the|last|latest|recent|unread|unopened|starred|sent|all|any)\b)(.+?)\s+e-?mails?\b"#, in: prompt))
             if let topic {
                 let words = Self.searchTerm(topic).split(whereSeparator: \.isWhitespace)
-                filters += words.prefix(8).map { "\"\($0)\"" }
+                if !words.isEmpty {
+                    filters += words.prefix(8).map { "\"\($0)\"" }
+                    hasCustomTopicOrSender = true
+                }
             }
             if filters.isEmpty {
                 filters.append("in:inbox")
@@ -298,6 +308,7 @@ struct GmailReadRequest {
             }
         }
         query = filters.joined(separator: " ")
+        listUnread = !isInboxOverview && !primaryOnly && !isLatestLookup && !hasCustomTopicOrSender && filters.contains("is:unread")
 
         let count = Self.capture(#"\b(?:last|latest|recent|first)\s+(\d{1,3})\s+(?:g-?mail|e-?mails?|messages?)\b"#, in: text).flatMap(Int.init)
         let singular = Self.contains(#"\b(?:last|latest|newest|most recent)\s+(?:e-?mail|message)\b"#, in: text)
