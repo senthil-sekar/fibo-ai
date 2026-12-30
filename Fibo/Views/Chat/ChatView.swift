@@ -2389,7 +2389,10 @@ enum ChatMarkdownParser {
     /// Domain-agnostic cleanup that removes echoed internal RAG scaffolding from assistant replies
     /// (preserving code blocks and stored message text untouched).
     static func sanitizeForDisplay(_ content: String) -> String {
-        let lines = content.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        let strippedControl = content
+            .replacingOccurrences(of: #"\s*(?:<end_of_turn>|<start_of_turn>|<\|eot_id\|>|<\|im_end\|>|\.<end_of_turn>)+"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "\r\n", with: "\n")
+        let lines = strippedControl.components(separatedBy: "\n")
         var result: [String] = []
         var fence: String?
 

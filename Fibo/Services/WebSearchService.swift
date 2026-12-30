@@ -1,4 +1,6 @@
+import CoreLocation
 import Foundation
+import MapKit
 import SwiftUI
 
 struct WebSearchResult: Equatable {
@@ -1065,5 +1067,184 @@ struct OnlineSearchForm: View {
             if let error { Text(error).foregroundStyle(.red) }
         }
         .onAppear { hasSavedKey = ((try? KeychainService.shared.retrieveAPIKey(for: WebSearchService.tavilyKeyAccount)) ?? "").isEmpty == false }
+    }
+}
+
+// MARK: - On-Device Location & Nearby Store Search (Apple Maps, Privacy-Gated)
+
+enum NearbyPlaceSearchService {
+    static func isNearbyPlaceQuery(_ message: String) -> Bool {
+        let lower = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let signals = [
+            "nearby store", "nearby stores", "a nearby store", "nearby shop", "nearby shops",
+            "stores near me", "store near me", "shops near me", "shop near me",
+            "where can i buy", "buy nearby", "close to me", "near my location",
+            "grocery store near", "pharmacy near", "hardware store near", "electronics store near",
+            "best buy near", "target near", "walmart near", "costco near", "apple store near",
+            "places near me", "find near me",
+        ]
+        if signals.contains(where: lower.contains) { return true }
+        return lower.range(
+            of: #"\b(?:find|show|where(?:'s| is| can i buy| to buy))\b.{0,35}\b(?:nearby|near me|around me)\b"#,
+            options: .regularExpression
+        ) != nil
+    }
+
+    static func searchQuery(for message: String, history: [(role: String, content: String)]) -> String {
+        var cleaned = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripPatterns = [
+            #"(?i)\b(?:can you|could you|please|find|show|me|a|an|the|where can i buy|where to buy|nearby|near me|around me|close to me|near my location)\b"#,
+            #"[?!.,]+"#,
+        ]
+        for pattern in stripPatterns {
+            cleaned = cleaned.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
+        cleaned = cleaned
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        let generic = Set(["store", "stores", "shop", "shops", "place", "places", "buy", "it", "this", "that", "one", "them", "some"])
+        let words = cleaned.lowercased().split(separator: " ").map(String.init)
+        let isGeneric = words.isEmpty || words.allSatisfy(generic.contains)
+        if isGeneric {
+            // Pull the product or shopping item from recent user turns (e.g., "Dgx spark" -> "Where can i buy?" -> "Find a nearby stores").
+            for turn in history.reversed() where turn.role == MessageRole.user.rawValue {
+                let candidate = turn.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                let lower = candidate.lowercased()
+                guard !candidate.isEmpty,
+                      !isNearbyPlaceQuery(candidate),
+                      !ConversationRouter.isGreeting(candidate),
+                      lower != "where can i buy?",
+                      lower != "where can i buy" else { continue }
+                let trimmedTopic = String(candidate.prefix(60))
+                return "\(trimmedTopic) store"
+            }
+            return "electronics store"
+        }
+        return String(cleaned.prefix(80))
+    }
+
+    @MainActor
+    static func searchReply(for message: String, history: [(role: String, content: String)]) async -> String {
+        guard !PrivacyPolicy.isStrict else {
+            return "Strict Local mode is on, so nearby store lookup is paused. Turn off Strict Local in **Settings → Privacy** to search Apple Maps."
+        }
+        let query = searchQuery(for: message, history: history)
+        let locationResult = await OneShotLocationProvider.requestCurrentLocation()
+        guard let location = locationResult.location else {
+            switch locationResult.status {
+            case .denied, .restricted:
+                return "Location access is off for Fibo. Enable it in **iOS Settings → Privacy & Security → Location Services → Fibo** to find nearby stores for **\(query)**."
+            default:
+                return "I couldn’t get your current location right now to search nearby for **\(query)**. Check Location Services and try again, or tell me your city/ZIP code."
+            }
+        }
+
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = query
+        request.region = MKCoordinateRegion(
+            center: location.coordinate,
+            latitudinalMeters: 25_000,
+            longitudinalMeters: 25_000
+        )
+        do {
+            let response = try await MKLocalSearch(request: request).start()
+            let items = Array(response.mapItems.prefix(5))
+            guard !items.isEmpty else {
+                return "I didn’t find nearby places matching **\(query)** within 25 km. Try a broader store category (like *electronics store* or *hardware store*) or a city name."
+            }
+            let lines = items.enumerated().map { idx, item -> String in
+                let name = item.name ?? "Store"
+                let placemark = item.placemark
+                let addrParts = [placemark.subThoroughfare, placemark.thoroughfare, placemark.locality, placemark.administrativeArea]
+                    .compactMap { $0 }
+                let address = addrParts.joined(separator: " ")
+                let coord = placemark.coordinate
+                let meters = location.distance(from: CLLocation(latitude: coord.latitude, longitude: coord.longitude))
+                let distanceStr = String(format: "%.1f mi", meters / 1609.34)
+                let encodedName = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "Store"
+                let mapsURL = "https://maps.apple.com/?q=\(encodedName)&ll=\(coord.latitude),\(coord.longitude)"
+                if address.isEmpty {
+                    return "\(idx + 1). [\(name)](\(mapsURL)) · \(distanceStr)"
+                }
+                return "\(idx + 1). [\(name)](\(mapsURL)) — \(address) · \(distanceStr)"
+            }
+            return "### Nearby stores for \(query)\n" + lines.joined(separator: "\n")
+        } catch {
+            return "Apple Maps search couldn’t complete for **\(query)** (\(error.localizedDescription)). Please try again shortly."
+        }
+    }
+}
+
+@MainActor
+private final class OneShotLocationProvider: NSObject, CLLocationManagerDelegate {
+    struct Outcome {
+        let location: CLLocation?
+        let status: CLAuthorizationStatus
+    }
+
+    private let manager = CLLocationManager()
+    private var continuation: CheckedContinuation<Outcome, Never>?
+    private var timeoutTask: Task<Void, Never>?
+
+    static func requestCurrentLocation() async -> Outcome {
+        let status = CLLocationManager().authorizationStatus
+        if status == .denied || status == .restricted {
+            return Outcome(location: nil, status: status)
+        }
+        return await withCheckedContinuation { continuation in
+            let provider = OneShotLocationProvider()
+            provider.continuation = continuation
+            provider.manager.delegate = provider
+            provider.manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+            // Retain self until completion.
+            provider.timeoutTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(10))
+                provider.finish(location: nil)
+            }
+            if status == .notDetermined {
+                provider.manager.requestWhenInUseAuthorization()
+            } else {
+                provider.manager.requestLocation()
+            }
+        }
+    }
+
+    private func finish(location: CLLocation?) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        guard let continuation else { return }
+        self.continuation = nil
+        continuation.resume(returning: Outcome(location: location, status: manager.authorizationStatus))
+    }
+
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        Task { @MainActor in
+            guard self.continuation != nil else { return }
+            switch manager.authorizationStatus {
+            case .authorizedWhenInUse, .authorizedAlways:
+                manager.requestLocation()
+            case .denied, .restricted:
+                self.finish(location: nil)
+            case .notDetermined:
+                break
+            @unknown default:
+                self.finish(location: nil)
+            }
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        let latest = locations.last
+        Task { @MainActor in
+            self.finish(location: latest)
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        Task { @MainActor in
+            self.finish(location: nil)
+        }
     }
 }

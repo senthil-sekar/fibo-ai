@@ -32,6 +32,8 @@
 	<string>Fibo creates calendar events only after you review and confirm them.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Unlock your private Fibo library.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Fibo uses your location only when you ask to find nearby stores or places.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Fibo creates reminders only after you review and confirm them.</string>
 	<key>UIBackgroundModes</key>

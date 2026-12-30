@@ -63,6 +63,56 @@ struct DriveReadRequest {
         return terms.filter { !genericDocWords.contains($0.lowercased()) }
     }
 
+    static func followUp(for message: String, previousUserMessages: [String]) -> DriveReadRequest? {
+        guard !ConversationRouter.isExplicitSearchRequest(message) else { return nil }
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        // Match corrections/refinements like "These are my spouses, find my moms" or "Not mine, check my mom's".
+        let isRefinement = lower.range(
+            of: #"\b(?:these are|that'?s|thats|not)\b.{0,35}\b(?:mine|my|spouse'?s?|wife'?s?|husband'?s?|wrong|other|find|check|search|mom'?s?|mother'?s?|dad'?s?|father'?s?|sister'?s?|brother'?s?)\b|\b(?:find|check|search)\s+(?:for\s+)?(?:my|her|his)\b"#,
+            options: .regularExpression
+        ) != nil
+        guard isRefinement else { return nil }
+        guard let priorDrivePrompt = previousUserMessages.reversed().first(where: Self.mentionsDrive),
+              let prior = DriveReadRequest(priorDrivePrompt) else { return nil }
+        let newPersonWords = Self.extractRelationshipTerms(from: trimmed)
+        let priorDocWords = prior.terms.filter { term in
+            !["mom", "mother", "dad", "father", "wife", "husband", "spouse", "brother", "sister", "son", "daughter"].contains(term.lowercased())
+        }
+        let combined = Self.expandSearchTerms(newPersonWords + priorDocWords)
+        guard !combined.isEmpty else { return nil }
+        return DriveReadRequest(terms: combined, comparesFiles: Self.requestsComparison(trimmed) || prior.comparesFiles)
+    }
+
+    private static func extractRelationshipTerms(from lower: String) -> [String] {
+        var found: [String] = []
+        let mappings: [(String, String)] = [
+            (#"\b(?:mom|moms|mom's|mother|mother's)\b"#, "mom"),
+            (#"\b(?:dad|dads|dad's|father|father's)\b"#, "dad"),
+            (#"\b(?:wife|wife's)\b"#, "wife"),
+            (#"\b(?:husband|husband's)\b"#, "husband"),
+            (#"\b(?:spouse|spouse's|spouses)\b"#, "spouse"),
+            (#"\b(?:sister|sister's)\b"#, "sister"),
+            (#"\b(?:brother|brother's)\b"#, "brother"),
+            (#"\b(?:son|son's)\b"#, "son"),
+            (#"\b(?:daughter|daughter's)\b"#, "daughter"),
+        ]
+        // Prefer the corrected target after "find", "check", "not ... ," or "search" when present.
+        let focus = lower.range(of: #"\b(?:find|check|search|instead|for)\b(.*)$"#, options: .regularExpression)
+            .map { String(lower[$0]) } ?? lower
+        for (pattern, canonical) in mappings {
+            if focus.range(of: pattern, options: .regularExpression) != nil {
+                found.append(canonical)
+            }
+        }
+        if found.isEmpty {
+            for (pattern, canonical) in mappings where lower.range(of: pattern, options: .regularExpression) != nil {
+                found.append(canonical)
+            }
+        }
+        return found
+    }
+
     init?(_ message: String) {
         guard Self.mentionsDrive(message), !ConversationRouter.isExplicitSearchRequest(message) else { return nil }
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -163,7 +213,7 @@ struct GmailReadRequest {
         let text = prompt.lowercased()
         primaryOnly = Self.contains(#"\bprimary\s+(?:e-?mails?|inbox|mailbox)\b|\bin(?: the| my)? primary(?: tab)?[?!.]*$"#, in: text)
         guard Self.mentionsMailbox(text), !ConversationRouter.isExplicitSearchRequest(text),
-            primaryOnly || Self.contains(#"\b(my|gmail|inbox|mailbox|last|latest|recent|unread|today|yesterday|received|got)\b"#, in: text)
+            primaryOnly || Self.contains(#"\b(my|gmail|inbox|mailbox|last|latest|recent|unread|unopened|today|yesterday|received|got)\b"#, in: text)
                 || Self.contains(#"\b(find|search|show|read|check|summari[sz]e)\b"#, in: text),
             !Self.contains(#"^(?:(?:please|can you|could you|would you|fibo)[ ,:]+)*(?:send|write|compose|draft|reply|respond|forward|delete|remove|forget|archive|trash|label|mark|unsubscribe|connect|disconnect|sync|import|remind|schedule)\b"#, in: text),
             !Self.contains(#"\b(how (?:do|can|does|should)|what is an?|what's an?)\b"#, in: text),
@@ -207,7 +257,7 @@ struct GmailReadRequest {
         // Gmail date strings default to Pacific time; seconds apply the user's calendar instead.
         if let start { filters.append("after:\(Int(start.timeIntervalSince1970))") }
         if let end { filters.append("before:\(Int(end.timeIntervalSince1970))") }
-        if Self.contains(#"\bunread\b"#, in: text) || inherited?.query.split(separator: " ").contains("is:unread") == true {
+        if Self.contains(#"\b(?:unread|unopened)\b"#, in: text) || inherited?.query.split(separator: " ").contains("is:unread") == true {
             filters.append("is:unread")
         }
         if Self.contains(#"\bstarred\b"#, in: text) { filters.append("is:starred") }
@@ -341,10 +391,19 @@ enum ConversationRouter {
         if let answer = arithmeticReply(for: message) { return answer }
         let query = normalizedTokens(message).joined(separator: " ")
         switch query {
-        case "what time is it", "what time is it now", "what time is it right now", "what's the current time", "what is the current time":
+        case "what time is it", "what time is it now", "what time is it right now",
+             "what's the current time", "what is the current time", "what's the time", "what is the time":
             return "It’s \(now.formatted(date: .omitted, time: .shortened)) on your device."
         case "what day is it", "what day is it today", "what day of the week is it", "what day of the week is today":
             return "Today is \(now.formatted(.dateTime.weekday(.wide)))."
+        case "what's today's date", "what is today's date", "today's date",
+             "what's the date", "what is the date", "what's the date today", "what is the date today",
+             "current date", "what's today date", "what is today date":
+            return "Today is \(now.formatted(date: .complete, time: .omitted))."
+        case "what's today's date and time", "what is today's date and time", "today's date and time",
+             "what's the date and time", "what is the date and time", "date and time",
+             "current date and time", "what's today date and time", "what is today date and time":
+            return "It’s \(now.formatted(date: .complete, time: .shortened)) on your device."
         default:
             break
         }

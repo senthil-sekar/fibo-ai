@@ -371,7 +371,7 @@ struct OnboardingView: View {
     private var showsTopSkipButton: Bool {
         if isReplay { return true }
         guard policySatisfied else { return false }
-        return !currentGuidePage.isRequired || rag.isReady
+        return !currentGuidePage.isRequired
     }
 
     private var canAdvance: Bool {
@@ -515,19 +515,6 @@ struct OnboardingView: View {
                     }
                     .disabled(!canAdvance)
                     .accessibilityIdentifier("SetupGuideNextButton")
-                }
-
-                if !currentGuidePage.isRequired && currentPage < pages.count - 1 {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            currentPage += 1
-                        }
-                    } label: {
-                        Text("Skip this step")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .accessibilityIdentifier("SetupGuideSkipStepButton")
                 }
             }
             .frame(maxWidth: 520)

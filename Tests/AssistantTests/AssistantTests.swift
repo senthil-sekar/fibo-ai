@@ -1783,6 +1783,62 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(capturedPrompt.contains("84 cm"), capturedPrompt)
     }
 
+    func testBuild13FeedbackFixes() throws {
+        // 1. Date & time questions answer locally from device clock without hitting Tavily.
+        let fixedDate = Date(timeIntervalSince1970: 1_798_560_000)
+        let dateTimeReply = ConversationRouter.directReply(for: "What's today's date and time", now: fixedDate)
+        XCTAssertNotNil(dateTimeReply)
+        XCTAssertTrue(dateTimeReply?.contains("2026") == true, dateTimeReply ?? "nil")
+        XCTAssertNotNil(ConversationRouter.directReply(for: "What is today's date?", now: fixedDate))
+
+        // 2. "unopened emails" routes to Gmail unread lookup.
+        let unopened = try XCTUnwrap(GmailReadRequest("Do I have any unopened emails"))
+        XCTAssertTrue(unopened.query.contains("is:unread"), unopened.query)
+
+        // 3. Leaked <end_of_turn> tokens are stripped on display.
+        let cleaned = ChatMarkdownParser.sanitizeForDisplay("Hello<end_of_turn>.<end_of_turn>.<end_of_turn>")
+        XCTAssertFalse(cleaned.contains("<end_of_turn>"), cleaned)
+        XCTAssertEqual(cleaned, "Hello")
+
+        // 4. Drive follow-up refinement combines new person with original document type.
+        let refined = try XCTUnwrap(DriveReadRequest.followUp(
+            for: "These are my spouses, find my moms",
+            previousUserMessages: ["Can you check Google Drive if I have my mom's passport?"]
+        ))
+        XCTAssertTrue(refined.terms.contains("mom"), "\(refined.terms)")
+        XCTAssertTrue(refined.terms.contains("passport"), "\(refined.terms)")
+
+        // 5. Replying "Can you answer now?" to a Drive question retries Drive instead of blocking connectors.
+        let driveMsg = ChatMessage(content: "What is my moms birthday? Search for her doc in my Google Drive", role: "user")
+        let retryTurn = AssistantTurn(message: "Can you answer now?", history: [])
+        let retryPlan = PrivateSourceAgent.plan(for: retryTurn, attachmentIDs: [], isLocalReminder: false, answersPreviousReply: false, replyContext: driveMsg.replyContext)
+        XCTAssertNotNil(retryPlan.drive)
+        XCTAssertFalse(retryPlan.usesPreviousReply)
+
+        // 6. Nearby store detection extracts shopping topic from recent chat turns.
+        XCTAssertTrue(NearbyPlaceSearchService.isNearbyPlaceQuery("Find a nearby stores"))
+        let storeQuery = NearbyPlaceSearchService.searchQuery(
+            for: "Find a nearby stores",
+            history: [("user", "Dgx spark"), ("user", "Where can i buy?")]
+        )
+        XCTAssertTrue(storeQuery.lowercased().contains("dgx spark"), storeQuery)
+
+        // 7. Bad small-talk actions are blocked.
+        XCTAssertFalse(FollowUpAgent.isInAppAction("Draft a reply to confirm you're doing well and suggest exploring topics together"))
+
+        // 8. Daily Brief learns recurring on-device topics from records and chats.
+        let records = [
+            AssistantRecord(kind: .goal, title: "Basketball training plan", content: ""),
+            AssistantRecord(kind: .memory, title: "Basketball practice schedule", content: ""),
+        ]
+        let chats = [
+            ChatMessage(content: "Check basketball schedule", role: "user"),
+            ChatMessage(content: "Hi", role: "user"),
+        ]
+        let topics = DailyBriefService.extractTopics(records: records, messages: chats)
+        XCTAssertTrue(topics.contains { $0.label.lowercased() == "basketball" }, "\(topics)")
+    }
+
     func testActionExecutionAgentLooksUpShipmentAndFallsBackOnInvalidPlan() async throws {
         UserDefaults.standard.set(false, forKey: "strictLocalMode")
         let database = try container()

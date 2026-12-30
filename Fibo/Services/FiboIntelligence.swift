@@ -665,12 +665,20 @@ enum LifeTrackerService {
 
 // MARK: - #4 One-Tap Daily Brief
 
+struct DailyBriefTopic: Identifiable, Equatable {
+    let label: String
+    let count: Int
+    var id: String { label.lowercased() }
+    var prompt: String { "Catch me up on anything relevant to \(label) from my notes, chats, or saved files." }
+}
+
 struct DailyBriefSnapshot {
     let generatedAt: Date
     let dueTasks: [AssistantRecord]
     let conflicts: [RadarFinding]
     let openLoops: [RadarFinding]
     let trackerHighlights: [LifeTrackerItem]
+    var learnedTopics: [DailyBriefTopic] = []
 
     var isAllClear: Bool {
         dueTasks.isEmpty && conflicts.isEmpty && openLoops.isEmpty && trackerHighlights.isEmpty
@@ -716,15 +724,71 @@ enum DailyBriefService {
         let conflicts = radar.filter { $0.kind != .openLoop }
         let loops = radar.filter { $0.kind == .openLoop }
         let highlights = Array(LifeTrackerService.extract(in: context).prefix(3))
+        let recentMessages = (try? context.fetch(FetchDescriptor<ChatMessage>(
+            sortBy: [SortDescriptor(\.timestamp, order: .reverse)]))) ?? []
+        let topics = Self.extractTopics(records: records, messages: Array(recentMessages.prefix(80)))
         let snapshot = DailyBriefSnapshot(
             generatedAt: now,
             dueTasks: due,
             conflicts: conflicts,
             openLoops: loops,
-            trackerHighlights: highlights
+            trackerHighlights: highlights,
+            learnedTopics: topics
         )
         WidgetSnapshotStore.update(from: snapshot)
         return snapshot
+    }
+
+    /// Learns recurring habits and topics of interest strictly on-device from saved records and recent user messages.
+    static func extractTopics(records: [AssistantRecord], messages: [ChatMessage], limit: Int = 5) -> [DailyBriefTopic] {
+        let stopWords: Set<String> = [
+            "the", "and", "for", "with", "that", "this", "from", "have", "what", "when", "where", "which",
+            "about", "your", "mine", "just", "like", "into", "want", "need", "help", "can", "could", "would",
+            "should", "will", "please", "also", "more", "some", "any", "are", "was", "were", "has", "had",
+            "did", "does", "not", "but", "our", "you", "fibo", "how", "why", "who", "today", "tomorrow",
+            "yesterday", "time", "date", "check", "find", "show", "tell", "give", "make", "take", "know",
+            "search", "online", "look", "use", "using", "chat", "message", "messages", "file", "files",
+            "doc", "docs", "note", "notes", "task", "tasks", "reminder", "reminders", "email", "emails",
+            "gmail", "drive", "google", "answer", "now", "again", "here", "there", "these", "those", "very",
+            "good", "fine", "doing", "hello", "hey", "thanks", "thank", "sure", "okay", "yeah", "yes", "nope",
+            "really", "still", "been", "being", "will", "from", "them", "they", "their", "been", "much",
+            "well", "only", "new", "save", "saved", "add", "update", "updated", "get", "got", "let", "its",
+            "it's", "i'm", "can't", "don't", "won't", "didn't", "that's", "what's", "mom", "dad", "my", "me",
+        ]
+        var counts: [String: Int] = [:]
+        var displayForms: [String: String] = [:]
+
+        func ingest(_ text: String, weight: Int) {
+            let tokens = text.split { !$0.isLetter && !$0.isNumber && $0 != "-" }
+            for raw in tokens {
+                let word = String(raw).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+                let lower = word.lowercased()
+                guard lower.count >= 4,
+                      !lower.allSatisfy(\.isNumber),
+                      !stopWords.contains(lower) else { continue }
+                counts[lower, default: 0] += weight
+                if displayForms[lower] == nil {
+                    displayForms[lower] = word.first?.isUppercase == true ? word : word.capitalized
+                }
+            }
+        }
+
+        for record in records.prefix(60) {
+            let weight = ["goal", "memory", "task"].contains(record.kind) ? 3 : 2
+            ingest(record.title, weight: weight)
+        }
+        for message in messages where message.isUser && !message.isDetachedFromStore {
+            guard !ConversationRouter.isGreeting(message.content) else { continue }
+            ingest(String(message.content.prefix(240)), weight: 1)
+        }
+
+        return counts
+            .filter { $0.value >= 2 }
+            .sorted { lhs, rhs in
+                lhs.value != rhs.value ? lhs.value > rhs.value : lhs.key < rhs.key
+            }
+            .prefix(limit)
+            .map { DailyBriefTopic(label: displayForms[$0.key] ?? $0.key.capitalized, count: $0.value) }
     }
 
     static func snooze(_ record: AssistantRecord, days: Int = 1, in context: ModelContext) async throws {

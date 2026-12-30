@@ -107,6 +107,17 @@ struct AssistantOrchestrator {
             return .finished
         }
 
+        if replyContext == nil, attachmentIDs.isEmpty, actionContext == nil,
+           !PrivateSourceAgent.mentionsConnector(message),
+           NearbyPlaceSearchService.isNearbyPlaceQuery(message) {
+            actions.reset()
+            onEvent(.researching(true))
+            let reply = await NearbyPlaceSearchService.searchReply(for: message, history: history)
+            onEvent(.researching(false))
+            onEvent(.reply(reply))
+            return .finished
+        }
+
         if let actionContext {
             actions.reset()
             try await ActionExecutionAgent.execute(
@@ -123,7 +134,9 @@ struct AssistantOrchestrator {
         let turn = AssistantTurn(message: message, history: history)
         let sources = PrivateSourceAgent.plan(for: turn, attachmentIDs: attachmentIDs,
                                              isLocalReminder: isLocalReminder,
-                                             answersPreviousReply: answersPreviousReply || (replyContext != nil && !turn.explicitSearch))
+                                             answersPreviousReply: answersPreviousReply,
+                                             replyContext: replyContext)
+        let effectiveReplyContext: ChatReplyContext? = sources.hasPrivateSource ? nil : replyContext
         if let reply = try await LocalActionAgent.reply(
             to: turn, sources: sources, actions: actions, in: context,
             isLocalReminder: isLocalReminder, allowChatActions: allowChatActions, rag: rag
@@ -143,7 +156,7 @@ struct AssistantOrchestrator {
         try await AnswerAgent.respond(to: turn, sources: sources, research: research,
                                       styleAdjustment: styleAdjustment, conversationSummary: conversationSummary,
                                       otherChatsContext: otherChatsContext,
-                                      replyContext: replyContext,
+                                      replyContext: effectiveReplyContext,
                                       rag: rag, onEvent: onEvent)
         return .finished
     }
@@ -180,16 +193,48 @@ enum PrivateSourceAgent {
     }
 
     static func plan(
-        for turn: AssistantTurn, attachmentIDs: [String], isLocalReminder: Bool, answersPreviousReply: Bool
+        for turn: AssistantTurn, attachmentIDs: [String], isLocalReminder: Bool, answersPreviousReply: Bool,
+        replyContext: ChatReplyContext? = nil
     ) -> Plan {
         let previousAnswer = turn.history.last(where: { $0.role == MessageRole.assistant.rawValue })?.content
         let followsDraftIntake = attachmentIDs.isEmpty && ConversationRouter.answersDraftIntake(turn.message, after: previousAnswer)
+        let previousUsers = turn.history
+            .filter { $0.role == MessageRole.user.rawValue }
+            .map(\.content)
+
+        // When replying directly to an earlier Drive/Gmail prompt with a retry cue ("Can you answer now?"),
+        // re-run that connector lookup instead of answering from stale chat context.
+        let replyLower = turn.message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isRetryCue = replyLower.range(
+            of: #"\b(?:answer now|try again|check again|search again|find it|look again|retry)\b"#,
+            options: .regularExpression
+        ) != nil
+        if let replyContext, attachmentIDs.isEmpty, !isLocalReminder, !turn.isReminder, !turn.explicitSearch {
+            if isRetryCue || DriveReadRequest.mentionsDrive(replyContext.content) {
+                if let retriedDrive = DriveReadRequest(replyContext.content) {
+                    return Plan(attachmentIDs: [], gmail: nil, drive: retriedDrive, usesPreviousReply: false)
+                }
+                if let retriedMail = GmailReadRequest(replyContext.content, previous: turn.previousUser) {
+                    return Plan(attachmentIDs: [], gmail: retriedMail, drive: nil, usesPreviousReply: false)
+                }
+            }
+            if let refinedDrive = DriveReadRequest.followUp(for: turn.message, previousUserMessages: previousUsers + [replyContext.content]) {
+                return Plan(attachmentIDs: [], gmail: nil, drive: refinedDrive, usesPreviousReply: false)
+            }
+        }
+
         let mail = GmailReadRequest(turn.message, previous: turn.previousUser)
+        let directDrive = DriveReadRequest(turn.message)
+        let followUpDrive = directDrive == nil ? DriveReadRequest.followUp(for: turn.message, previousUserMessages: previousUsers) : nil
+        let effectiveDrive = directDrive ?? followUpDrive
+
+        let scopedReplyBlocksConnectors = replyContext != nil && !turn.explicitSearch && effectiveDrive == nil && mail == nil
         let usesPreviousReply = !isLocalReminder && !turn.isReminder && !ConversationRouter.isJokeRequest(turn.message)
             && mail?.primaryOnly != true && mail?.isInboxOverview != true
-            && (answersPreviousReply || followsDraftIntake)
+            && effectiveDrive == nil
+            && (answersPreviousReply || scopedReplyBlocksConnectors || followsDraftIntake)
         let canUseConnectors = !isLocalReminder && !turn.isReminder && !usesPreviousReply && attachmentIDs.isEmpty
-        let drive = canUseConnectors ? DriveReadRequest(turn.message) : nil
+        let drive = canUseConnectors ? effectiveDrive : nil
         return Plan(attachmentIDs: attachmentIDs, gmail: canUseConnectors && drive == nil ? mail : nil,
                     drive: drive, usesPreviousReply: usesPreviousReply)
     }
@@ -664,6 +709,9 @@ enum FollowUpAgent {
         isPublicWebReply: Bool = false,
         generate: (String, String, [[String: String]]) async throws -> String
     ) async -> [ChatFollowUp] {
+        if !canRetry && !isPublicWebReply && ConversationRouter.route(question) == .smallTalk {
+            return []
+        }
         let instructions = canRetry ? """
         Predict the user's next message based on the latest request and Fibo's reply. Do not answer the request.
         When the reply tells the user to fix a blocker, write as the user who has just fixed it.
@@ -827,6 +875,8 @@ enum FollowUpAgent {
             #"\bcheck\s+saved\s+info\s+for\s+(?:the\s+)?(?:u\.?s\.?\s+)?(?:president|prime\s+minister|governor|mayor|capital|population|weather|news|stock)\b"#,
             #"\bfile\s+content\s+limitation\b"#,
             #"\bdocument\s+titled\s+["']?(?:file\s+content\s+limitation|available\s+data|no\s+image\s+details)"#,
+            #"\bdraft\s+a\s+reply\s+to\s+confirm\b"#,
+            #"\bsuggest\s+exploring\s+topics\b"#,
         ]
         return !outOfScopePatterns.contains {
             lower.range(of: $0, options: .regularExpression) != nil

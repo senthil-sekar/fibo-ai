@@ -121,6 +121,40 @@ struct DailyBriefCard: View {
                             }
                         }
                     }
+
+                    if !brief.learnedTopics.isEmpty {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Your Topics & Habits", systemImage: "brain.head.profile")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.accent)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(brief.learnedTopics) { topic in
+                                        Button {
+                                            onAskFibo(topic.prompt)
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "sparkle")
+                                                    .font(.caption2)
+                                                Text(topic.label)
+                                                    .font(.caption.weight(.medium))
+                                            }
+                                            .foregroundStyle(palette.accent)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(palette.accent.opacity(0.11), in: Capsule())
+                                            .overlay(Capsule().strokeBorder(palette.accent.opacity(0.18), lineWidth: 0.5))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            Text("Learned on-device from your recent chats and saved items.")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
                 }
             }
             .accessibilityElement(children: .contain)
