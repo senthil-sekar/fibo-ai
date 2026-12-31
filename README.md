@@ -14,11 +14,11 @@ Fibo helps you remember what matters, organize your day, and turn answers into a
 
 ## Meet Fibo
 
-Pick a lightweight, code-drawn vector companion in **Settings → Appearance → Fibo Avatar**. Each applies a matching color palette (with 10 palettes available independently) and animates locally with zero bundled image assets.
+Pick from **19** lightweight, code-drawn vector companions in **Settings → Appearance → Fibo Avatar** (or on the dedicated **Choose Your Companion** onboarding screen). The default is **Fibo** (golden-ratio orb), joined by adult, personality-diverse styles grouped into **Signature & Minimal** (`Fibo`, `Nova`, `Nimbus`, `Ripple`), **Bold & Structured** (`Atlas`, `Axel`, `Orion`, `Koko`, `Ember`, `Pebble`), and **Warm & Expressive** (`Iris`, `Velvet`, `Drift`, `Sprout`, `Pip`, `Mochi`, `Boba`, `Luma`, `Coral`). Each applies a matching color palette (with 10 palettes available independently) and animates locally with zero bundled image assets.
 
 <table>
   <tr>
-    <td align="center"><img src="docs/avatars/drift.png" alt="Drift" width="84" height="84"/><br/><strong>Drift</strong> (default)<br/>Violet</td>
+    <td align="center"><img src="docs/avatars/drift.png" alt="Drift" width="84" height="84"/><br/><strong>Drift</strong><br/>Violet</td>
     <td align="center"><img src="docs/avatars/sprout.png" alt="Sprout" width="84" height="84"/><br/><strong>Sprout</strong><br/>Forest</td>
     <td align="center"><img src="docs/avatars/ember.png" alt="Ember" width="84" height="84"/><br/><strong>Ember</strong><br/>Amber</td>
     <td align="center"><img src="docs/avatars/nimbus.png" alt="Nimbus" width="84" height="84"/><br/><strong>Nimbus</strong><br/>Sky</td>
@@ -37,11 +37,11 @@ Fibo is organized around three simple tabs—**AI Chat**, **Today**, and **Libra
 
 - **Flexible AI engines:** Choose **Apple Intelligence** *(default on iOS 26+, zero download, `@Generable` guided generation)*, **On-Device MLX** (`Qwen 3 4B` ~2.3 GB recommended, `Llama 3.2 1B` ~700 MB fast option), or an opt-in **BYO Cloud API** key (OpenAI, Anthropic, Google Gemini, OpenRouter, or custom OpenAI-compatible endpoint — blocked automatically in Strict Local mode).
 - **Rich, structured answers:** Markdown formats as replies stream. Inbox briefings run typed single-email extraction over recent Primary inbox emails (idempotent so summarized emails aren't repeated) and render deterministically in Swift. Completed replies feature wrapped tables, interactive **Bar / Line / Pie** charts, max-height scroll panels (no `Show more` truncation), and raw UI JSON suppression.
-- **Clickable, scoped actions:** Tap grounded in-app actions directly beneath replies to save tasks/reminders, open pre-filled Apple Calendar review, draft messages, or fetch order/shipment details from Gmail/Drive/web. Out-of-scope suggestions (like changing OS defaults) are filtered out.
+- **Clickable, scoped actions:** Tap grounded in-app actions directly beneath replies to save tasks/reminders, open pre-filled Apple Calendar review, draft messages, or fetch order/shipment details from Gmail/web. Out-of-scope suggestions (like changing OS defaults) are filtered out.
 - **Reminders, tasks, and Today:** Natural phrasing like *“Remind me tomorrow at 9 AM to …”* or *“Set a reminder for today at 4 PM”* guides missing details deterministically and confirms before saving; recurring routines and deadlines live in **Today**.
-- **Memories, journal, and Library:** Capture memories, goals, journals, skills, and drafts—and attach up to 4 PDFs, Word docs (`.docx`/`.doc`), RTF, text, Markdown, CSV, or images (on-device OCR).
-- **Optional Gmail, Drive, and web search:** On-demand read-only Gmail/Drive lookups, plus keyless Wikipedia/DuckDuckGo reference search or Tavily live web search for real-time rates/prices/news when enabled.
-- **First-time Setup & Usage Guide:** Built-in 6-screen walkthrough (replayable anytime via **Settings → About → Setup & Usage Guide**) starting with a required **Privacy Policy agreement**, followed by companion choice, **AI Engine selector**, and skippable optional steps.
+- **Memories, journal, and Library:** Capture memories, goals, journals, skills, and drafts—and attach up to 4 PDFs, Word docs (`.docx`/`.doc`), RTF, text, Markdown, CSV, or images (on-device OCR) for fast offline fuzzy & semantic search.
+- **Optional Gmail and web search:** On-demand read-only Gmail lookups, plus keyless Wikipedia/DuckDuckGo reference search or Tavily live web search for real-time rates/prices/news when enabled.
+- **First-time Setup & Usage Guide:** Built-in 7-screen walkthrough (replayable anytime via **Settings → About → Setup & Usage Guide**) starting with a required **Privacy & Terms agreement**, followed by Welcome, a dedicated **Choose Your Companion** preview screen, **AI Engine selector**, and skippable optional steps.
 - **Privacy & recovery:** **Strict Local** mode, Face ID/passcode app lock, encrypted backup/restore with a portable recovery key, and local-only diagnostics (**Settings → Support → Diagnostics**).
 
 ## See Fibo in action
@@ -71,15 +71,15 @@ For Mac wrapper deployment, Simulator vs. hardware details, OAuth setup, tests, 
 
 - **Your data stays on your device.** Chats, memories, journals, and imported files live in local SwiftData storage with no Fibo backend or ads.
 - **Strict Local mode** blocks web search, Google connections, BYO Cloud API calls, and synced-calendar writes (explicit model downloads remain allowed).
-- **Credentials stay in Keychain:** Optional Gmail/Drive OAuth tokens, Tavily keys, and BYO Cloud API keys are never synced, backed up, or logged.
-- First-time installers must explicitly agree to the [Privacy Policy](docs/privacy-policy.md) before entering the app.
+- **Credentials stay in Keychain:** Optional Gmail OAuth tokens, Tavily keys, and BYO Cloud API keys are never synced, backed up, or logged.
+- First-time installers must explicitly agree to the [Privacy Policy](docs/privacy-policy.md), Terms, and AI Disclaimer before entering the app.
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Assistant pipeline, presentation layer, tech stack, storage/safety limits, repo layout, build & test guide |
-| [docs/ENABLING_EMAIL_FEATURES.md](docs/ENABLING_EMAIL_FEATURES.md) | Enabling optional Gmail & Google Drive features |
+| [docs/ENABLING_EMAIL_FEATURES.md](docs/ENABLING_EMAIL_FEATURES.md) | Enabling optional Gmail features |
 | [docs/EMAIL_CONFIGURATION_GUIDE.md](docs/EMAIL_CONFIGURATION_GUIDE.md) | Google iOS OAuth configuration |
 | [docs/privacy-policy.md](docs/privacy-policy.md) | In-app & public privacy policy |
 | [docs/support.html](docs/support.html) | Support & troubleshooting FAQ |
