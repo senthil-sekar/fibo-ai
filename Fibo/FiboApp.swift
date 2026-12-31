@@ -30,6 +30,11 @@ struct FiboApp: App {
     }
 
     init() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--reset-privacy-consent") {
+            PrivacyPolicyConsent.reset()
+        }
+        #endif
         do {
             let schema = Schema([
                 AssistantRecord.self,

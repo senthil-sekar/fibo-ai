@@ -6,12 +6,26 @@ final class FiboUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    private static let acceptedPrivacyVersion = "2026-12-30"
+
     private func launchLocalApp(onboarded: Bool = true) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = [
-            "-isOnboarded", onboarded ? "YES" : "NO", "-strictLocalMode", "YES", "-appLockEnabled",
-            "NO", "-localModelPath", "",
+        var args = [
+            "-isOnboarded", onboarded ? "YES" : "NO",
+            "-strictLocalMode", "YES",
+            "-appLockEnabled", "NO",
+            "-selectedAIBackend", "local_mlx",
+            "-localModelPath", "",
         ]
+        if onboarded {
+            args += [
+                "-hasAcceptedPrivacyPolicy", "YES",
+                "-acceptedPrivacyPolicyVersion", Self.acceptedPrivacyVersion,
+            ]
+        } else {
+            args.append("--reset-privacy-consent")
+        }
+        app.launchArguments = args
         app.launch()
         return app
     }
@@ -23,16 +37,8 @@ final class FiboUITests: XCTestCase {
 
     private func openTab(_ tab: String, in app: XCUIApplication) {
         let tabButton = app.tabBars.buttons[tab]
-        if tabButton.exists && tabButton.isHittable {
-            tabButton.tap()
-            return
-        }
-        let menuButton = app.buttons["ChatTabMenuButton"]
-        XCTAssertTrue(menuButton.waitForExistence(timeout: 10))
-        menuButton.tap()
-        let item = app.buttons["ChatTabMenu-\(tab)"]
-        XCTAssertTrue(item.waitForExistence(timeout: 5))
-        item.tap()
+        XCTAssertTrue(tabButton.waitForExistence(timeout: 10))
+        tabButton.tap()
     }
 
     private func attachScreen(_ app: XCUIApplication, name: String) {
@@ -44,9 +50,18 @@ final class FiboUITests: XCTestCase {
 
     func testOnboardingCompletesIntoStrictLocalChat() {
         let app = launchLocalApp(onboarded: false)
-        XCTAssertTrue(app.staticTexts["Welcome to Fibo"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Privacy & Terms"].waitForExistence(timeout: 10))
+        let nextButton = app.buttons["SetupGuideNextButton"]
+        XCTAssertTrue(nextButton.exists)
+        XCTAssertFalse(nextButton.isEnabled)
+        let acceptToggle = app.switches["AcceptPrivacyPolicyToggle"].firstMatch
+        reveal(acceptToggle, in: app)
+        acceptToggle.tap()
+        XCTAssertTrue(nextButton.isEnabled)
+        nextButton.tap()
+        XCTAssertTrue(app.staticTexts["Welcome to Fibo"].waitForExistence(timeout: 5))
         app.buttons["Next"].tap()
-        XCTAssertTrue(app.staticTexts["Set Up Your AI"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Choose Your AI"].waitForExistence(timeout: 5))
         app.buttons["Next"].tap()
         XCTAssertTrue(app.staticTexts["Privacy & Sources"].waitForExistence(timeout: 5))
         app.buttons["Next"].tap()
@@ -55,18 +70,25 @@ final class FiboUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Ask Anything"].waitForExistence(timeout: 5))
         app.buttons["Get Started"].tap()
         XCTAssertTrue(app.images["FiboCompanion"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.otherElements["FiboChatHeader"].exists)
-        XCTAssertTrue(app.buttons["ChatTabMenuButton"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.otherElements["FiboChatHeader"].exists)
+        XCTAssertTrue(app.tabBars.buttons["Today"].waitForExistence(timeout: 5))
         openTab("Today", in: app)
         XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Strict Local · AI on this device"].exists)
+        app.buttons["Settings"].tap()
+        let strictLocalSwitch = app.switches["Strict Local mode"]
+        XCTAssertTrue(strictLocalSwitch.waitForExistence(timeout: 5))
+        XCTAssertEqual(strictLocalSwitch.value as? String, "1")
         attachScreen(app, name: "Onboarding completed with Strict Local")
     }
 
     func testAppLockHidesLibraryUntilAuthentication() {
         let app = XCUIApplication()
         app.launchArguments = [
-            "-isOnboarded", "YES", "-strictLocalMode", "YES", "-appLockEnabled", "YES",
+            "-isOnboarded", "YES",
+            "-hasAcceptedPrivacyPolicy", "YES",
+            "-acceptedPrivacyPolicyVersion", Self.acceptedPrivacyVersion,
+            "-strictLocalMode", "YES",
+            "-appLockEnabled", "YES",
         ]
         app.launch()
         XCTAssertTrue(app.staticTexts["Your private Fibo"].waitForExistence(timeout: 10))
@@ -225,7 +247,15 @@ final class FiboUITests: XCTestCase {
 
     func testMissingSelectedModelShowsSpecificFailureAndRetry() {
         let app = XCUIApplication()
-        app.launchArguments = ["-isOnboarded", "YES", "-strictLocalMode", "YES", "-appLockEnabled", "NO", "-localModelPath", "/missing-model-" + UUID().uuidString]
+        app.launchArguments = [
+            "-isOnboarded", "YES",
+            "-hasAcceptedPrivacyPolicy", "YES",
+            "-acceptedPrivacyPolicyVersion", Self.acceptedPrivacyVersion,
+            "-strictLocalMode", "YES",
+            "-appLockEnabled", "NO",
+            "-selectedAIBackend", "local_mlx",
+            "-localModelPath", "/missing-model-" + UUID().uuidString,
+        ]
         app.launch()
         XCTAssertTrue(app.staticTexts["Model files need attention"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["AI not ready"].exists)
@@ -252,7 +282,12 @@ final class FiboUITests: XCTestCase {
     func testWebSearchKeylessReferenceAndLiveTavilyGate() {
         let app = XCUIApplication()
         app.launchArguments = [
-            "-isOnboarded", "YES", "-strictLocalMode", "NO", "-appLockEnabled", "NO", "-localModelPath", "",
+            "-isOnboarded", "YES",
+            "-hasAcceptedPrivacyPolicy", "YES",
+            "-acceptedPrivacyPolicyVersion", Self.acceptedPrivacyVersion,
+            "-strictLocalMode", "NO",
+            "-appLockEnabled", "NO",
+            "-localModelPath", "",
         ]
         app.launch()
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 10))
@@ -294,13 +329,9 @@ final class FiboUITests: XCTestCase {
     func testChatModelSetupGateAndAboutAttribution() {
         let app = launchLocalApp()
         XCTAssertTrue(app.images["FiboCompanion"].waitForExistence(timeout: 5))
-        let menuButton = app.buttons["ChatTabMenuButton"]
-        XCTAssertTrue(menuButton.waitForExistence(timeout: 5))
-        menuButton.tap()
-        XCTAssertTrue(app.buttons["ChatTabMenu-AI Chat"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["ChatTabMenu-Today"].exists)
-        XCTAssertTrue(app.buttons["ChatTabMenu-Library"].exists)
-        menuButton.tap()
+        XCTAssertTrue(app.tabBars.buttons["AI Chat"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.tabBars.buttons["Today"].exists)
+        XCTAssertTrue(app.tabBars.buttons["Library"].exists)
         XCTAssertFalse(app.navigationBars.buttons["clock.arrow.circlepath"].exists)
         XCTAssertFalse(app.navigationBars.buttons["square.and.pencil"].exists)
         XCTAssertTrue(app.buttons["Attach files"].exists)
@@ -320,11 +351,13 @@ final class FiboUITests: XCTestCase {
         app.terminate()
         app.launch()
         XCTAssertTrue(app.images["FiboCompanion"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["ChatTabMenuButton"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.tabBars.buttons["Today"].waitForExistence(timeout: 5))
         openTab("Today", in: app)
         XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 10))
         app.buttons["Settings"].tap()
-        let attribution = app.staticTexts["Fibo by Senthil Sekar"]
+        let attribution = app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@", "Fibo by Senthil Sekar")
+        ).firstMatch
         reveal(attribution, in: app)
         attachScreen(app, name: "About attribution")
     }
@@ -397,8 +430,15 @@ final class FiboUITests: XCTestCase {
     #if targetEnvironment(simulator)
     func testStopGenerationDiscardsFormattedPreviewAndRestoresComposer() {
         let app = XCUIApplication()
-        app.launchArguments = ["-isOnboarded", "YES", "-strictLocalMode", "YES", "-appLockEnabled", "NO",
-                               "-localModelPath", "", "--test-stop-generation"]
+        app.launchArguments = [
+            "-isOnboarded", "YES",
+            "-hasAcceptedPrivacyPolicy", "YES",
+            "-acceptedPrivacyPolicyVersion", Self.acceptedPrivacyVersion,
+            "-strictLocalMode", "YES",
+            "-appLockEnabled", "NO",
+            "-localModelPath", "",
+            "--test-stop-generation",
+        ]
         app.launch()
         let stop = app.buttons["Stop generating"]
         XCTAssertTrue(stop.waitForExistence(timeout: 10))
@@ -431,12 +471,8 @@ final class FiboUITests: XCTestCase {
     func testChatComposerStaysAboveKeyboardAndTabsReturnAfterSending() {
         let app = launchLocalApp()
         let field = app.textFields["Ask me anything..."]
-        let menuButton = app.buttons["ChatTabMenuButton"]
-        XCTAssertTrue(menuButton.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.tabBars.buttons["Today"].exists)
+        XCTAssertTrue(app.tabBars.buttons["Today"].waitForExistence(timeout: 5))
         field.tap()
-        XCTAssertTrue(menuButton.isHittable)
-        XCTAssertEqual(menuButton.frame.midY, app.buttons["Attach files"].frame.midY, accuracy: 4)
         field.typeText("22 + 37")
         let send = app.buttons["Send message"]
         XCTAssertTrue(send.isHittable)
@@ -446,32 +482,20 @@ final class FiboUITests: XCTestCase {
         send.tap()
         let reply = app.staticTexts["59"].firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 5))
-        XCTAssertTrue(menuButton.waitForExistence(timeout: 5))
-        XCTAssertTrue(menuButton.isHittable)
-        XCTAssertFalse(app.tabBars.buttons["Today"].exists)
+        XCTAssertTrue(app.tabBars.buttons["Today"].waitForExistence(timeout: 5))
     }
 
-    func testChatScrollFoldsTabsIntoComposerAndRestoresNavigation() {
+    func testTabBarNavigationBetweenChatTodayAndLibrary() {
         let app = launchLocalApp()
-        let showTabs = app.buttons["ChatTabMenuButton"]
-        XCTAssertTrue(showTabs.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.tabBars.buttons["Today"].exists)
-        XCTAssertEqual(showTabs.frame.midY, app.buttons["Attach files"].frame.midY, accuracy: 4)
-        let composerBottomGap = app.windows.firstMatch.frame.maxY - (app.buttons["Send message"].frame.maxY + 8)
-        XCTAssertLessThanOrEqual(
-            composerBottomGap, 24,
-            "Chat composer should sit close to the bottom edge (got \(composerBottomGap)pt gap)")
-
-        showTabs.tap()
-        XCTAssertTrue(app.otherElements["ChatVerticalTabMenu"].waitForExistence(timeout: 5))
-        attachScreen(app, name: "Chat vertical raising menu")
-
-        let todayMenuItem = app.buttons["ChatTabMenu-Today"]
-        XCTAssertTrue(todayMenuItem.waitForExistence(timeout: 5))
-        todayMenuItem.tap()
-        XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 5))
         let todayTab = app.tabBars.buttons["Today"]
         XCTAssertTrue(todayTab.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.tabBars.buttons["AI Chat"].exists)
+        XCTAssertTrue(app.tabBars.buttons["Library"].exists)
+        XCTAssertTrue(app.buttons["Attach files"].exists)
+        XCTAssertTrue(app.buttons["ChatThinkingToggle"].exists)
+
+        todayTab.tap()
+        XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 5))
         XCTAssertTrue(todayTab.isSelected)
         attachScreen(app, name: "Today keeps horizontal tab bar")
 
@@ -481,8 +505,8 @@ final class FiboUITests: XCTestCase {
         XCTAssertTrue(libraryTab.exists)
 
         app.tabBars.buttons["AI Chat"].tap()
-        XCTAssertTrue(showTabs.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.tabBars.buttons["Today"].exists)
+        XCTAssertTrue(app.buttons["Attach files"].waitForExistence(timeout: 5))
+        XCTAssertTrue(todayTab.exists)
     }
 
     func testChatAnswersBasicArithmeticWithoutAModelOrSources() {
@@ -642,7 +666,11 @@ final class FiboUITests: XCTestCase {
     func testLibraryMemoryCaptureAndTodayNavigation() {
         let app = XCUIApplication()
         app.launchArguments = [
-            "-isOnboarded", "YES", "-strictLocalMode", "YES", "-appLockEnabled", "NO",
+            "-isOnboarded", "YES",
+            "-hasAcceptedPrivacyPolicy", "YES",
+            "-acceptedPrivacyPolicyVersion", Self.acceptedPrivacyVersion,
+            "-strictLocalMode", "YES",
+            "-appLockEnabled", "NO",
         ]
         app.launch()
         XCTAssertTrue(app.images["FiboCompanion"].waitForExistence(timeout: 15))
@@ -661,8 +689,7 @@ final class FiboUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Confirmed memory"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.tabBars.buttons["Today"].tap()
-        XCTAssertTrue(
-            app.staticTexts["Strict Local · AI on this device"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 5))
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.lifetime = .keepAlways
         add(screenshot)
@@ -670,7 +697,11 @@ final class FiboUITests: XCTestCase {
     func testGoalTaskCompletionPersistsAcrossRelaunch() {
         let app = XCUIApplication()
         app.launchArguments = [
-            "-isOnboarded", "YES", "-strictLocalMode", "YES", "-appLockEnabled", "NO",
+            "-isOnboarded", "YES",
+            "-hasAcceptedPrivacyPolicy", "YES",
+            "-acceptedPrivacyPolicyVersion", Self.acceptedPrivacyVersion,
+            "-strictLocalMode", "YES",
+            "-appLockEnabled", "NO",
         ]
         app.launch()
         XCTAssertTrue(app.images["FiboCompanion"].waitForExistence(timeout: 15))
@@ -709,7 +740,11 @@ final class FiboUITests: XCTestCase {
     func testPrivacyConfirmationAndBackupSafetyControls() {
         let app = XCUIApplication()
         app.launchArguments = [
-            "-isOnboarded", "YES", "-strictLocalMode", "YES", "-appLockEnabled", "NO",
+            "-isOnboarded", "YES",
+            "-hasAcceptedPrivacyPolicy", "YES",
+            "-acceptedPrivacyPolicyVersion", Self.acceptedPrivacyVersion,
+            "-strictLocalMode", "YES",
+            "-appLockEnabled", "NO",
         ]
         app.launch()
         openTab("Today", in: app)
@@ -865,7 +900,7 @@ final class FiboUITests: XCTestCase {
         }
         let chatTab = app.tabBars.buttons["AI Chat"]
         chatTab.tap()
-        XCTAssertTrue(app.buttons["ChatTabMenuButton"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Attach files"].waitForExistence(timeout: 5))
         XCTAssertTrue(landingCompanion.waitForExistence(timeout: 5))
     }
 

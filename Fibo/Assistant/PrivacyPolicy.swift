@@ -25,7 +25,7 @@ enum PrivacyPolicy {
 enum PrivacyPolicyConsent {
     static let acceptedKey = "hasAcceptedPrivacyPolicy"
     static let acceptedVersionKey = "acceptedPrivacyPolicyVersion"
-    static let currentVersion = "2026-12-29"
+    static let currentVersion = "2026-12-30"
 
     static var isAccepted: Bool {
         UserDefaults.standard.bool(forKey: acceptedKey)
