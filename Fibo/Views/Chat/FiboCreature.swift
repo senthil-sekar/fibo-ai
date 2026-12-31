@@ -17,13 +17,13 @@ struct FiboCreature: View {
 
   private var colors: (light: Color, shade: Color) {
     switch kind {
-    case .fibo: (Color(red: 0xB1 / 255.0, green: 0xA6 / 255.0, blue: 0xE9 / 255.0), Color(red: 0x35 / 255.0, green: 0x28 / 255.0, blue: 0x58 / 255.0))
-    case .atlas: (Color(red: 0.38, green: 0.45, blue: 0.56), Color(red: 0.16, green: 0.20, blue: 0.28))
-    case .nova: (Color(red: 0.24, green: 0.72, blue: 0.56), Color(red: 0.08, green: 0.34, blue: 0.28))
-    case .iris: (Color(red: 0.72, green: 0.48, blue: 0.88), Color(red: 0.36, green: 0.18, blue: 0.54))
-    case .axel: (Color(red: 0.76, green: 0.53, blue: 0.30), Color(red: 0.28, green: 0.18, blue: 0.13))
-    case .velvet: (Color(red: 0.86, green: 0.36, blue: 0.50), Color(red: 0.44, green: 0.12, blue: 0.24))
-    case .orion: (Color(red: 0.26, green: 0.52, blue: 0.86), Color(red: 0.10, green: 0.20, blue: 0.42))
+    case .fibo: (Color(red: 0xD2 / 255.0, green: 0xCB / 255.0, blue: 0xF3 / 255.0), Color(red: 0x8F / 255.0, green: 0x80 / 255.0, blue: 0xD4 / 255.0))
+    case .atlas: (Color(red: 0xB8 / 255.0, green: 0xC7 / 255.0, blue: 0xDC / 255.0), Color(red: 0x6B / 255.0, green: 0x80 / 255.0, blue: 0x9E / 255.0))
+    case .nova: (Color(red: 0xAE / 255.0, green: 0xE8 / 255.0, blue: 0xD2 / 255.0), Color(red: 0x4F / 255.0, green: 0xA8 / 255.0, blue: 0x89 / 255.0))
+    case .iris: (Color(red: 0xE3 / 255.0, green: 0xCE / 255.0, blue: 0xF2 / 255.0), Color(red: 0xAA / 255.0, green: 0x82 / 255.0, blue: 0xCC / 255.0))
+    case .axel: (Color(red: 0xDF / 255.0, green: 0xB8 / 255.0, blue: 0x8D / 255.0), Color(red: 0xA8 / 255.0, green: 0x78 / 255.0, blue: 0x4A / 255.0))
+    case .velvet: (Color(red: 0xF7 / 255.0, green: 0xC5 / 255.0, blue: 0xD3 / 255.0), Color(red: 0xCC / 255.0, green: 0x6E / 255.0, blue: 0x8C / 255.0))
+    case .orion: (Color(red: 0xB3 / 255.0, green: 0xCE / 255.0, blue: 0xF0 / 255.0), Color(red: 0x56 / 255.0, green: 0x83 / 255.0, blue: 0xBC / 255.0))
     case .sprout: (Color(red: 0.66, green: 0.98, blue: 0.72), Color(red: 0.23, green: 0.72, blue: 0.49))
     case .drift: (Color(red: 0.83, green: 0.81, blue: 1), Color(red: 0.55, green: 0.47, blue: 0.91))
     case .ember: (Color(red: 1, green: 0.79, blue: 0.52), Color(red: 0.94, green: 0.43, blue: 0.40))
@@ -148,9 +148,9 @@ struct FiboCreature: View {
       p.closeSubpath()
     }
     ctx.fill(bevel, with: .color(.white.opacity(0.14)))
-    // Sleek recessed visor strip.
-    ctx.fill(Path(roundedRect: CGRect(x: 14, y: 20.5, width: 20, height: 6.2), cornerRadius: 3.1),
-             with: .color(Color.black.opacity(0.36)))
+    // Subtle frosted crest band (calm, executive steel aesthetic — no dark ski-mask visor).
+    ctx.fill(Path(roundedRect: CGRect(x: 13.5, y: 18.5, width: 21, height: 12), cornerRadius: 5.5),
+             with: .color(Color.white.opacity(0.28)))
   }
 
   private func drawNova(in ctx: GraphicsContext, paint: GraphicsContext.Shading, light: Color, shade: Color,
@@ -214,12 +214,12 @@ struct FiboCreature: View {
     let body = Path(roundedRect: CGRect(x: 10, y: 11, width: 28, height: 26), cornerRadius: 8.5)
     ctx.fill(body, with: paint)
     ctx.stroke(body, with: .color(light.opacity(0.45)), style: StrokeStyle(lineWidth: 1.2))
-    // Subtle dark glass faceplate.
-    ctx.fill(Path(roundedRect: CGRect(x: 13.5, y: 17.5, width: 21, height: 12), cornerRadius: 4.5),
-             with: .color(Color.black.opacity(0.42)))
-    // Tiny crown indicator LED.
+    // Warm cream faceplate (friendly, approachable architectural companion).
+    ctx.fill(Path(roundedRect: CGRect(x: 13.5, y: 17.5, width: 21, height: 13), cornerRadius: 5.5),
+             with: .color(Color(red: 0xF6 / 255.0, green: 0xF1 / 255.0, blue: 0xE4 / 255.0).opacity(0.72)))
+    // Tiny crown indicator dot.
     ctx.fill(Path(ellipseIn: CGRect(x: 22.8, y: 13.4, width: 2.4, height: 2.4)),
-             with: .color(Color(red: 1.0, green: 0.80, blue: 0.44).opacity(0.7 + min(0.3, pulse * 0.3))))
+             with: .color(Color(red: 0xF0 / 255.0, green: 0xC7 / 255.0, blue: 0x79 / 255.0).opacity(0.85 + min(0.15, pulse * 0.15))))
   }
 
   private func drawVelvet(in ctx: GraphicsContext, paint: GraphicsContext.Shading, light: Color, shade: Color,
@@ -642,47 +642,45 @@ struct FiboCreature: View {
 
     switch kind {
     case .atlas, .axel:
-      // Crisp luminous dual-bar optic visor (structured, modern adult aesthetic).
-      let visorInk = kind == .axel
-        ? Color(red: 1.0, green: 0.85, blue: 0.54)
-        : Color(red: 0.84, green: 0.94, blue: 1.0)
-      let barH: Double = blink || perk > 0.55 ? 1.3 : (state == .needsModel ? 1.9 : 2.8)
+      // Friendly dark eyes & calm smile inside the frosted/cream faceplate (no glowing slit eyes).
+      let faceInk = ink
+      let eyeH: Double = blink || perk > 0.55 ? 1.2 : (state == .needsModel ? 2.2 : 3.4)
       for x in [19.0, 29.0] {
         ctx.fill(
-          Path(roundedRect: CGRect(x: x + gaze - 2.3, y: eyeY - barH / 2 + 0.5, width: 4.6, height: barH), cornerRadius: 1.4),
-          with: .color(visorInk)
+          Path(roundedRect: CGRect(x: x + gaze - 1.5, y: eyeY - eyeH / 2, width: 3.0, height: eyeH), cornerRadius: 1.5),
+          with: .color(faceInk)
         )
       }
       if state == .speaking {
         for (i, x) in [20.5, 24.0, 27.5].enumerated() {
-          let h = moving ? 1.6 + abs(sin(time * 12 + Double(i) * 1.2)) * 2.6 : 2.4
+          let h = moving ? 1.6 + abs(sin(time * 12 + Double(i) * 1.2)) * 2.4 : 2.2
           ctx.fill(Path(roundedRect: CGRect(x: x - 0.8, y: 27.6 - h / 2, width: 1.6, height: h), cornerRadius: 0.8),
-                   with: .color(visorInk.opacity(0.88)))
+                   with: .color(faceInk.opacity(0.85)))
         }
-      } else if perk > 0.25 {
-        let arc = Path { p in
-          p.move(to: CGPoint(x: 21.5, y: 27.3))
-          p.addQuadCurve(to: CGPoint(x: 26.5, y: 27.3), control: CGPoint(x: 24, y: 29.6 + perk * 1.1))
-        }
-        ctx.stroke(arc, with: .color(visorInk.opacity(0.85)), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
       } else {
-        ctx.fill(Path(roundedRect: CGRect(x: 21.6, y: 27.0, width: 4.8, height: 1.2), cornerRadius: 0.6),
-                 with: .color(visorInk.opacity(0.55)))
+        let smile = Path { p in
+          p.move(to: CGPoint(x: 21.6, y: 27.2))
+          p.addQuadCurve(to: CGPoint(x: 26.4, y: 27.2), control: CGPoint(x: 24, y: 30.0 + perk * 1.6))
+        }
+        ctx.stroke(smile, with: .color(faceInk), style: StrokeStyle(lineWidth: 1.05, lineCap: .round))
       }
 
     case .iris, .velvet:
-      // Poised, high-contrast eyes with delicate subtle lash accents.
-      let faceInk = Color.white.opacity(0.94)
-      let eyeH: Double = blink || perk > 0.55 ? 1.2 : (state == .needsModel ? 2.2 : 3.5)
+      // Warm, friendly dark eyes with subtle outward-flicked eyelashes (never furrowed inward).
+      let faceInk = ink
+      let eyeH: Double = blink || perk > 0.55 ? 1.2 : (state == .needsModel ? 2.2 : 3.6)
       for (idx, x) in [19.0, 29.0].enumerated() {
         let side: Double = idx == 0 ? -1 : 1
-        ctx.fill(Path(ellipseIn: CGRect(x: x + gaze - 1.4, y: eyeY - eyeH / 2 + 0.4, width: 2.8, height: eyeH)),
+        ctx.fill(Path(ellipseIn: CGRect(x: x + gaze - 1.45, y: eyeY - eyeH / 2 + 0.3, width: 2.9, height: eyeH)),
                  with: .color(faceInk))
         let lash = Path { p in
-          p.move(to: CGPoint(x: x + gaze + side * 0.6, y: eyeY - eyeH / 2 + 0.9))
-          p.addLine(to: CGPoint(x: x + gaze + side * 2.5, y: eyeY - eyeH / 2 - 0.1))
+          p.move(to: CGPoint(x: x + gaze + side * 1.1, y: eyeY - eyeH / 2 + 0.6))
+          p.addQuadCurve(
+            to: CGPoint(x: x + gaze + side * 2.5, y: eyeY - eyeH / 2 - 0.15),
+            control: CGPoint(x: x + gaze + side * 1.9, y: eyeY - eyeH / 2 + 0.35)
+          )
         }
-        ctx.stroke(lash, with: .color(faceInk.opacity(0.82)), style: StrokeStyle(lineWidth: 0.95, lineCap: .round))
+        ctx.stroke(lash, with: .color(faceInk.opacity(0.75)), style: StrokeStyle(lineWidth: 0.9, lineCap: .round))
       }
       if state == .speaking {
         let height = moving ? 1.6 + (sin(time * 12) + 1) * 1.2 : 2.8
@@ -695,16 +693,14 @@ struct FiboCreature: View {
         ctx.stroke(smile, with: .color(faceInk), style: StrokeStyle(lineWidth: 1.05, lineCap: .round))
       }
 
-    case .nova, .orion, .fibo:
-      // Clean luminous high-contrast minimalist features on rich dark gradients.
-      let faceInk = kind == .fibo
-        ? Color(red: 0xF6 / 255.0, green: 0xF1 / 255.0, blue: 0xE4 / 255.0)
-        : Color.white.opacity(0.94)
-      let eyeH: Double = blink || perk > 0.55 ? 1.2 : (state == .needsModel ? 2.1 : (kind == .orion ? 2.9 : 3.4))
-      let eyeW: Double = kind == .orion ? 3.2 : 2.7
+    case .nova, .orion:
+      // Clean, friendly high-contrast dark features (no glowing white stare).
+      let faceInk = ink
+      let eyeH: Double = blink || perk > 0.55 ? 1.2 : (state == .needsModel ? 2.2 : (kind == .orion ? 3.2 : 3.6))
+      let eyeW: Double = kind == .orion ? 3.0 : 2.9
       for x in [19.0, 29.0] {
         ctx.fill(
-          Path(roundedRect: CGRect(x: x + gaze - eyeW / 2, y: eyeY - eyeH / 2 + 0.3, width: eyeW, height: eyeH), cornerRadius: 1.35),
+          Path(roundedRect: CGRect(x: x + gaze - eyeW / 2, y: eyeY - eyeH / 2 + 0.2, width: eyeW, height: eyeH), cornerRadius: 1.45),
           with: .color(faceInk)
         )
       }
@@ -714,16 +710,16 @@ struct FiboCreature: View {
       } else if kind == .nova {
         let smile = Path { p in
           p.move(to: CGPoint(x: 21.6, y: 27.5))
-          p.addQuadCurve(to: CGPoint(x: 26.4, y: 27.5), control: CGPoint(x: 24, y: 30.0 + perk * 1.5))
+          p.addQuadCurve(to: CGPoint(x: 26.4, y: 27.5), control: CGPoint(x: 24, y: 30.2 + perk * 1.5))
         }
         ctx.stroke(smile, with: .color(faceInk), style: StrokeStyle(lineWidth: 1.05, lineCap: .round))
       } else {
-        // Orion keeps a calm, confident minimal brow/expression with its geometric chin mark.
+        // Orion keeps a calm, confident smile with its geometric chin mark.
         let mouth = Path { p in
-          p.move(to: CGPoint(x: 21.8, y: 28.0))
-          p.addQuadCurve(to: CGPoint(x: 26.2, y: 28.0), control: CGPoint(x: 24, y: 29.4 + perk * 1.4))
+          p.move(to: CGPoint(x: 21.8, y: 27.8))
+          p.addQuadCurve(to: CGPoint(x: 26.2, y: 27.8), control: CGPoint(x: 24, y: 29.6 + perk * 1.4))
         }
-        ctx.stroke(mouth, with: .color(faceInk.opacity(0.9)), style: StrokeStyle(lineWidth: 1.05, lineCap: .round))
+        ctx.stroke(mouth, with: .color(faceInk.opacity(0.92)), style: StrokeStyle(lineWidth: 1.05, lineCap: .round))
       }
 
     default:
