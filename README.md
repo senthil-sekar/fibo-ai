@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Fibo/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="Fibo app icon" width="120" height="120"/>
+  <img src="branding/fibo-logo.png" alt="Fibo app icon" width="120" height="120"/>
 </p>
 
 <h1 align="center">Fibo</h1>
