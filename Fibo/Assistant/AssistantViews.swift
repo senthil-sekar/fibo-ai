@@ -912,7 +912,7 @@ struct AssistantLibraryView: View {
                                                     .foregroundStyle(.primary)
                                                     .lineLimit(1)
                                                 HStack(spacing: 6) {
-                                                    Text(doc.origin ?? "Google Drive")
+                                                    Text(doc.origin ?? "Saved file")
                                                         .font(.caption)
                                                         .foregroundStyle(.secondary)
                                                     if let matchReason, !trimmedQuery.isEmpty {
@@ -943,7 +943,7 @@ struct AssistantLibraryView: View {
                                                     .foregroundStyle(.primary)
                                                     .lineLimit(1)
                                                 HStack(spacing: 6) {
-                                                    Text(doc.origin ?? "Google Drive")
+                                                    Text(doc.origin ?? "Saved file")
                                                         .font(.caption)
                                                         .foregroundStyle(.secondary)
                                                     if let matchReason, !trimmedQuery.isEmpty {

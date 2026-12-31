@@ -377,7 +377,6 @@ struct SettingsView: View {
     @StateObject private var rag = RAGService.shared
     @ObservedObject private var vectorStore = LocalVectorStore.shared
     @ObservedObject private var readiness = ModelReadiness.shared
-    @ObservedObject private var drive = DriveService.shared
     @State private var showEmailConnection = false
     @State private var showSetupGuide = false
     @State private var indexStatus: String?
@@ -478,7 +477,6 @@ struct SettingsView: View {
                 if !strictLocal || !emailAccounts.isEmpty {
                     emailSection
                 }
-                connectedSourcesSection
                 appearanceSection
                 localModelSection
                 dataSection
@@ -668,39 +666,6 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
             }
-        }
-    }
-
-    private var connectedSourcesSection: some View {
-        SettingsSectionGroup(title: "Connected Sources") {
-            let status = ConnectionStatusLabel(isConnected: drive.isAuthenticated)
-            NavigationLink {
-                DriveView()
-            } label: {
-                SettingsCardContainer {
-                    HStack(spacing: 12) {
-                        SettingsIconTile(icon: "externaldrive.fill", palette: palette)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Google Drive")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            status.font(.caption)
-                        }
-                        Spacer(minLength: 8)
-                        if drive.isAuthenticated {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.subheadline)
-                                .foregroundStyle(.green)
-                        }
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Google Drive")
-            .accessibilityValue(status.title)
         }
     }
 

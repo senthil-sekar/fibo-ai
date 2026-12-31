@@ -1361,6 +1361,11 @@ enum ActionExecutionAgent {
         rag: RAGService, context: ModelContext, searchDrive: DriveSearch,
         onEvent: (AssistantOrchestrator.Event) -> Void
     ) async throws {
+        guard DriveService.isEnabled else {
+            onEvent(.sources([]))
+            onEvent(.reply("Google Drive isn’t connected in this version of Fibo. Import files from the Files app or Share Sheet in Library to search them offline."))
+            return
+        }
         guard !PrivacyPolicy.isStrict else {
             onEvent(.sources([]))
             onEvent(.reply("Strict Local is on, so I can't search Google Drive right now."))

@@ -2,55 +2,27 @@ import SwiftUI
 
 struct DriveView: View {
     @ObservedObject private var drive = DriveService.shared
-    @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocal = PrivacyPolicy.strictLocalDefault
-    @State private var connecting = false
-    @State private var showingError = false
-    @State private var errorMessage = ""
 
     var body: some View {
         Form {
             Section {
-                LabeledContent("Status", value: drive.isAuthenticated ? "Connected" : "Not connected")
-                if drive.isAuthenticated {
-                    LabeledContent("Access", value: "Read-only")
-                }
-            } footer: {
-                Text("Ask Chat to find or summarize a file in Google Drive. Fibo reads matching files on demand without saving them.")
+                Label("Not included in this version", systemImage: "iphone")
+                    .font(.subheadline.weight(.semibold))
+                Text("Import PDFs, notes, and documents from the Files app or Share Sheet in Library. Imported files stay on your device and support offline fuzzy and semantic search.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             }
 
-            Section {
-                if drive.isAuthenticated {
-                    Button("Disconnect", role: .destructive) { drive.disconnect() }
-                } else if connecting {
-                    ProgressView("Connecting…")
-                } else {
-                    Button("Connect to Google Drive") {
-                        Task {
-                            connecting = true
-                            defer { connecting = false }
-                            do { try await drive.authenticate() }
-                            catch {
-                                errorMessage = error.localizedDescription
-                                showingError = true
-                            }
-                        }
-                    }
-                }
-            } footer: {
-                if strictLocal {
-                    Text("Strict Local is on. Turn it off in Settings to search Google Drive.")
+            if drive.isAuthenticated {
+                Section {
+                    Button("Disconnect legacy session", role: .destructive) { drive.disconnect() }
                 }
             }
         }
         .scrollContentBackground(.hidden)
         .background(FiboBackdrop())
-        .navigationTitle("Google Drive")
+        .navigationTitle("Documents")
         .navigationBarTitleDisplayMode(.inline)
-        .alert("Error", isPresented: $showingError) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(errorMessage)
-        }
     }
 }
 

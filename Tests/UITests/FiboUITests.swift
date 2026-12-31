@@ -643,26 +643,8 @@ final class FiboUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Email"].exists)
         app.tabBars.buttons["AI Chat"].tap()
         app.buttons["Settings"].tap()
-        let drive = app.buttons["Google Drive"]
-        reveal(drive, in: app)
-        let driveStatus = drive.value as? String
-        XCTAssertTrue(driveStatus == "Disconnected" || driveStatus == "Connected", "Unexpected Drive status: \(String(describing: driveStatus))")
-        drive.tap()
-        XCTAssertTrue(app.navigationBars["Google Drive"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Strict Local is on. Turn it off in Settings to search Google Drive."].waitForExistence(timeout: 5))
-        if driveStatus == "Disconnected" {
-            let connect = app.buttons["Connect to Google Drive"]
-            reveal(connect, in: app)
-            connect.tap()
-            XCTAssertTrue(app.alerts["Error"].waitForExistence(timeout: 5))
-            XCTAssertTrue(
-                app.alerts.staticTexts.containing(
-                    NSPredicate(format: "label CONTAINS %@", "Strict Local")
-                ).firstMatch.exists)
-            app.alerts.buttons["OK"].tap()
-        }
-        app.navigationBars["Google Drive"].buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["Strict Local mode"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Google Drive"].exists)
     }
 
     func testLibraryMemoryCaptureAndTodayNavigation() {

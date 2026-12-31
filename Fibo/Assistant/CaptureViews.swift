@@ -155,7 +155,7 @@ struct DocumentDetailView: View {
     var body: some View {
         Form {
             Text(document.name).font(.title2)
-            Text(document.origin ?? "Google Drive").foregroundStyle(.secondary)
+            Text(document.origin ?? "Saved file").foregroundStyle(.secondary)
             Text(
                 document.isProcessedForAI
                     ? "Indexed: \(document.chunksCount) chunks" : "Saved locally; indexing pending")

@@ -322,6 +322,12 @@ final class RAGService: ObservableObject {
                     }
                     let personalFollowUp = !answersPreviousReply && route == .followUp && previousUser.map { ConversationRouter.route($0) == .retrieve } == true
                     if let driveRequest {
+                        guard DriveService.isEnabled else {
+                            continuation.yield(.sources([]))
+                            continuation.yield(.token("Google Drive isn’t connected in this version of Fibo. Import files from the Files app or Share Sheet in Library to search them offline."))
+                            continuation.finish()
+                            return
+                        }
                         do {
                             let excluded = modelContext.map { AssistantStore.excludedIDs(in: $0) } ?? []
                             try PrivacyPolicy.requireConnection()
@@ -489,9 +495,8 @@ final class RAGService: ObservableObject {
                         let excluded = AssistantStore.excludedIDs(in: modelContext)
                         hits.removeAll { excluded.contains($0.sourceId) }
                     }
-                    // Automatic zero-RAM source escalation: if a personal lookup finds nothing locally,
-                    // check connected Google Drive (when Strict Local allows) using expanded terms.
-                    if driveRequest == nil && gmailRequest == nil && attachmentIDs.isEmpty && webResults.isEmpty
+                    // Automatic zero-RAM source escalation (only when Google Drive integration is enabled).
+                    if DriveService.isEnabled && driveRequest == nil && gmailRequest == nil && attachmentIDs.isEmpty && webResults.isEmpty
                         && intentPlan.kind == .personalLookup && hits.isEmpty
                     {
                         if !PrivacyPolicy.isStrict && driveConnected() && !intentPlan.searchTerms.isEmpty {
@@ -1216,7 +1221,7 @@ extension IndexSource {
         self.init(
             sourceId: document.fileId, type: "document",
             title: document.name, fullText: text,
-            subtitle: document.origin ?? "Google Drive", sourceDate: document.modifiedTime)
+            subtitle: document.origin ?? "Saved file", sourceDate: document.modifiedTime)
     }
 }
 

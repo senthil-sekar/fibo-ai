@@ -67,7 +67,7 @@ struct PrivacyPolicyView: View {
                     "• Location (nearby stores & places). Only when you ask Fibo to find nearby stores or places, the app requests your current location once (“When In Use”) to run a nearby search through Apple Maps. Your location is not tracked in the background and is not stored by Fibo."
                 )
                 Text(
-                    "• Gmail and Google Drive. If you connect Google, Fibo uses read-only access (openid, userinfo.email, gmail.readonly, drive.readonly) to answer your questions about your emails and files. Fibo cannot send email or modify or delete your Drive files. Your Google tokens are stored in the system Keychain. You can disconnect at any time in Settings, and you can revoke Fibo’s access in your Google Account settings."
+                    "• Gmail. If you connect Google, Fibo uses read-only access (openid, userinfo.email, gmail.readonly) to answer your questions about your emails. Fibo cannot send, modify, or delete email. Your Google tokens are stored in the system Keychain. You can disconnect at any time in Settings, and you can revoke Fibo’s access in your Google Account settings."
                 )
                 Text(
                     "• Voice. If you use voice input, the app uses your microphone and Apple Speech Recognition to turn speech into text only while you are speaking."
@@ -85,7 +85,7 @@ struct PrivacyPolicyView: View {
                     "Fibo’s use and transfer to any other app of information received from Google APIs adheres to the Google API Services User Data Policy, including the Limited Use requirements:"
                 )
                 Text(
-                    "• Fibo accesses Gmail and Google Drive data solely to provide and improve user-facing features you explicitly request (searching, summarizing, and answering questions about your own messages and files)."
+                    "• Fibo accesses Gmail data solely to provide and improve user-facing features you explicitly request (searching, summarizing, and answering questions about your own messages)."
                 )
                 Text(
                     "• Fibo does not use Google user data for advertising, does not sell or transfer it to data brokers or third parties (except to a cloud AI provider you personally configure with your own API key when you ask a question that requires that context), and does not allow humans to read it except when necessary for security, legal compliance, or with your explicit consent."
@@ -245,9 +245,9 @@ struct SupportView: View {
                 )
             }
 
-            Section("Gmail or Google Drive sign-in fails") {
+            Section("Gmail sign-in fails") {
                 Text(
-                    "These features are optional. In the current test build, Google sign-in works only for testers added on Google's side. If sign-in fails, email us and we will add you."
+                    "This feature is optional. In the current test build, Google sign-in works only for testers added on Google's side. If sign-in fails, email us and we will add you."
                 )
             }
 

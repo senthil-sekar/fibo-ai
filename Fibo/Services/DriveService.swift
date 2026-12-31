@@ -12,6 +12,8 @@ import CommonCrypto
 @MainActor
 class DriveService: NSObject, ObservableObject {
     static let shared = DriveService()
+    /// Google Drive OAuth (`drive.readonly`) is disabled for v1.0 in favor of local Files / Share Sheet import.
+    static let isEnabled = false
     
     // MARK: - Published Properties
     @Published var isAuthenticated = false
@@ -23,7 +25,7 @@ class DriveService: NSObject, ObservableObject {
     // OAuth Configuration - sourced from Config.local.xcconfig via Configuration.GoogleOAuth
     private let clientId = Configuration.GoogleOAuth.clientID
     private let redirectUri = Configuration.GoogleOAuth.driveRedirectURI
-    private let scope = "https://www.googleapis.com/auth/drive.readonly"
+    private let scope = ""
     
     private let tokenKey = "google_drive_token"
     private let refreshTokenKey = "google_drive_refresh_token"
@@ -78,6 +80,9 @@ class DriveService: NSObject, ObservableObject {
     // MARK: - Authentication
     
     func authenticate() async throws {
+        guard Self.isEnabled else {
+            throw DriveError.configurationMissing("Google Drive isn’t enabled in this version of Fibo. Import files in Library instead.")
+        }
         try PrivacyPolicy.requireConnection()
         guard !clientId.isEmpty else {
             throw DriveError.configurationMissing("Google OAuth Client ID not configured")

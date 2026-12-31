@@ -957,8 +957,8 @@ struct OnboardingView: View {
                             }))
                         .font(.subheadline.weight(.semibold))
                     Text(strictLocal
-                         ? "On — web search, Gmail, and Google Drive are blocked. Only on-device AI and local files run."
-                         : "Off — optional read-only Gmail, Google Drive, and web search are allowed when you ask.")
+                         ? "On — web search and Gmail are blocked. Only on-device AI and local files run."
+                         : "Off — optional read-only Gmail and web search are allowed when you ask.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -968,8 +968,8 @@ struct OnboardingView: View {
 
                 guideCard(
                     icon: "envelope.badge",
-                    title: "Gmail & Google Drive (optional)",
-                    detail: "Read-only access—Fibo never sends emails or edits Drive files. Connect in Settings → Email Accounts or Connected sources."
+                    title: "Gmail (optional)",
+                    detail: "Read-only access—Fibo never sends emails. Connect in Settings → Email Accounts."
                 )
                 guideCard(
                     icon: "globe",
