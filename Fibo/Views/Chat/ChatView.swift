@@ -1736,6 +1736,12 @@ struct ChatView: View {
         return ChatActionSession.startsLocalReminder(userMessage.content)
     }
 
+    private func isDirectActionRequest(for assistantMessage: ChatMessage) -> Bool {
+        guard let assistantIndex = messages.firstIndex(where: { $0.id == assistantMessage.id }),
+              let userMessage = messages[..<assistantIndex].last(where: \.isUser) else { return false }
+        return ChatActionSession.directRequest(userMessage.content) != nil
+    }
+
     private func applyFeedbackAdjustment(_ option: ResponseFeedbackOption, to assistantMessage: ChatMessage) {
         guard !isLoading, !assistantMessage.isDetachedFromStore else { return }
         if isReminderRequest(for: assistantMessage) {
@@ -1746,6 +1752,12 @@ struct ChatView: View {
                 return
             }
             regenerateResponse(for: assistantMessage, adjustment: nil, retryingReminder: true)
+            return
+        }
+        if option == .tryAgain,
+           assistantMessage.id == messages.last?.id,
+           isDirectActionRequest(for: assistantMessage) {
+            regenerateResponse(for: assistantMessage, adjustment: nil, retryingReminder: false, allowDirectActions: true)
             return
         }
         followUpGeneration = nil
@@ -1767,7 +1779,7 @@ struct ChatView: View {
 
     private func regenerateResponse(
         for assistantMessage: ChatMessage, adjustment: String?, retryingReminder: Bool = false,
-        allowWhenAlreadyLoading: Bool = false
+        allowWhenAlreadyLoading: Bool = false, allowDirectActions: Bool = false
     ) {
         guard (allowWhenAlreadyLoading || !isLoading), assistantMessage.isReminderReply != true else {
             if allowWhenAlreadyLoading { isLoading = false }
@@ -1799,7 +1811,7 @@ struct ChatView: View {
             attachmentIDs: attachmentIDs,
             isLocalReminder: retryingReminder,
             styleAdjustment: adjustment,
-            allowChatActions: retryingReminder,
+            allowChatActions: retryingReminder || allowDirectActions,
             conversationSummary: conversationSummary,
             otherChatsContext: otherChatsContext,
             replacing: assistantMessage,
@@ -2430,6 +2442,7 @@ enum ChatMarkdownParser {
     static func sanitizeForDisplay(_ content: String) -> String {
         let strippedControl = content
             .replacingOccurrences(of: #"\s*(?:<end_of_turn>|<start_of_turn>|<\|eot_id\|>|<\|im_end\|>|\.<end_of_turn>)+"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"\s*\(\s*(?:CONTEXT|SOURCE)\s*(?:\[\d+\]|\d+)\s*\)|\s*\[CONTEXT\s*\d+\]|\s*\bCONTEXT\s*\[\d+\]"#, with: "", options: [.regularExpression, .caseInsensitive])
             .replacingOccurrences(of: "\r\n", with: "\n")
         let lines = strippedControl.components(separatedBy: "\n")
         var result: [String] = []

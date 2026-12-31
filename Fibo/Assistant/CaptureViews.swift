@@ -40,33 +40,59 @@ struct SourcePickerView: View {
                 documentId: $0.sourceID, documentType: $0.kind, title: $0.title,
                 snippet: String($0.content.prefix(300)), relevanceScore: 1, date: $0.updatedAt)
         }
-        return refs.filter {
+        let filtered = refs.filter {
             !excluded.contains($0.documentId)
                 && (search.isEmpty
                     || ($0.title + " " + $0.snippet).localizedCaseInsensitiveContains(search))
+        }
+        // Keep selected items visible even if a record isn't marked as a general recall source,
+        // deduplicate identical entries (e.g. duplicate synced emails), and float selected rows first.
+        let selectedIDs = Set(selection.map(\.documentId))
+        var seenContent: Set<String> = []
+        var unique: [ChatContext] = []
+        for ref in selection + filtered {
+            if !selectedIDs.contains(ref.documentId) {
+                let dedupeKey = "\(ref.documentType)|\(ref.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())|\(ref.snippet.prefix(120).lowercased())"
+                guard seenContent.insert(dedupeKey).inserted else { continue }
+            }
+            if !unique.contains(where: { $0.documentId == ref.documentId }) {
+                unique.append(ref)
+            }
+        }
+        return unique.sorted { lhs, rhs in
+            let lSel = selectedIDs.contains(lhs.documentId)
+            let rSel = selectedIDs.contains(rhs.documentId)
+            if lSel != rSel { return lSel }
+            return (lhs.date ?? .distantPast) > (rhs.date ?? .distantPast)
         }
     }
     var body: some View {
         NavigationStack {
             List(sources, id: \.documentId) { ref in
+                let isSelected = selection.contains(where: { $0.documentId == ref.documentId })
                 Button {
-                    if selection.contains(where: { $0.documentId == ref.documentId }) {
+                    if isSelected {
                         selection.removeAll { $0.documentId == ref.documentId }
                     } else if selection.count < 8 {
                         selection.append(ref)
                     }
                 } label: {
                     HStack {
-                        VStack(alignment: .leading) {
-                            Text(ref.title).foregroundStyle(.primary)
-                            Text(ref.documentType.capitalized).font(.caption).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(ref.title)
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                            Text(ref.documentType.capitalized)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if selection.contains(where: { $0.documentId == ref.documentId }) {
-                            Image(systemName: "checkmark.circle.fill")
-                        }
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.4))
                     }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
             .scrollContentBackground(.hidden)
             .background(FiboBackdrop())
@@ -186,6 +212,7 @@ struct WorkflowComposerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     var workflow: AssistantRecord?
+    var parentID: UUID?
     @ObservedObject private var service = WorkflowService.shared
     @State private var title: String
     @State private var instruction: String
@@ -194,8 +221,9 @@ struct WorkflowComposerView: View {
     @State private var output: AssistantRecord?
     @State private var error: String?
     private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
-    init(workflow: AssistantRecord? = nil) {
+    init(workflow: AssistantRecord? = nil, parentID: UUID? = nil) {
         self.workflow = workflow
+        self.parentID = parentID
         _title = State(initialValue: workflow?.title ?? "Journal review")
         _instruction = State(initialValue: workflow?.content ?? WorkflowService.templates[0].prompt)
         _references = State(initialValue: workflow?.references ?? [])
@@ -204,45 +232,76 @@ struct WorkflowComposerView: View {
         NavigationStack {
             Form {
                 if workflow == nil {
-                    Menu("Use a template") {
-                        ForEach(WorkflowService.templates, id: \.title) { template in
-                            Button(template.title) {
-                                title = template.title
-                                instruction = template.prompt
+                    Section {
+                        Menu("Use a template") {
+                            ForEach(WorkflowService.templates, id: \.title) { template in
+                                Button(template.title) {
+                                    title = template.title
+                                    instruction = template.prompt
+                                }
                             }
                         }
                     }
                 }
-                TextField("Output title", text: $title)
-                TextEditor(text: $instruction).frame(minHeight: 120)
-                Button("Choose sources (\(references.count)/8)") { showSources = true }
-                ForEach(Array(references.enumerated()), id: \.offset) { _, ref in
-                    Text(ref.title).font(.caption)
+                Section("Plan Title") {
+                    TextField("Output title", text: $title, axis: .vertical)
+                        .lineLimit(1...3)
                 }
-                Text("These sources are processed on this device. This creates a draft only.")
-                .font(.caption).foregroundStyle(.secondary)
-                Button("Generate saved output") {
-                    Task {
-                        do {
-                            output = try await service.run(
-                                title: title, instruction: instruction, references: references, in: context)
-                        } catch { self.error = error.localizedDescription }
+                Section("Instructions") {
+                    TextEditor(text: $instruction)
+                        .frame(minHeight: 110)
+                }
+                Section("Sources (\(references.count)/8)") {
+                    Button {
+                        showSources = true
+                    } label: {
+                        Label("Choose sources", systemImage: "doc.text.magnifyingglass")
                     }
-                }.disabled(references.isEmpty || trimmedTitle.isEmpty || service.isRunning)
-                if workflow == nil {
-                    Button("Save as reusable workflow") {
-                        guard !trimmedTitle.isEmpty else { return }
-                        let item = AssistantRecord(
-                            kind: .workflow, title: trimmedTitle, content: instruction, references: references)
-                        context.insert(item)
-                        do {
-                            try context.save()
-                            dismiss()
-                        } catch { self.error = error.localizedDescription }
-                    }.disabled(trimmedTitle.isEmpty || service.isRunning)
+                    ForEach(Array(references.enumerated()), id: \.offset) { _, ref in
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.tint)
+                            Text(ref.title)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                        }
+                    }
                 }
-                if service.isRunning { ProgressView("Creating draft…") }
-                if let error { Text(error).foregroundStyle(.red) }
+                Section {
+                    Button("Generate saved output") {
+                        Task {
+                            do {
+                                output = try await service.run(
+                                    title: title,
+                                    instruction: instruction,
+                                    references: references,
+                                    parentID: parentID,
+                                    in: context
+                                )
+                            } catch { self.error = error.localizedDescription }
+                        }
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(references.isEmpty || trimmedTitle.isEmpty || service.isRunning)
+                    if workflow == nil {
+                        Button("Save as reusable workflow") {
+                            guard !trimmedTitle.isEmpty else { return }
+                            let item = AssistantRecord(
+                                kind: .workflow, title: trimmedTitle, content: instruction, references: references)
+                            context.insert(item)
+                            do {
+                                try context.save()
+                                dismiss()
+                            } catch { self.error = error.localizedDescription }
+                        }
+                        .disabled(trimmedTitle.isEmpty || service.isRunning)
+                    }
+                    if service.isRunning { ProgressView("Creating draft…") }
+                    if let error { Text(error).foregroundStyle(.red) }
+                } footer: {
+                    Text("Processed on this device. Creates a draft only — review each step before creating tasks.")
+                }
             }
             .scrollContentBackground(.hidden)
             .background(FiboBackdrop())

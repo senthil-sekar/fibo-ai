@@ -28,8 +28,13 @@ final class WorkflowService: ObservableObject {
             "Draft a reply based on these sources. Label it a draft, cite factual context separately, and leave placeholders for unknown details. Do not send anything."
         ),
     ]
-    func run(title: String, instruction: String, references: [ChatContext], in context: ModelContext)
-        async throws -> AssistantRecord
+    func run(
+        title: String,
+        instruction: String,
+        references: [ChatContext],
+        parentID: UUID? = nil,
+        in context: ModelContext
+    ) async throws -> AssistantRecord
     {
         guard !isRunning else { throw WorkflowError.busy }
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -53,6 +58,7 @@ final class WorkflowService: ObservableObject {
                 + parts.joined(separator: "\n\n"), history: [])
         guard recallRevision == AssistantStore.recallRevision else { throw CancellationError() }
         let output = AssistantRecord(kind: .output, title: title, content: text, references: refs)
+        output.parentID = parentID
         context.insert(output)
         AssistantStore.log("Created \(title)", in: context)
         try context.save()

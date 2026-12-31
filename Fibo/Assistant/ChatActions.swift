@@ -814,6 +814,25 @@ final class ChatActionSession: ObservableObject {
         return .init(operation: .create, kind: kind, title: String(body.prefix(80)), content: body)
       }
     }
+    if !text.hasSuffix("?"),
+       let regex = try? NSRegularExpression(
+         pattern: #"^(?:(?:please|can you|could you|would you)\s+)?(?:(?:set|add|create|make|save)\s+(?:a\s+)?goal(?:\s+(?:for|to|of)|:)|new\s+goal:|my\s+goal\s+is(?:\s+to)?)\s+(.+)$"#,
+         options: [.caseInsensitive]
+       ),
+       let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+       let bodyRange = Range(match.range(at: 1), in: text) {
+      let cleaned = String(text[bodyRange])
+        .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".:!?")))
+      if !cleaned.isEmpty {
+        let title = cleaned.prefix(1).uppercased() + cleaned.dropFirst()
+        return .init(
+          operation: .create,
+          kind: .goal,
+          title: String(title.prefix(80)),
+          content: title
+        )
+      }
+    }
     return nil
   }
 

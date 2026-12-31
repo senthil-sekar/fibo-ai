@@ -1404,13 +1404,18 @@ struct RecordDetailView: View {
     @State private var showAction = false
     @State private var showWorkflow = false
     @State private var addStep = false
-    @State private var showPlan = false
+    @State private var isDraftingSteps = false
+    @State private var draftedSteps: [String] = []
     @State private var error: String?
     var body: some View {
         Form {
             Section {
                 Text(record.title).font(.title2.bold())
-                Text(record.content).textSelection(.enabled)
+                let trimmedContent = record.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedContent.isEmpty
+                    && trimmedContent.caseInsensitiveCompare(record.title.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame {
+                    Text(record.content).textSelection(.enabled)
+                }
                 Text("Updated \(record.updatedAt.formatted())").font(.caption).foregroundStyle(.secondary)
                 if record.kind == "memory" {
                     Label(
@@ -1434,12 +1439,72 @@ struct RecordDetailView: View {
                     save()
                 }
                 if record.kind == "goal" {
+                    let childTasks = records.filter { $0.parentID == record.id && $0.kind == "task" }
+                    let childDrafts = records.filter { $0.parentID == record.id && $0.kind == "output" }
                     Section("Next steps") {
-                        ForEach(records.filter { $0.parentID == record.id && $0.kind == "task" }) { step in
-                            NavigationLink(step.title) { RecordDetailView(record: step) }
+                        ForEach(childTasks) { step in
+                            NavigationLink {
+                                RecordDetailView(record: step)
+                            } label: {
+                                Label(
+                                    step.title,
+                                    systemImage: step.isCompleted ? "checkmark.circle.fill" : "circle"
+                                )
+                            }
+                        }
+                        ForEach(childDrafts) { draft in
+                            NavigationLink {
+                                RecordDetailView(record: draft)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(draft.title)
+                                    Text("Saved AI draft")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         }
                         Button("Add next step") { addStep = true }
-                        Button("Draft next steps with AI") { showPlan = true }
+                        if isDraftingSteps {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("Drafting next steps…")
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Button {
+                                Task { await draftNextSteps() }
+                            } label: {
+                                Label("Draft next steps with AI", systemImage: "sparkles")
+                            }
+                        }
+                    }
+                    if !draftedSteps.isEmpty {
+                        Section("Suggested steps — tap to add") {
+                            ForEach(draftedSteps, id: \.self) { step in
+                                Button {
+                                    addSuggestedStep(step)
+                                } label: {
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Image(systemName: "plus.circle.fill")
+                                            .foregroundStyle(.tint)
+                                        Text(step)
+                                            .foregroundStyle(.primary)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            HStack {
+                                Button("Add all") {
+                                    for step in draftedSteps { addSuggestedStep(step) }
+                                }
+                                .fontWeight(.semibold)
+                                Spacer()
+                                Button("Dismiss", role: .cancel) { draftedSteps = [] }
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 } else {
                     Button("Review calendar or reminder action") { showAction = true }
@@ -1453,7 +1518,8 @@ struct RecordDetailView: View {
             if record.kind == "output" {
                 NavigationLink("Create a task from this draft") {
                     RecordEditorView(
-                        kind: .task, title: record.title, content: record.content, references: record.references)
+                        kind: .task, title: record.title, content: record.content,
+                        references: record.references, parentID: record.parentID)
                 }
             }
             if record.kind == "workflow" { Button("Review sources and run") { showWorkflow = true } }
@@ -1481,17 +1547,6 @@ struct RecordDetailView: View {
         .sheet(isPresented: $editing) { RecordEditorView(kind: record.recordKind, record: record) }
         .sheet(isPresented: $showAction) { NativeActionReviewView(task: record) }
         .sheet(isPresented: $showWorkflow) { WorkflowComposerView(workflow: record) }
-        .sheet(isPresented: $showPlan) {
-            let ref = ChatContext(
-                documentId: record.sourceID, documentType: "goal", title: record.title,
-                snippet: record.content, relevanceScore: 1, date: record.updatedAt)
-            let plan = AssistantRecord(
-                kind: .workflow, title: "Plan: " + record.title,
-                content:
-                    "Suggest a short numbered plan for this goal. Separate proposals from confirmed commitments. Never invent deadlines. The user will review each step before creating tasks.",
-                references: [ref])
-            WorkflowComposerView(workflow: plan)
-        }
         .sheet(isPresented: $addStep) { RecordEditorView(kind: .task, parentID: record.id) }
         .confirmationDialog(
             record.kind == "memory" ? "Forget this memory?" : "Delete this record?",
@@ -1517,5 +1572,67 @@ struct RecordDetailView: View {
         Task {
             do { try await AssistantStore.save(record, in: context) } catch { self.error = error.localizedDescription }
         }
+    }
+
+    private func draftNextSteps() async {
+        isDraftingSteps = true
+        error = nil
+        defer { isDraftingSteps = false }
+        let details = record.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let goalText = details.isEmpty || details.caseInsensitiveCompare(record.title.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+            ? record.title
+            : "\(record.title)\n\(details)"
+        do {
+            let reply = try await LLMService.activeProvider.complete(
+                systemPrompt: "Suggest 3 to 5 short, concrete next steps for the user's goal. Return ONLY a numbered list, one short action per line, with no intro, no outro, and no invented deadlines.",
+                userMessage: String(goalText.prefix(600)),
+                history: []
+            )
+            let steps = Self.parseDraftedSteps(reply)
+            if steps.isEmpty {
+                self.error = "Couldn't generate steps right now. Try adding one manually or try again."
+            } else {
+                draftedSteps = steps
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func addSuggestedStep(_ step: String) {
+        let trimmed = step.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let task = AssistantRecord(kind: .task, title: String(trimmed.prefix(120)), content: "")
+        task.parentID = record.id
+        context.insert(task)
+        do {
+            try context.save()
+            draftedSteps.removeAll { $0 == step }
+            Task { await LocalScheduleService.syncNotifications(for: task) }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private static func parseDraftedSteps(_ text: String) -> [String] {
+        let sanitized = ChatMarkdownParser.sanitizeForDisplay(text)
+        var out: [String] = []
+        for rawLine in sanitized.components(separatedBy: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let stripped = trimmed
+                .replacingOccurrences(of: #"^(?:\d+[.)]\s+|[-*•]\s+)"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: "**", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard stripped.count >= 4,
+                  !stripped.hasSuffix(":"),
+                  !stripped.lowercased().hasPrefix("here are"),
+                  !stripped.lowercased().hasPrefix("sure") else { continue }
+            if !out.contains(where: { $0.caseInsensitiveCompare(stripped) == .orderedSame }) {
+                out.append(stripped)
+            }
+            if out.count >= 5 { break }
+        }
+        return out
     }
 }

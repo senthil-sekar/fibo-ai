@@ -1832,10 +1832,31 @@ final class AssistantTests: XCTestCase {
             message: "bestbuy",
             history: [("user", "Find a nearby stores"), ("assistant", NearbyPlaceSearchService.clarificationPrompt)]
         ))
+        // Build 14 feedback: "Best buy" right after an empty nearby search must still route to Apple Maps.
+        XCTAssertTrue(NearbyPlaceSearchService.isNearbyPlaceFollowUp(
+            message: "Best buy",
+            history: [
+                ("user", "Find a nearby stores"),
+                ("assistant", "I didn’t find nearby places matching **Dgx spark store**. Try a store type or product name (like *Target*, *grocery store*, or *electronics store*)."),
+            ]
+        ))
         XCTAssertFalse(NearbyPlaceSearchService.isNearbyPlaceFollowUp(
             message: "Stop",
             history: [("user", "Find a nearby stores"), ("assistant", NearbyPlaceSearchService.clarificationPrompt)]
         ))
+        // Build 14 feedback: "I connected email account now" replays the previous unread Gmail request.
+        let reconnectTurn = AssistantTurn(
+            message: "I connected email account now",
+            history: [
+                ("user", "Do I have any unread email"),
+                ("assistant", "Connect Gmail in Settings → Email Accounts to search your inbox."),
+            ]
+        )
+        let reconnectPlan = PrivateSourceAgent.plan(
+            for: reconnectTurn, attachmentIDs: [], isLocalReminder: false, answersPreviousReply: false
+        )
+        XCTAssertNotNil(reconnectPlan.gmail)
+        XCTAssertTrue(reconnectPlan.gmail?.listUnread == true)
 
         // Thinking mode defaults to Auto, migrates legacy Bool, and picks deeper reasoning only when warranted.
         let prevThinking = UserDefaults.standard.object(forKey: LLMService.thinkingModeKey)
@@ -1880,7 +1901,39 @@ final class AssistantTests: XCTestCase {
             ChatMessage(content: "Hi", role: "user"),
         ]
         let topics = DailyBriefService.extractTopics(records: records, messages: chats)
-        XCTAssertTrue(topics.contains { $0.label.lowercased() == "basketball" }, "\(topics)")
+        XCTAssertTrue(topics.contains { $0.label == "Sports & Hobbies" }, "\(topics)")
+        // Raw adjectives, UI words, and hex fragments ("Customer", "Blue", "Container", "Local", "0Ff961") never appear.
+        let noisyChats = [
+            ChatMessage(content: "Customer Blue Container Local 0Ff961 5226Ec Excluded Source President", role: "user"),
+            ChatMessage(content: "Customer Blue Container Local 0Ff961 5226Ec Excluded Source President", role: "user"),
+            ChatMessage(content: "Compare passport renewal dates", role: "user"),
+            ChatMessage(content: "Check passport folder again", role: "user"),
+        ]
+        let filteredTopics = DailyBriefService.extractTopics(records: [], messages: noisyChats)
+        XCTAssertEqual(filteredTopics.map(\.label), ["Travel & Flights"])
+        XCTAssertEqual(filteredTopics.first?.prompt, "Check my upcoming trips, flights, or passport notes.")
+        let goalTopics = DailyBriefService.extractTopics(
+            records: [AssistantRecord(kind: .goal, title: "Run a 5K", content: "")],
+            messages: []
+        )
+        XCTAssertEqual(goalTopics.first?.label, "Run a 5K")
+        XCTAssertEqual(goalTopics.first?.prompt, "What's the next step for Run a 5K?")
+
+        // Deterministic goal creation works even without the LLM JSON planner.
+        let walkGoal = ChatActionSession.directRequest("set a goal for walking daily 30 mins in the moerning")
+        XCTAssertEqual(walkGoal?.operation, .create)
+        XCTAssertEqual(walkGoal?.kind, .goal)
+        XCTAssertEqual(walkGoal?.title, "Walking daily 30 mins in the moerning")
+        let readGoal = ChatActionSession.directRequest("Create a goal to read 20 pages a day.")
+        XCTAssertEqual(readGoal?.kind, .goal)
+        XCTAssertEqual(readGoal?.title, "Read 20 pages a day")
+        XCTAssertNil(ChatActionSession.directRequest("set a goal?"))
+
+        // Leaked internal prompt tags like (CONTEXT [1]) are stripped from displayed replies.
+        XCTAssertEqual(
+            ChatMarkdownParser.sanitizeForDisplay("No saved personal facts related to shopping lists (CONTEXT [1])."),
+            "No saved personal facts related to shopping lists."
+        )
     }
 
     func testActionExecutionAgentLooksUpShipmentAndFallsBackOnInvalidPlan() async throws {

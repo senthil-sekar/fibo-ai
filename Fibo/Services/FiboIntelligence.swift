@@ -668,8 +668,9 @@ enum LifeTrackerService {
 struct DailyBriefTopic: Identifiable, Equatable {
     let label: String
     let count: Int
+    var customPrompt: String? = nil
     var id: String { label.lowercased() }
-    var prompt: String { "Catch me up on anything relevant to \(label) from my notes, chats, or saved files." }
+    var prompt: String { customPrompt ?? "What's new about \(label)?" }
 }
 
 struct DailyBriefSnapshot {
@@ -739,56 +740,125 @@ enum DailyBriefService {
         return snapshot
     }
 
-    /// Learns recurring habits and topics of interest strictly on-device from saved records and recent user messages.
+    /// Learns recurring habits and actionable topics strictly on-device using active Goals and
+    /// semantic life categories—never raw single words scraped from chats or OCR/document titles.
     static func extractTopics(records: [AssistantRecord], messages: [ChatMessage], limit: Int = 5) -> [DailyBriefTopic] {
-        let stopWords: Set<String> = [
-            "the", "and", "for", "with", "that", "this", "from", "have", "what", "when", "where", "which",
-            "about", "your", "mine", "just", "like", "into", "want", "need", "help", "can", "could", "would",
-            "should", "will", "please", "also", "more", "some", "any", "are", "was", "were", "has", "had",
-            "did", "does", "not", "but", "our", "you", "fibo", "how", "why", "who", "today", "tomorrow",
-            "yesterday", "time", "date", "check", "find", "show", "tell", "give", "make", "take", "know",
-            "search", "online", "look", "use", "using", "chat", "message", "messages", "file", "files",
-            "doc", "docs", "note", "notes", "task", "tasks", "reminder", "reminders", "email", "emails",
-            "gmail", "drive", "google", "answer", "now", "again", "here", "there", "these", "those", "very",
-            "good", "fine", "doing", "hello", "hey", "thanks", "thank", "sure", "okay", "yeah", "yes", "nope",
-            "really", "still", "been", "being", "will", "from", "them", "they", "their", "been", "much",
-            "well", "only", "new", "save", "saved", "add", "update", "updated", "get", "got", "let", "its",
-            "it's", "i'm", "can't", "don't", "won't", "didn't", "that's", "what's", "mom", "dad", "my", "me",
-        ]
-        var counts: [String: Int] = [:]
-        var displayForms: [String: String] = [:]
+        struct TopicBucket {
+            let label: String
+            let prompt: String
+            let keywords: Set<String>
+        }
 
-        func ingest(_ text: String, weight: Int) {
-            let tokens = text.split { !$0.isLetter && !$0.isNumber && $0 != "-" }
-            for raw in tokens {
-                let word = String(raw).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-                let lower = word.lowercased()
-                guard lower.count >= 4,
-                      !lower.allSatisfy(\.isNumber),
-                      !stopWords.contains(lower) else { continue }
-                counts[lower, default: 0] += weight
-                if displayForms[lower] == nil {
-                    displayForms[lower] = word.first?.isUppercase == true ? word : word.capitalized
-                }
-            }
+        let buckets: [TopicBucket] = [
+            TopicBucket(
+                label: "Travel & Flights",
+                prompt: "Check my upcoming trips, flights, or passport notes.",
+                keywords: ["flight", "flights", "airport", "hotel", "passport", "visa", "trip", "trips", "vacation", "itinerary", "boarding", "airline", "travel"]
+            ),
+            TopicBucket(
+                label: "Finances & Bills",
+                prompt: "Show my upcoming bills, budgets, or invoices.",
+                keywords: ["budget", "bill", "bills", "invoice", "invoices", "payment", "payments", "tax", "taxes", "bank", "mortgage", "rent", "credit", "refund", "subscription", "expense", "expenses", "payroll"]
+            ),
+            TopicBucket(
+                label: "Shopping & Deals",
+                prompt: "What's on my shopping list or recent orders?",
+                keywords: ["bestbuy", "target", "walmart", "costco", "amazon", "grocery", "groceries", "shopping", "order", "orders", "delivery", "shipment", "tracking", "laptop", "phone", "price", "deal", "deals"]
+            ),
+            TopicBucket(
+                label: "Health & Fitness",
+                prompt: "Summarize my health, appointments, or workout notes.",
+                keywords: ["gym", "workout", "running", "doctor", "dentist", "pharmacy", "medicine", "prescription", "sleep", "skincare", "nutrition", "clinic", "hospital", "appointment", "health", "fitness"]
+            ),
+            TopicBucket(
+                label: "Career & Jobs",
+                prompt: "Summarize my job applications or interview notes.",
+                keywords: ["resume", "interview", "interviews", "job", "jobs", "career", "recruiter", "linkedin", "application", "applications", "offer", "salary", "promotion"]
+            ),
+            TopicBucket(
+                label: "Family & Home",
+                prompt: "Catch me up on family notes, birthdays, or home tasks.",
+                keywords: ["mom", "dad", "spouse", "kids", "school", "family", "birthday", "birthdays", "anniversary", "home", "repair", "plumber", "hvac", "dog", "cat", "pet", "vet"]
+            ),
+            TopicBucket(
+                label: "Work & Projects",
+                prompt: "What are my open project tasks and deadlines?",
+                keywords: ["meeting", "meetings", "deadline", "deadlines", "roadmap", "sprint", "project", "projects", "architecture", "release", "deploy", "client", "review", "launch"]
+            ),
+            TopicBucket(
+                label: "Sports & Hobbies",
+                prompt: "Any updates on my sports, games, or hobbies?",
+                keywords: ["basketball", "soccer", "tennis", "cricket", "football", "baseball", "music", "guitar", "cooking", "recipe", "recipes", "garden", "movie", "movies", "book", "books", "reading", "practice", "game", "games"]
+            ),
+            TopicBucket(
+                label: "Vehicle & Auto",
+                prompt: "Check my car service, insurance, or DMV reminders.",
+                keywords: ["car", "auto", "oil", "tire", "tires", "mechanic", "registration", "dmv", "tesla", "toyota", "honda", "ford", "mileage", "service", "insurance"]
+            ),
+            TopicBucket(
+                label: "Learning & AI",
+                prompt: "Summarize my study notes or learning goals.",
+                keywords: ["swift", "xcode", "python", "course", "courses", "study", "studying", "research", "model", "models", "llm", "lora", "training", "exam", "homework"]
+            ),
+        ]
+
+        var results: [DailyBriefTopic] = []
+        var seenLabels: Set<String> = []
+
+        // 1. Surface up to 2 short active Goals directly with concrete "next step" prompts.
+        for record in records where record.kind == "goal" && !record.isCompleted {
+            let title = record.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard title.count >= 4, title.count <= 26,
+                  !title.contains(where: { $0 == "\n" }),
+                  seenLabels.insert(title.lowercased()).inserted else { continue }
+            results.append(DailyBriefTopic(
+                label: title,
+                count: 5,
+                customPrompt: "What's the next step for \(title)?"
+            ))
+            if results.count >= 2 { break }
+        }
+
+        func tokenize(_ text: String) -> Set<String> {
+            let parts = text.lowercased().split { !$0.isLetter && !$0.isNumber }
+            return Set(parts.map(String.init).filter { $0.count >= 3 && !$0.contains(where: \.isNumber) })
+        }
+
+        var bucketScores: [String: Int] = [:]
+        var bucketMeta: [String: TopicBucket] = [:]
+
+        for bucket in buckets {
+            bucketMeta[bucket.label] = bucket
         }
 
         for record in records.prefix(60) {
-            let weight = ["goal", "memory", "task"].contains(record.kind) ? 3 : 2
-            ingest(record.title, weight: weight)
-        }
-        for message in messages where message.isUser && !message.isDetachedFromStore {
-            guard !ConversationRouter.isGreeting(message.content) else { continue }
-            ingest(String(message.content.prefix(240)), weight: 1)
+            let tokens = tokenize(record.title)
+            let weight = ["goal", "memory", "task"].contains(record.kind) ? 2 : 1
+            for bucket in buckets where !tokens.isDisjoint(with: bucket.keywords) {
+                bucketScores[bucket.label, default: 0] += weight
+            }
         }
 
-        return counts
-            .filter { $0.value >= 2 }
+        for message in messages where message.isUser && !message.isDetachedFromStore {
+            guard !ConversationRouter.isGreeting(message.content) else { continue }
+            let tokens = tokenize(String(message.content.prefix(240)))
+            for bucket in buckets where !tokens.isDisjoint(with: bucket.keywords) {
+                bucketScores[bucket.label, default: 0] += 1
+            }
+        }
+
+        let rankedBuckets = bucketScores
+            .filter { $0.value >= 2 && !seenLabels.contains($0.key.lowercased()) }
             .sorted { lhs, rhs in
                 lhs.value != rhs.value ? lhs.value > rhs.value : lhs.key < rhs.key
             }
-            .prefix(limit)
-            .map { DailyBriefTopic(label: displayForms[$0.key] ?? $0.key.capitalized, count: $0.value) }
+
+        for (label, score) in rankedBuckets {
+            guard results.count < limit, let meta = bucketMeta[label] else { break }
+            results.append(DailyBriefTopic(label: meta.label, count: score, customPrompt: meta.prompt))
+        }
+
+        return results
     }
 
     static func snooze(_ record: AssistantRecord, days: Int = 1, in context: ModelContext) async throws {

@@ -204,14 +204,19 @@ enum PrivateSourceAgent {
             .map(\.content)
 
         // When replying directly to an earlier Drive/Gmail prompt with a retry cue ("Can you answer now?"),
-        // re-run that connector lookup instead of answering from stale chat context.
+        // or confirming a fresh connection ("I connected email account now"), re-run that connector lookup
+        // instead of answering from stale chat context or hallucinating no access.
         let replyLower = turn.message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isRetryCue = replyLower.range(
             of: #"\b(?:answer now|try again|check again|search again|find it|look again|retry)\b"#,
             options: .regularExpression
         ) != nil
+        let isReconnectCue = replyLower.count <= 80 && replyLower.range(
+            of: #"\b(?:connected|reconnected|signed in|logged in|linked)\b.{0,30}\b(?:email|gmail|mail|drive|account|now)\b|\b(?:email|gmail|drive|account)\b.{0,20}\b(?:connected|reconnected|linked|ready)\b"#,
+            options: .regularExpression
+        ) != nil
         if let replyContext, attachmentIDs.isEmpty, !isLocalReminder, !turn.isReminder, !turn.explicitSearch {
-            if isRetryCue || DriveReadRequest.mentionsDrive(replyContext.content) {
+            if isRetryCue || isReconnectCue || DriveReadRequest.mentionsDrive(replyContext.content) {
                 if let retriedDrive = DriveReadRequest(replyContext.content) {
                     return Plan(attachmentIDs: [], gmail: nil, drive: retriedDrive, usesPreviousReply: false)
                 }
@@ -221,6 +226,24 @@ enum PrivateSourceAgent {
             }
             if let refinedDrive = DriveReadRequest.followUp(for: turn.message, previousUserMessages: previousUsers + [replyContext.content]) {
                 return Plan(attachmentIDs: [], gmail: nil, drive: refinedDrive, usesPreviousReply: false)
+            }
+        }
+        // Without an explicit reply chip, still replay the most recent Gmail/Drive request right after the
+        // user connects their account or asks Fibo to check again.
+        let previousLower = (previousAnswer ?? "").lowercased()
+        let previousWasConnectPrompt = previousLower.contains("connect gmail")
+            || previousLower.contains("connect google drive")
+            || previousLower.contains("settings → email accounts")
+            || previousLower.contains("settings -> email accounts")
+        if attachmentIDs.isEmpty, !isLocalReminder, !turn.isReminder, !turn.explicitSearch,
+           isReconnectCue || (previousWasConnectPrompt && isRetryCue) {
+            for candidate in previousUsers.reversed() {
+                if let retriedMail = GmailReadRequest(candidate, previous: nil) {
+                    return Plan(attachmentIDs: [], gmail: retriedMail, drive: nil, usesPreviousReply: false)
+                }
+                if let retriedDrive = DriveReadRequest(candidate) {
+                    return Plan(attachmentIDs: [], gmail: nil, drive: retriedDrive, usesPreviousReply: false)
+                }
             }
         }
 

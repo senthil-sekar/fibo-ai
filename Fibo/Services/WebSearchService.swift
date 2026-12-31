@@ -1088,7 +1088,12 @@ enum NearbyPlaceSearchService {
         guard let lastAssistant = history.last(where: { $0.role == MessageRole.assistant.rawValue })?.content else {
             return false
         }
-        return lastAssistant.trimmingCharacters(in: .whitespacesAndNewlines) == clarificationPrompt
+        let assistantTrimmed = lastAssistant.trimmingCharacters(in: .whitespacesAndNewlines)
+        return assistantTrimmed == clarificationPrompt
+            || assistantTrimmed.hasPrefix("I didn’t find nearby places matching")
+            || assistantTrimmed.hasPrefix("I didn't find nearby places matching")
+            || assistantTrimmed.contains("Try a store type or product name")
+            || assistantTrimmed.contains("Try a broader store category")
     }
 
     static func isNearbyPlaceQuery(_ message: String) -> Bool {
