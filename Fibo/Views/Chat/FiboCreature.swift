@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Small companions drawn as continuous silhouettes, so their gestures stay attached at every size.
 struct FiboCreature: View {
-  enum Kind { case sprout, drift, ember, nimbus, ripple, pebble, pip }
+  enum Kind { case fibo, sprout, drift, ember, nimbus, ripple, pebble, pip, mochi, boba, luma, koko, coral }
 
   let kind: Kind
   let state: FiboCompanionState
@@ -14,6 +14,7 @@ struct FiboCreature: View {
 
   private var colors: (light: Color, shade: Color) {
     switch kind {
+    case .fibo: (Color(red: 0.42, green: 0.44, blue: 1.0), Color(red: 0.56, green: 0.22, blue: 0.96))
     case .sprout: (Color(red: 0.66, green: 0.98, blue: 0.72), Color(red: 0.23, green: 0.72, blue: 0.49))
     case .drift: (Color(red: 0.83, green: 0.81, blue: 1), Color(red: 0.55, green: 0.47, blue: 0.91))
     case .ember: (Color(red: 1, green: 0.79, blue: 0.52), Color(red: 0.94, green: 0.43, blue: 0.40))
@@ -21,6 +22,11 @@ struct FiboCreature: View {
     case .ripple: (Color(red: 0.67, green: 0.96, blue: 0.94), Color(red: 0.16, green: 0.68, blue: 0.72))
     case .pebble: (Color(red: 0.79, green: 0.83, blue: 1.0), Color(red: 0.39, green: 0.45, blue: 0.84))
     case .pip: (Color(red: 1.0, green: 0.80, blue: 0.90), Color(red: 0.91, green: 0.36, blue: 0.62))
+    case .mochi: (Color(red: 1.0, green: 0.84, blue: 0.78), Color(red: 0.91, green: 0.42, blue: 0.49))
+    case .boba: (Color(red: 0.99, green: 0.86, blue: 0.66), Color(red: 0.76, green: 0.50, blue: 0.25))
+    case .luma: (Color(red: 1.0, green: 0.94, blue: 0.62), Color(red: 0.95, green: 0.66, blue: 0.16))
+    case .koko: (Color(red: 0.80, green: 0.86, blue: 0.94), Color(red: 0.36, green: 0.47, blue: 0.62))
+    case .coral: (Color(red: 0.72, green: 0.90, blue: 1.0), Color(red: 0.16, green: 0.53, blue: 0.89))
     }
   }
 
@@ -41,8 +47,9 @@ struct FiboCreature: View {
       canvas.fill(Path(ellipseIn: CGRect(x: 15, y: 41, width: 18, height: 2)), with: .color(ink.opacity(0.13)))
 
       var character = canvas
-      character.translateBy(x: 0, y: breathing * (kind == .drift || kind == .nimbus ? 1.5 : 0.45) - perk * 2)
+      character.translateBy(x: 0, y: breathing * (kind == .fibo || kind == .drift || kind == .nimbus || kind == .luma ? 1.4 : 0.45) - perk * 2)
       switch kind {
+      case .fibo: drawFibo(in: character, paint: paint, light: light, shade: shade, wave: breathing * 1.4 + lively * 3.5 + focus * 2.5)
       case .sprout: drawSprout(in: character, paint: paint, shade: shade, sway: breathing * 1.4 + lively * 4 + focus * 3)
       case .drift: drawDrift(in: character, paint: paint, shade: shade, curl: breathing + lively * 2, extend: perk * 3 + focus * 2)
       case .ember: drawEmber(in: character, paint: paint, shade: shade, flick: breathing + lively * 3, lift: perk * 7 + focus * 2)
@@ -50,6 +57,11 @@ struct FiboCreature: View {
       case .ripple: drawRipple(in: character, paint: paint, shade: shade, sway: breathing * 1.3 + lively * 3, ripple: perk * 3 + focus * 2)
       case .pebble: drawPebble(in: character, paint: paint, shade: shade, wiggle: breathing * 1.2 + lively * 3.5 + focus * 2.5)
       case .pip: drawPip(in: character, paint: paint, shade: shade, flap: breathing * 1.4 + lively * 3.5 + perk * 5 + focus * 2)
+      case .mochi: drawMochi(in: character, paint: paint, shade: shade, tailWag: breathing * 1.6 + lively * 4 + focus * 2)
+      case .boba: drawBoba(in: character, paint: paint, shade: shade, wave: breathing * 1.3 + lively * 3.5 + perk * 4)
+      case .luma: drawLuma(in: character, paint: paint, shade: shade, tilt: breathing * 0.06 + lively * 0.14, glow: perk + focus)
+      case .koko: drawKoko(in: character, paint: paint, shade: shade, flap: breathing * 1.2 + lively * 3 + perk * 4)
+      case .coral: drawCoral(in: character, paint: paint, shade: shade, wiggle: breathing * 1.5 + lively * 3.5 + focus * 2.5)
       }
       drawFace(in: character, ink: ink, perk: perk)
 
@@ -67,6 +79,33 @@ struct FiboCreature: View {
     guard let age, (0..<1.6).contains(age) else { return 0 }
     let phase = sin(age / 1.6 * .pi)
     return phase * phase
+  }
+
+  private func drawFibo(in ctx: GraphicsContext, paint: GraphicsContext.Shading, light: Color, shade: Color,
+                        wave: Double) {
+    // Fibonacci / golden-ratio companion: indigo-to-violet orb accented with
+    // phyllotaxis dots placed at the golden angle (137.508°).
+    let center = CGPoint(x: 24, y: 24)
+
+    // Subtle phyllotaxis dot accents placed at the golden angle (137.508°).
+    let goldenAngle = .pi * (3.0 - sqrt(5.0))
+    let dotPhase = moving ? time * 0.9 : 0
+    for i in 1...5 {
+      let angle = Double(i) * goldenAngle + dotPhase * 0.35
+      let radius = 15.8 + Double(i % 2) * 1.4
+      let pt = CGPoint(x: center.x + cos(angle) * radius, y: center.y + sin(angle) * radius)
+      let r = 1.0 + (i.isMultiple(of: 2) ? 0.35 : 0.0) + min(0.5, abs(wave) * 0.1)
+      ctx.fill(
+        Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
+        with: .color(shade.opacity(0.45 + Double(i) * 0.08))
+      )
+    }
+
+    // Soft nautilus / orb body.
+    ctx.fill(Path(ellipseIn: CGRect(x: 9.5, y: 9.5, width: 29, height: 29)), with: paint)
+
+    // Subtle soft highlight arc at the top-left of the orb.
+    ctx.fill(Path(ellipseIn: CGRect(x: 15, y: 13.5, width: 6.5, height: 2.4)), with: .color(.white.opacity(0.55)))
   }
 
   private func drawSprout(in ctx: GraphicsContext, paint: GraphicsContext.Shading, shade: Color, sway: Double) {
@@ -232,6 +271,175 @@ struct FiboCreature: View {
     // Soft rosy cheek blush.
     ctx.fill(Path(ellipseIn: CGRect(x: 14, y: 25, width: 4.5, height: 2.5)), with: .color(.white.opacity(0.45)))
     ctx.fill(Path(ellipseIn: CGRect(x: 29.5, y: 25, width: 4.5, height: 2.5)), with: .color(.white.opacity(0.45)))
+  }
+
+  private func drawMochi(in ctx: GraphicsContext, paint: GraphicsContext.Shading, shade: Color,
+                         tailWag: Double) {
+    // Swishing cat tail on the right.
+    let tail = Path { p in
+      p.move(to: CGPoint(x: 34, y: 34))
+      p.addQuadCurve(to: CGPoint(x: 41, y: 24 - tailWag * 0.6), control: CGPoint(x: 43, y: 36))
+    }
+    ctx.stroke(tail, with: .color(shade), style: StrokeStyle(lineWidth: 3.4, lineCap: .round))
+    // Pointed cat ears with soft inner highlight.
+    for side in [-1.0, 1.0] {
+      let ear = Path { p in
+        p.move(to: CGPoint(x: 24 + side * 5, y: 17))
+        p.addLine(to: CGPoint(x: 24 + side * 12.5, y: 8))
+        p.addLine(to: CGPoint(x: 24 + side * 14, y: 21))
+        p.closeSubpath()
+      }
+      ctx.fill(ear, with: .color(shade))
+      let inner = Path { p in
+        p.move(to: CGPoint(x: 24 + side * 7.2, y: 16.5))
+        p.addLine(to: CGPoint(x: 24 + side * 11.2, y: 11))
+        p.addLine(to: CGPoint(x: 24 + side * 11.8, y: 18))
+        p.closeSubpath()
+      }
+      ctx.fill(inner, with: .color(.white.opacity(0.5)))
+    }
+    // Rounded mochi cat silhouette.
+    ctx.fill(Path(roundedRect: CGRect(x: 10, y: 15, width: 28, height: 22), cornerRadius: 11), with: paint)
+    // Tiny forehead stripe & whiskers.
+    ctx.fill(Path(ellipseIn: CGRect(x: 22.5, y: 16.2, width: 3, height: 2)), with: .color(.white.opacity(0.55)))
+    for side in [-1.0, 1.0] {
+      let w1 = Path { p in
+        p.move(to: CGPoint(x: 24 + side * 10, y: 25.5))
+        p.addLine(to: CGPoint(x: 24 + side * 16.5, y: 24.5))
+      }
+      let w2 = Path { p in
+        p.move(to: CGPoint(x: 24 + side * 10, y: 27.5))
+        p.addLine(to: CGPoint(x: 24 + side * 16.2, y: 28.5))
+      }
+      ctx.stroke(w1, with: .color(shade.opacity(0.75)), style: StrokeStyle(lineWidth: 1.0, lineCap: .round))
+      ctx.stroke(w2, with: .color(shade.opacity(0.75)), style: StrokeStyle(lineWidth: 1.0, lineCap: .round))
+    }
+  }
+
+  private func drawBoba(in ctx: GraphicsContext, paint: GraphicsContext.Shading, shade: Color,
+                        wave: Double) {
+    // Round little otter ears.
+    for side in [-1.0, 1.0] {
+      ctx.fill(Path(ellipseIn: CGRect(x: 24 + side * 11 - 4, y: 11, width: 8, height: 8)), with: .color(shade))
+      ctx.fill(Path(ellipseIn: CGRect(x: 24 + side * 11 - 2, y: 13, width: 4, height: 4)), with: .color(.white.opacity(0.45)))
+    }
+    // Stubby side flippers waving gently.
+    for side in [-1.0, 1.0] {
+      let paw = Path { p in
+        p.move(to: CGPoint(x: 24 + side * 11, y: 28))
+        p.addQuadCurve(to: CGPoint(x: 24 + side * 17.5, y: 25 - (side > 0 ? wave * 0.7 : 0)),
+                       control: CGPoint(x: 24 + side * 16.5, y: 29 - (side > 0 ? wave * 0.5 : 0)))
+        p.addQuadCurve(to: CGPoint(x: 24 + side * 10, y: 33),
+                       control: CGPoint(x: 24 + side * 15, y: 34))
+        p.closeSubpath()
+      }
+      ctx.fill(paw, with: .color(shade))
+    }
+    // Warm plump otter body.
+    ctx.fill(Path(roundedRect: CGRect(x: 10, y: 13, width: 28, height: 25), cornerRadius: 13), with: paint)
+    // Cream muzzle / belly patch.
+    ctx.fill(Path(ellipseIn: CGRect(x: 15, y: 24.5, width: 18, height: 11)), with: .color(.white.opacity(0.48)))
+    // Little button nose.
+    ctx.fill(Path(ellipseIn: CGRect(x: 22.3, y: 24.2, width: 3.4, height: 2.3)), with: .color(shade))
+  }
+
+  private func drawLuma(in ctx: GraphicsContext, paint: GraphicsContext.Shading, shade: Color,
+                        tilt: Double, glow: Double) {
+    // Twinkling halo dots when active.
+    if glow > 0.1 {
+      for (x, y, r) in [(10.0, 11.0, 1.6), (38.0, 12.0, 1.8), (24.0, 5.5, 1.5)] {
+        ctx.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
+                 with: .color(shade.opacity(min(0.9, 0.35 + glow * 0.55))))
+      }
+    }
+    // Plump rounded 5-point star silhouette.
+    var starCtx = ctx
+    starCtx.translateBy(x: 24, y: 24)
+    starCtx.rotate(by: .radians(tilt))
+    starCtx.translateBy(x: -24, y: -24)
+    let star = Path { p in
+      let center = CGPoint(x: 24, y: 24.5)
+      let outer = 16.5
+      let inner = 11.2
+      var pts: [CGPoint] = []
+      for i in 0..<10 {
+        let angle = Double(i) * .pi / 5.0 - .pi / 2.0
+        let rad = i.isMultiple(of: 2) ? outer : inner
+        pts.append(CGPoint(x: center.x + cos(angle) * rad, y: center.y + sin(angle) * rad))
+      }
+      p.move(to: CGPoint(x: (pts[9].x + pts[0].x) / 2, y: (pts[9].y + pts[0].y) / 2))
+      for i in 0..<10 {
+        let next = pts[(i + 1) % 10]
+        p.addQuadCurve(to: CGPoint(x: (pts[i].x + next.x) / 2, y: (pts[i].y + next.y) / 2), control: pts[i])
+      }
+      p.closeSubpath()
+    }
+    starCtx.fill(star, with: paint)
+    starCtx.fill(Path(ellipseIn: CGRect(x: 17, y: 15, width: 6, height: 2.5)), with: .color(.white.opacity(0.65)))
+  }
+
+  private func drawKoko(in ctx: GraphicsContext, paint: GraphicsContext.Shading, shade: Color,
+                        flap: Double) {
+    // Little feathered wing flippers.
+    for side in [-1.0, 1.0] {
+      let wing = Path { p in
+        p.move(to: CGPoint(x: 24 + side * 12, y: 22))
+        p.addQuadCurve(to: CGPoint(x: 24 + side * 18, y: 31 - flap * 0.6),
+                       control: CGPoint(x: 24 + side * 18, y: 22 - flap * 0.7))
+        p.addQuadCurve(to: CGPoint(x: 24 + side * 11, y: 35),
+                       control: CGPoint(x: 24 + side * 15, y: 36))
+        p.closeSubpath()
+      }
+      ctx.fill(wing, with: .color(shade))
+      // Owl ear tufts.
+      let tuft = Path { p in
+        p.move(to: CGPoint(x: 24 + side * 6, y: 14))
+        p.addLine(to: CGPoint(x: 24 + side * 12.5, y: 8))
+        p.addLine(to: CGPoint(x: 24 + side * 13, y: 17))
+        p.closeSubpath()
+      }
+      ctx.fill(tuft, with: .color(shade))
+    }
+    // Plump oval owl body.
+    ctx.fill(Path(ellipseIn: CGRect(x: 11, y: 12, width: 26, height: 26)), with: paint)
+    // Cream belly patch.
+    ctx.fill(Path(ellipseIn: CGRect(x: 16, y: 25, width: 16, height: 11)), with: .color(.white.opacity(0.45)))
+    // Tiny golden diamond beak.
+    let beak = Path { p in
+      p.move(to: CGPoint(x: 24, y: 24))
+      p.addLine(to: CGPoint(x: 26.2, y: 26.2))
+      p.addLine(to: CGPoint(x: 24, y: 28))
+      p.addLine(to: CGPoint(x: 21.8, y: 26.2))
+      p.closeSubpath()
+    }
+    ctx.fill(beak, with: .color(Color(red: 0.96, green: 0.72, blue: 0.25)))
+  }
+
+  private func drawCoral(in ctx: GraphicsContext, paint: GraphicsContext.Shading, shade: Color,
+                         wiggle: Double) {
+    // 3 playful feathery axolotl gill fronds on each side.
+    for side in [-1.0, 1.0] {
+      for (idx, angleY) in [(-4.5), (0.0), (4.5)].enumerated() {
+        let sway = wiggle * (idx.isMultiple(of: 2) ? 0.5 : -0.4)
+        let gill = Path { p in
+          p.move(to: CGPoint(x: 24 + side * 12, y: 23 + angleY * 0.65))
+          p.addQuadCurve(
+            to: CGPoint(x: 24 + side * 20, y: 21 + angleY * 1.45 + sway),
+            control: CGPoint(x: 24 + side * 17, y: 22 + angleY * 1.1 + sway * 0.5)
+          )
+        }
+        ctx.stroke(gill, with: .color(shade), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
+        ctx.fill(
+          Path(ellipseIn: CGRect(x: 24 + side * 20 - 1.8, y: 21 + angleY * 1.45 + sway - 1.8, width: 3.6, height: 3.6)),
+          with: .color(shade.opacity(0.95))
+        )
+      }
+    }
+    // Smooth wide rounded axolotl head/body.
+    ctx.fill(Path(roundedRect: CGRect(x: 9.5, y: 14, width: 29, height: 23), cornerRadius: 11.5), with: paint)
+    ctx.fill(Path(ellipseIn: CGRect(x: 15, y: 17, width: 6.5, height: 2.5)), with: .color(.white.opacity(0.65)))
+    ctx.fill(Path(ellipseIn: CGRect(x: 14.5, y: 26, width: 4, height: 2.2)), with: .color(.white.opacity(0.4)))
+    ctx.fill(Path(ellipseIn: CGRect(x: 29.5, y: 26, width: 4, height: 2.2)), with: .color(.white.opacity(0.4)))
   }
 
   private func drawFace(in ctx: GraphicsContext, ink: Color, perk: Double) {

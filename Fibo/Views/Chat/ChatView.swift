@@ -20,6 +20,7 @@ struct ChatView: View {
     @AppStorage("localModelPath") private var selectedModelPath = ""
     @AppStorage(PrivacyPolicy.strictLocalKey) private var strictLocalMode = PrivacyPolicy.strictLocalDefault
     @AppStorage(LLMService.thinkingModeValueKey) private var thinkingModeRaw = LLMService.ThinkingMode.auto.rawValue
+    @AppStorage(FiboAvatarStyle.storageKey) private var avatarStyleRaw = FiboAvatarStyle.defaultStyle.rawValue
 
     private var thinkingMode: LLMService.ThinkingMode {
         LLMService.ThinkingMode(rawValue: thinkingModeRaw) ?? LLMService.thinkingMode
@@ -569,7 +570,7 @@ struct ChatView: View {
                     .accessibilityIdentifier("FiboChatTitle")
             } else {
                 FiboCompanion(state: companionState, isActive: isChatVisible && scenePhase == .active)
-                Text("Fibo")
+                Text(FiboAvatarStyle.resolve(avatarStyleRaw).title)
                     .font(.subheadline.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("FiboChatTitle")
@@ -2018,6 +2019,8 @@ struct MessageBubble: View {
 
     @State private var saveKind: RecordKind?
     @State private var didCopy = false
+    @State private var swipeReplyOffset: CGFloat = 0
+    @State private var didTriggerSwipeHaptic = false
     @State private var copyResetTask: Task<Void, Never>?
     @StateObject private var textToSpeech = TextToSpeechService.shared
 
@@ -2026,32 +2029,11 @@ struct MessageBubble: View {
             EmptyView()
         } else if message.isUser {
             bubbleContent
-                .contextMenu {
-                    if let onReply {
-                        Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)
-                    }
-                    Button("Copy text", systemImage: "doc.on.doc", action: copyResponse)
-                    if let onDelete {
-                        Divider()
-                        Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
-                    }
-                }
+                .contextMenu { userActionMenuItems }
                 .onDisappear { copyResetTask?.cancel() }
         } else {
             bubbleContent
-                .contextMenu {
-                    if let onReply {
-                        Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)
-                    }
-                    Button("Copy text", systemImage: "doc.on.doc") { copyResponse() }
-                    Button("Save as output", systemImage: "doc.badge.plus") { saveKind = .output }
-                    Button("Review as memory", systemImage: "brain") { saveKind = .memory }
-                    Button("Create a task", systemImage: "checklist") { saveKind = .task }
-                    if let onDelete {
-                        Divider()
-                        Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
-                    }
-                }
+                .contextMenu { assistantActionMenuItems }
                 .onDisappear { copyResetTask?.cancel() }
                 .sheet(item: $saveKind) { kind in
                     RecordEditorView(
@@ -2061,10 +2043,85 @@ struct MessageBubble: View {
         }
     }
 
-    private var bubbleContent: some View {
-        HStack(alignment: .top) {
+    @ViewBuilder
+    private var userActionMenuItems: some View {
+        if let onReply {
+            Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)
+        }
+        Button("Copy text", systemImage: "doc.on.doc", action: copyResponse)
+        if let onDelete {
+            Divider()
+            Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
+        }
+    }
+
+    @ViewBuilder
+    private var assistantActionMenuItems: some View {
+        if let onReply {
+            Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)
+        }
+        Button(
+            textToSpeech.isSpeaking ? "Stop speaking" : "Speak",
+            systemImage: textToSpeech.isSpeaking ? "speaker.slash" : "speaker.wave.2"
+        ) {
+            if textToSpeech.isSpeaking {
+                textToSpeech.stop()
+            } else {
+                textToSpeech.speak(message.content)
+            }
+        }
+        Button("Copy text", systemImage: "doc.on.doc") { copyResponse() }
+        if message.contextSnippets?.isEmpty == false {
+            Button("View Sources", systemImage: "doc.text.magnifyingglass", action: onShowContext)
+        }
+        Divider()
+        Menu("Provide Feedback", systemImage: isHelpful == true ? "hand.thumbsup.fill" : (isHelpful == false ? "hand.thumbsdown.fill" : "hand.thumbsup")) {
+            Button(
+                isHelpful == true ? "Helpful (selected)" : "Helpful",
+                systemImage: isHelpful == true ? "hand.thumbsup.fill" : "hand.thumbsup"
+            ) { onFeedback(true) }
+            .disabled(isFeedbackDisabled)
+            if message.isReminderReply != true {
+                Button(
+                    isHelpful == false ? "Needs adjustment (selected)" : "Needs adjustment",
+                    systemImage: isHelpful == false ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                ) { onFeedback(false) }
+                .disabled(isFeedbackDisabled)
+            }
+        }
+        Divider()
+        Button("Save as output", systemImage: "doc.badge.plus") { saveKind = .output }
+        Button("Review as memory", systemImage: "brain") { saveKind = .memory }
+        Button("Create a task", systemImage: "checklist") { saveKind = .task }
+        if let onDelete {
+            Divider()
+            Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
+        }
+    }
+
+    private var moreActionsMenu: some View {
+        Menu {
             if message.isUser {
-                Spacer(minLength: 60)
+                userActionMenuItems
+            } else {
+                assistantActionMenuItems
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.caption)
+                .rotationEffect(.degrees(90))
+                .foregroundStyle(.secondary.opacity(0.65))
+                .frame(width: 24, height: 24)
+                .contentShape(Circle())
+        }
+        .accessibilityLabel("Message actions")
+    }
+
+    private var bubbleContent: some View {
+        HStack(alignment: .center, spacing: 4) {
+            if message.isUser {
+                Spacer(minLength: 40)
+                moreActionsMenu
             }
 
             VStack(alignment: message.isUser ? .trailing : .leading, spacing: 8) {
@@ -2119,137 +2176,68 @@ struct MessageBubble: View {
                     }
                 }
 
-                if message.isUser {
-                    HStack(spacing: 6) {
-                        if let onReply {
-                            Button(action: onReply) {
-                                Image(systemName: "arrowshape.turn.up.left")
-                                    .font(.caption)
-                                    .padding(5)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Reply to message")
-                            .foregroundStyle(.secondary.opacity(0.8))
-                        }
-
-                        Button(action: copyResponse) {
-                            Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
-                                .font(.caption)
-                                .padding(5)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel(didCopy ? "Copied message" : "Copy message")
-                        .foregroundStyle(didCopy ? .green : .secondary.opacity(0.8))
-
-                        if let onDelete {
-                            Button(action: onDelete) {
-                                Image(systemName: "trash")
-                                    .font(.caption)
-                                    .padding(5)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Delete message")
-                            .foregroundStyle(.secondary.opacity(0.8))
-                        }
-                    }
-                }
-
-                if message.isAssistant {
-                    HStack(spacing: 12) {
-                        if let onReply {
-                            Button(action: onReply) {
-                                Image(systemName: "arrowshape.turn.up.left")
-                                    .font(.caption)
-                                    .padding(6)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Reply to response")
-                            .foregroundStyle(.secondary)
-                        }
-
-                        // Speaker button for AI responses
-                        Button {
-                            if textToSpeech.isSpeaking {
-                                textToSpeech.stop()
-                            } else {
-                                textToSpeech.speak(message.content)
-                            }
-                        } label: {
-                            Image(systemName: textToSpeech.isSpeaking ? "speaker.wave.3.fill" : "speaker.wave.2")
-                                .font(.caption)
-                        }
-                        .foregroundStyle(textToSpeech.isSpeaking ? palette.accent : .secondary)
-
-                        Button(action: copyResponse) {
-                            Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
-                                .font(.caption)
-                                .padding(6)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel(didCopy ? "Copied response" : "Copy response")
-                        .foregroundStyle(didCopy ? .green : .secondary)
-
-                        if message.contextSnippets?.isEmpty == false {
-                            Button {
-                                onShowContext()
-                            } label: {
-                                Label("View Sources", systemImage: "doc.text.magnifyingglass")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.accent)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(palette.accent.opacity(0.12), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        HStack(spacing: 4) {
-                            Button {
-                                onFeedback(true)
-                            } label: {
-                                Image(
-                                    systemName: isHelpful == true ? "hand.thumbsup.fill" : "hand.thumbsup"
-                                )
-                                .font(.caption)
-                                .padding(6)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Helpful reply")
-                            .foregroundStyle(isHelpful == true ? .green : .secondary)
-                            .disabled(isFeedbackDisabled)
-
-                            if message.isReminderReply != true {
-                                Button {
-                                    onFeedback(false)
-                                } label: {
-                                    Image(
-                                        systemName: isHelpful == false
-                                            ? "hand.thumbsdown.fill" : "hand.thumbsdown"
-                                    )
-                                    .font(.caption)
-                                    .padding(6)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel("Adjust reply")
-                                .foregroundStyle(isHelpful == false ? .red : .secondary)
-                                .disabled(isFeedbackDisabled)
-                            }
-                        }
-                    }
+                if didCopy {
+                    Label("Copied", systemImage: "checkmark")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.green)
+                        .padding(.horizontal, 4)
                 }
             }
 
             if !message.isUser {
-                Spacer(minLength: 60)
+                moreActionsMenu
+                Spacer(minLength: 40)
             }
         }
+        .offset(x: swipeReplyOffset)
+        .background(alignment: .leading) {
+            if swipeReplyOffset > 8 && onReply != nil {
+                let progress = min(1, swipeReplyOffset / 52)
+                Image(systemName: "arrowshape.turn.up.left.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(progress >= 1 ? palette.accent : .secondary)
+                    .opacity(Double(progress))
+                    .scaleEffect(0.75 + 0.25 * progress)
+                    .padding(.leading, 6)
+            }
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                .onChanged { value in
+                    guard onReply != nil else { return }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard dx > 0 && abs(dx) > abs(dy) * 1.4 else {
+                        if swipeReplyOffset != 0 {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                                swipeReplyOffset = 0
+                            }
+                        }
+                        return
+                    }
+                    let offset = min(72, dx * 0.7)
+                    swipeReplyOffset = offset
+                    if offset >= 52 && !didTriggerSwipeHaptic {
+                        didTriggerSwipeHaptic = true
+                        #if os(iOS)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        #endif
+                    } else if offset < 52 {
+                        didTriggerSwipeHaptic = false
+                    }
+                }
+                .onEnded { value in
+                    guard onReply != nil else { return }
+                    let shouldReply = swipeReplyOffset >= 52
+                    didTriggerSwipeHaptic = false
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                        swipeReplyOffset = 0
+                    }
+                    if shouldReply {
+                        onReply?()
+                    }
+                }
+        )
     }
 
     private func copyResponse() {
@@ -3104,8 +3092,9 @@ struct ChatMarkdown: View {
                 blockStack(parsed)
             }
         }
-        // Keep text selectable on completed messages without rebuilding selection containers per streaming token.
-        .modifier(OptionalTextSelectionModifier(enabled: !isStreaming))
+        // Disable text selection inside chat bubbles so long-press opens Fibo's context menu
+        // (with Reply, Speak, Copy text, View Sources, Helpful/Adjust, Save, Delete) reliably.
+        .modifier(OptionalTextSelectionModifier(enabled: false))
         .tint(palette.accent)
         .environment(\.openURL, OpenURLAction { url in
             if url.scheme == "fibo-source" {

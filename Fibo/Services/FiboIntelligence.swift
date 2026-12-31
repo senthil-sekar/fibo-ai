@@ -934,7 +934,7 @@ enum WidgetSnapshotStore {
     }
     static func update(from brief: DailyBriefSnapshot, defaults: UserDefaults? = nil) {
         let avatar = UserDefaults.standard.string(forKey: FiboAvatarStyle.storageKey)
-            .flatMap(FiboAvatarStyle.init(rawValue:))?.title ?? "Drift"
+            .flatMap(FiboAvatarStyle.init(rawValue:))?.title ?? FiboAvatarStyle.defaultStyle.title
         var top: [String] = []
         top.append(contentsOf: brief.dueTasks.prefix(2).map(\.title))
         top.append(contentsOf: brief.conflicts.prefix(1).map(\.title))

@@ -3202,23 +3202,30 @@ final class AssistantTests: XCTestCase {
     func testAvatarStyleDefaultsAndAssetResolution() {
         XCTAssertEqual(
             FiboAvatarStyle.allCases.map(\.rawValue),
-            ["drift", "sprout", "ember", "nimbus", "ripple", "pebble", "pip"])
+            ["fibo", "drift", "sprout", "ember", "nimbus", "ripple", "pebble", "pip", "mochi", "boba", "luma", "koko", "coral"])
         for style in FiboAvatarStyle.allCases {
             XCTAssertNil(style.assetName)
         }
-        XCTAssertEqual(FiboAvatarStyle.resolve(nil), .drift)
-        XCTAssertEqual(FiboAvatarStyle.resolve("loopSpirit"), .drift)
-        XCTAssertEqual(FiboAvatarStyle.resolve("spirit"), .drift)
-        XCTAssertEqual(FiboAvatarStyle.resolve("kitsune"), .drift)
-        XCTAssertEqual(FiboAvatarStyle.resolve("nano"), .drift)
-        XCTAssertEqual(FiboAvatarStyle.resolve("sage"), .drift)
-        XCTAssertEqual(FiboAvatarStyle.resolve("unknown-style"), .drift)
+        XCTAssertEqual(FiboAvatarStyle.resolve(nil), .fibo)
+        XCTAssertEqual(FiboAvatarStyle.resolve("loopSpirit"), .fibo)
+        XCTAssertEqual(FiboAvatarStyle.resolve("spirit"), .fibo)
+        XCTAssertEqual(FiboAvatarStyle.resolve("kitsune"), .fibo)
+        XCTAssertEqual(FiboAvatarStyle.resolve("nano"), .fibo)
+        XCTAssertEqual(FiboAvatarStyle.resolve("sage"), .fibo)
+        XCTAssertEqual(FiboAvatarStyle.resolve("unknown-style"), .fibo)
+        XCTAssertEqual(FiboAvatarStyle.resolve("fibo"), .fibo)
+        XCTAssertEqual(FiboAvatarStyle.resolve("drift"), .drift)
         XCTAssertEqual(FiboAvatarStyle.resolve("nimbus"), .nimbus)
         XCTAssertEqual(FiboAvatarStyle.resolve("ripple"), .ripple)
         XCTAssertEqual(FiboAvatarStyle.resolve("pebble"), .pebble)
         XCTAssertEqual(FiboAvatarStyle.resolve("pip"), .pip)
         XCTAssertEqual(FiboAvatarStyle.resolve("ember"), .ember)
-        XCTAssertEqual(FiboPalette.defaultPalette, .violet)
+        XCTAssertEqual(FiboAvatarStyle.resolve("mochi"), .mochi)
+        XCTAssertEqual(FiboAvatarStyle.resolve("boba"), .boba)
+        XCTAssertEqual(FiboAvatarStyle.resolve("luma"), .luma)
+        XCTAssertEqual(FiboAvatarStyle.resolve("koko"), .koko)
+        XCTAssertEqual(FiboAvatarStyle.resolve("coral"), .coral)
+        XCTAssertEqual(FiboPalette.defaultPalette, .indigo)
         XCTAssertEqual(FiboAvatarStyle.ember.matchingPalette, .amber)
     }
 

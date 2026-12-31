@@ -60,6 +60,7 @@ enum FiboCompanionState: String, CaseIterable {
 
 /// Selectable visual styles for the Fibo companion avatar.
 enum FiboAvatarStyle: String, CaseIterable, Identifiable, Sendable {
+  case fibo
   case drift
   case sprout
   case ember
@@ -67,14 +68,20 @@ enum FiboAvatarStyle: String, CaseIterable, Identifiable, Sendable {
   case ripple
   case pebble
   case pip
+  case mochi
+  case boba
+  case luma
+  case koko
+  case coral
 
   static let storageKey = "companionAvatarStyle"
-  static let defaultStyle: Self = .drift
+  static let defaultStyle: Self = .fibo
 
   var id: String { rawValue }
 
   var title: String {
     switch self {
+    case .fibo: "Fibo"
     case .drift: "Drift"
     case .sprout: "Sprout"
     case .ember: "Ember"
@@ -82,11 +89,17 @@ enum FiboAvatarStyle: String, CaseIterable, Identifiable, Sendable {
     case .ripple: "Ripple"
     case .pebble: "Pebble"
     case .pip: "Pip"
+    case .mochi: "Mochi"
+    case .boba: "Boba"
+    case .luma: "Luma"
+    case .koko: "Koko"
+    case .coral: "Coral"
     }
   }
 
   var subtitle: String {
     switch self {
+    case .fibo: "Golden ratio orb"
     case .drift: "Lavender jellyfish"
     case .sprout: "Mint-green seedling"
     case .ember: "Coral hatchling dragon"
@@ -94,11 +107,17 @@ enum FiboAvatarStyle: String, CaseIterable, Identifiable, Sendable {
     case .ripple: "Teal droplet spirit"
     case .pebble: "Indigo eared pebble sprite"
     case .pip: "Berry-rose puff chick"
+    case .mochi: "Peach-rose cat sprite"
+    case .boba: "Honey-amber otter cub"
+    case .luma: "Golden star lantern"
+    case .koko: "Slate-blue baby owl"
+    case .coral: "Ocean axolotl pal"
     }
   }
 
   var matchingPalette: FiboPalette {
     switch self {
+    case .fibo: .indigo
     case .drift: .violet
     case .sprout: .forest
     case .ember: .amber
@@ -106,6 +125,11 @@ enum FiboAvatarStyle: String, CaseIterable, Identifiable, Sendable {
     case .ripple: .teal
     case .pebble: .indigo
     case .pip: .berry
+    case .mochi: .ruby
+    case .boba: .amber
+    case .luma: .amber
+    case .koko: .slate
+    case .coral: .ocean
     }
   }
 
@@ -113,6 +137,7 @@ enum FiboAvatarStyle: String, CaseIterable, Identifiable, Sendable {
 
   fileprivate var creature: FiboCreature.Kind? {
     switch self {
+    case .fibo: .fibo
     case .drift: .drift
     case .sprout: .sprout
     case .ember: .ember
@@ -120,6 +145,11 @@ enum FiboAvatarStyle: String, CaseIterable, Identifiable, Sendable {
     case .ripple: .ripple
     case .pebble: .pebble
     case .pip: .pip
+    case .mochi: .mochi
+    case .boba: .boba
+    case .luma: .luma
+    case .koko: .koko
+    case .coral: .coral
     }
   }
 
