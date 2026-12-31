@@ -1,11 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000" role="img" aria-label="Fibo logo">
-  <rect width="1000" height="1000" fill="#F6F1E4"/>
-  <!-- Vertical spine (foundation: private, on-device) -->
-  <rect x="196" y="150" width="172" height="700" rx="86" ry="86" fill="#352858"/>
-  <!-- Top bar (3 units: lasting memory & clarity) -->
-  <rect x="414" y="150" width="390" height="172" rx="86" ry="86" fill="#352858"/>
-  <!-- Middle bar (2 units: daily focus) -->
-  <rect x="414" y="414" width="258" height="172" rx="86" ry="86" fill="#B1A6E9"/>
-  <!-- Origin dot (1 unit: remembering the little things) -->
-  <circle cx="500" cy="764" r="86" fill="#F0C779"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="glow" cx="737.28" cy="225.28" r="870.4" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4C3B7E" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#2B204A" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="cutout">
+      <rect width="1024" height="1024" fill="#fff"/>
+      <rect x="344.37" y="316.42" width="130.46" height="22.53" fill="#000"/>
+      <rect x="344.37" y="439.3" width="130.46" height="22.53" fill="#000"/>
+    </mask>
+  </defs>
+  <rect width="1024" height="1024" fill="#2B204A"/>
+  <rect width="1024" height="1024" fill="url(#glow)"/>
+  <path d="M 527.36 153.6 A 117.76 117.76 0 0 0 409.6 271.36 L 409.6 752.64 A 117.76 117.76 0 0 1 174.08 752.64 L 174.08 506.88 A 117.76 117.76 0 0 1 291.84 389.12 L 732.16 389.12 A 117.76 117.76 0 0 0 732.16 153.6 Z" fill="none" stroke="#F6F1E4" stroke-width="100.35" stroke-linejoin="round" mask="url(#cutout)"/>
+  <circle cx="665.09" cy="658.19" r="120.83" fill="#F0C779"/>
 </svg>
