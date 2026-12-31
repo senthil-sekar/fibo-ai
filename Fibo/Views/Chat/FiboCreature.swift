@@ -17,7 +17,7 @@ struct FiboCreature: View {
 
   private var colors: (light: Color, shade: Color) {
     switch kind {
-    case .fibo: (Color(red: 0.42, green: 0.44, blue: 1.0), Color(red: 0.56, green: 0.22, blue: 0.96))
+    case .fibo: (Color(red: 0xB1 / 255.0, green: 0xA6 / 255.0, blue: 0xE9 / 255.0), Color(red: 0x35 / 255.0, green: 0x28 / 255.0, blue: 0x58 / 255.0))
     case .atlas: (Color(red: 0.38, green: 0.45, blue: 0.56), Color(red: 0.16, green: 0.20, blue: 0.28))
     case .nova: (Color(red: 0.24, green: 0.72, blue: 0.56), Color(red: 0.08, green: 0.34, blue: 0.28))
     case .iris: (Color(red: 0.72, green: 0.48, blue: 0.88), Color(red: 0.36, green: 0.18, blue: 0.54))
@@ -103,7 +103,7 @@ struct FiboCreature: View {
     // phyllotaxis dots placed at the golden angle (137.508°).
     let center = CGPoint(x: 24, y: 24)
 
-    // Subtle phyllotaxis dot accents placed at the golden angle (137.508°).
+    // Subtle phyllotaxis dot accents placed at the golden angle (137.508°), warm honey-gold matching the brand mark.
     let goldenAngle = .pi * (3.0 - sqrt(5.0))
     let dotPhase = moving ? time * 0.9 : 0
     for i in 1...5 {
@@ -113,7 +113,7 @@ struct FiboCreature: View {
       let r = 1.0 + (i.isMultiple(of: 2) ? 0.35 : 0.0) + min(0.5, abs(wave) * 0.1)
       ctx.fill(
         Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
-        with: .color(shade.opacity(0.45 + Double(i) * 0.08))
+        with: .color(Color(red: 0xF0 / 255.0, green: 0xC7 / 255.0, blue: 0x79 / 255.0).opacity(0.65 + Double(i) * 0.07))
       )
     }
 
@@ -695,9 +695,11 @@ struct FiboCreature: View {
         ctx.stroke(smile, with: .color(faceInk), style: StrokeStyle(lineWidth: 1.05, lineCap: .round))
       }
 
-    case .nova, .orion:
+    case .nova, .orion, .fibo:
       // Clean luminous high-contrast minimalist features on rich dark gradients.
-      let faceInk = Color.white.opacity(0.94)
+      let faceInk = kind == .fibo
+        ? Color(red: 0xF6 / 255.0, green: 0xF1 / 255.0, blue: 0xE4 / 255.0)
+        : Color.white.opacity(0.94)
       let eyeH: Double = blink || perk > 0.55 ? 1.2 : (state == .needsModel ? 2.1 : (kind == .orion ? 2.9 : 3.4))
       let eyeW: Double = kind == .orion ? 3.2 : 2.7
       for x in [19.0, 29.0] {

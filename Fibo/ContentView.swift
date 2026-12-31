@@ -78,7 +78,7 @@ enum FiboPalette: String, CaseIterable, Identifiable {
 
     private var colors: (light: UInt32, dark: UInt32) {
         switch self {
-        case .indigo: (0x5146DE, 0xA39AFF)
+        case .indigo: (0x352858, 0xB1A6E9)
         case .ocean: (0x075CB5, 0x75B7FF)
         case .forest: (0x16674C, 0x66CDA6)
         case .berry: (0xA32B67, 0xF091BE)
@@ -112,22 +112,47 @@ extension EnvironmentValues {
 // MARK: - Shared Visual System
 struct FiboBackdrop: View {
     @Environment(\.fiboPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var baseColor: Color {
+        if palette == .indigo {
+            return colorScheme == .dark
+                ? Color(red: 0x17 / 255.0, green: 0x13 / 255.0, blue: 0x24 / 255.0)
+                : Color(red: 0xF6 / 255.0, green: 0xF1 / 255.0, blue: 0xE4 / 255.0)
+        }
+        return Color(uiColor: .systemGroupedBackground)
+    }
 
     var body: some View {
         ZStack {
-            Color(uiColor: .systemGroupedBackground)
-            RadialGradient(
-                colors: [palette.accent.opacity(0.11), .clear],
-                center: .topLeading,
-                startRadius: 20,
-                endRadius: 420
-            )
-            RadialGradient(
-                colors: [palette.accent.opacity(0.08), .clear],
-                center: .bottomTrailing,
-                startRadius: 10,
-                endRadius: 380
-            )
+            baseColor
+            if palette == .indigo {
+                RadialGradient(
+                    colors: [Color(red: 0xB1 / 255.0, green: 0xA6 / 255.0, blue: 0xE9 / 255.0).opacity(colorScheme == .dark ? 0.14 : 0.22), .clear],
+                    center: .topLeading,
+                    startRadius: 20,
+                    endRadius: 420
+                )
+                RadialGradient(
+                    colors: [Color(red: 0xF0 / 255.0, green: 0xC7 / 255.0, blue: 0x79 / 255.0).opacity(colorScheme == .dark ? 0.08 : 0.18), .clear],
+                    center: .bottomTrailing,
+                    startRadius: 10,
+                    endRadius: 380
+                )
+            } else {
+                RadialGradient(
+                    colors: [palette.accent.opacity(0.11), .clear],
+                    center: .topLeading,
+                    startRadius: 20,
+                    endRadius: 420
+                )
+                RadialGradient(
+                    colors: [palette.accent.opacity(0.08), .clear],
+                    center: .bottomTrailing,
+                    startRadius: 10,
+                    endRadius: 380
+                )
+            }
         }
         .ignoresSafeArea()
     }
@@ -527,14 +552,7 @@ struct OnboardingView: View {
             .padding(.top, 10)
             .padding(.bottom, 28)
         }
-        .background(
-            LinearGradient(
-                colors: [palette.accent.opacity(0.09), palette.accent.opacity(0.02)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-        )
+        .background(FiboBackdrop())
         .onAppear { rag.refreshReadiness() }
         .sheet(isPresented: $showModelBrowser) {
             NavigationStack {

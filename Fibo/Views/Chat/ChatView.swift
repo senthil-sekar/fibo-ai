@@ -449,22 +449,7 @@ struct ChatView: View {
     }
 
     private var chatBackground: some View {
-        ZStack {
-            Color(uiColor: .systemGroupedBackground)
-            RadialGradient(
-                colors: [palette.accent.opacity(0.11), .clear],
-                center: .topLeading,
-                startRadius: 20,
-                endRadius: 420
-            )
-            RadialGradient(
-                colors: [palette.accent.opacity(0.08), .clear],
-                center: .bottomTrailing,
-                startRadius: 10,
-                endRadius: 380
-            )
-        }
-        .ignoresSafeArea()
+        FiboBackdrop()
     }
 
     private var topHeaderOverlay: some View {
