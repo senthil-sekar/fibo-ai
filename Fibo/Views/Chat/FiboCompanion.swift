@@ -61,6 +61,12 @@ enum FiboCompanionState: String, CaseIterable {
 /// Selectable visual styles for the Fibo companion avatar.
 enum FiboAvatarStyle: String, CaseIterable, Identifiable, Sendable {
   case fibo
+  case atlas
+  case nova
+  case iris
+  case axel
+  case velvet
+  case orion
   case drift
   case sprout
   case ember
@@ -74,14 +80,36 @@ enum FiboAvatarStyle: String, CaseIterable, Identifiable, Sendable {
   case koko
   case coral
 
+  enum Category: String, CaseIterable, Identifiable {
+    case signature = "Signature & Minimal"
+    case bold = "Bold & Structured"
+    case warm = "Warm & Expressive"
+
+    var id: String { rawValue }
+  }
+
   static let storageKey = "companionAvatarStyle"
   static let defaultStyle: Self = .fibo
 
   var id: String { rawValue }
 
+  var category: Category {
+    switch self {
+    case .fibo, .nova, .nimbus, .ripple: .signature
+    case .atlas, .axel, .orion, .koko, .ember, .pebble: .bold
+    case .iris, .velvet, .drift, .sprout, .pip, .mochi, .boba, .luma, .coral: .warm
+    }
+  }
+
   var title: String {
     switch self {
     case .fibo: "Fibo"
+    case .atlas: "Atlas"
+    case .nova: "Nova"
+    case .iris: "Iris"
+    case .axel: "Axel"
+    case .velvet: "Velvet"
+    case .orion: "Orion"
     case .drift: "Drift"
     case .sprout: "Sprout"
     case .ember: "Ember"
@@ -100,24 +128,36 @@ enum FiboAvatarStyle: String, CaseIterable, Identifiable, Sendable {
   var subtitle: String {
     switch self {
     case .fibo: "Golden ratio orb"
+    case .atlas: "Steel-slate geometric crest"
+    case .nova: "Emerald faceted prism"
+    case .iris: "Plum-orchid crescent"
+    case .axel: "Espresso-bronze visor"
+    case .velvet: "Deep-rose lotus bloom"
+    case .orion: "Midnight-cobalt wolf crest"
     case .drift: "Lavender jellyfish"
-    case .sprout: "Mint-green seedling"
-    case .ember: "Coral hatchling dragon"
-    case .nimbus: "Sky-blue floating cloud"
-    case .ripple: "Teal droplet spirit"
-    case .pebble: "Indigo eared pebble sprite"
-    case .pip: "Berry-rose puff chick"
-    case .mochi: "Peach-rose cat sprite"
-    case .boba: "Honey-amber otter cub"
+    case .sprout: "Forest-mint botanical"
+    case .ember: "Coral-amber dragon"
+    case .nimbus: "Sky-blue cloud"
+    case .ripple: "Teal droplet"
+    case .pebble: "Indigo stone sprite"
+    case .pip: "Berry-rose songbird"
+    case .mochi: "Peach-rose cat"
+    case .boba: "Honey-amber otter"
     case .luma: "Golden star lantern"
-    case .koko: "Slate-blue baby owl"
-    case .coral: "Ocean axolotl pal"
+    case .koko: "Slate-blue owl"
+    case .coral: "Ocean axolotl"
     }
   }
 
   var matchingPalette: FiboPalette {
     switch self {
     case .fibo: .indigo
+    case .atlas: .slate
+    case .nova: .forest
+    case .iris: .violet
+    case .axel: .amber
+    case .velvet: .ruby
+    case .orion: .ocean
     case .drift: .violet
     case .sprout: .forest
     case .ember: .amber
@@ -138,6 +178,12 @@ enum FiboAvatarStyle: String, CaseIterable, Identifiable, Sendable {
   fileprivate var creature: FiboCreature.Kind? {
     switch self {
     case .fibo: .fibo
+    case .atlas: .atlas
+    case .nova: .nova
+    case .iris: .iris
+    case .axel: .axel
+    case .velvet: .velvet
+    case .orion: .orion
     case .drift: .drift
     case .sprout: .sprout
     case .ember: .ember
@@ -501,38 +547,43 @@ struct AvatarStyleSettingsView: View {
         .padding(.vertical, 8)
       }
 
-      Section {
-        ForEach(FiboAvatarStyle.allCases) { style in
-          Button {
-            avatarStyleRaw = style.rawValue
-            palette = style.matchingPalette
-          } label: {
-            HStack(spacing: 12) {
-              FiboAvatarThumbnail(style: style, diameter: 44)
-              VStack(alignment: .leading, spacing: 2) {
-                Text(style.title)
-                  .font(.body.weight(.medium))
-                  .foregroundStyle(.primary)
-                Text(style.subtitle)
-                  .font(.caption)
-                  .foregroundStyle(.secondary)
+      ForEach(FiboAvatarStyle.Category.allCases) { category in
+        let styles = FiboAvatarStyle.allCases.filter { $0.category == category }
+        Section {
+          ForEach(styles) { style in
+            Button {
+              avatarStyleRaw = style.rawValue
+              palette = style.matchingPalette
+            } label: {
+              HStack(spacing: 12) {
+                FiboAvatarThumbnail(style: style, diameter: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(style.title)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.primary)
+                  Text(style.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if style == selectedStyle {
+                  Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.tint)
+                    .accessibilityLabel("Selected")
+                }
               }
-              Spacer()
-              if style == selectedStyle {
-                Image(systemName: "checkmark.circle.fill")
-                  .foregroundStyle(.tint)
-                  .accessibilityLabel("Selected")
-              }
+              .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("AvatarStyleRow_\(style.rawValue)")
           }
-          .buttonStyle(.plain)
-          .accessibilityIdentifier("AvatarStyleRow_\(style.rawValue)")
+        } header: {
+          Text(category.rawValue)
+        } footer: {
+          if category == .warm {
+            Text("Choosing an avatar applies its matching palette. You can change the palette in Appearance.")
+          }
         }
-      } header: {
-        Text("Companion Style")
-      } footer: {
-        Text("Choosing an avatar applies its matching palette. You can change the palette in Appearance.")
       }
     }
     .navigationTitle("Fibo Avatar")

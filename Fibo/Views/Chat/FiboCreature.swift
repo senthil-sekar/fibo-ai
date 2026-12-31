@@ -2,7 +2,10 @@ import SwiftUI
 
 /// Small companions drawn as continuous silhouettes, so their gestures stay attached at every size.
 struct FiboCreature: View {
-  enum Kind { case fibo, sprout, drift, ember, nimbus, ripple, pebble, pip, mochi, boba, luma, koko, coral }
+  enum Kind {
+    case fibo, atlas, nova, iris, axel, velvet, orion
+    case sprout, drift, ember, nimbus, ripple, pebble, pip, mochi, boba, luma, koko, coral
+  }
 
   let kind: Kind
   let state: FiboCompanionState
@@ -15,6 +18,12 @@ struct FiboCreature: View {
   private var colors: (light: Color, shade: Color) {
     switch kind {
     case .fibo: (Color(red: 0.42, green: 0.44, blue: 1.0), Color(red: 0.56, green: 0.22, blue: 0.96))
+    case .atlas: (Color(red: 0.38, green: 0.45, blue: 0.56), Color(red: 0.16, green: 0.20, blue: 0.28))
+    case .nova: (Color(red: 0.24, green: 0.72, blue: 0.56), Color(red: 0.08, green: 0.34, blue: 0.28))
+    case .iris: (Color(red: 0.72, green: 0.48, blue: 0.88), Color(red: 0.36, green: 0.18, blue: 0.54))
+    case .axel: (Color(red: 0.76, green: 0.53, blue: 0.30), Color(red: 0.28, green: 0.18, blue: 0.13))
+    case .velvet: (Color(red: 0.86, green: 0.36, blue: 0.50), Color(red: 0.44, green: 0.12, blue: 0.24))
+    case .orion: (Color(red: 0.26, green: 0.52, blue: 0.86), Color(red: 0.10, green: 0.20, blue: 0.42))
     case .sprout: (Color(red: 0.66, green: 0.98, blue: 0.72), Color(red: 0.23, green: 0.72, blue: 0.49))
     case .drift: (Color(red: 0.83, green: 0.81, blue: 1), Color(red: 0.55, green: 0.47, blue: 0.91))
     case .ember: (Color(red: 1, green: 0.79, blue: 0.52), Color(red: 0.94, green: 0.43, blue: 0.40))
@@ -47,9 +56,16 @@ struct FiboCreature: View {
       canvas.fill(Path(ellipseIn: CGRect(x: 15, y: 41, width: 18, height: 2)), with: .color(ink.opacity(0.13)))
 
       var character = canvas
-      character.translateBy(x: 0, y: breathing * (kind == .fibo || kind == .drift || kind == .nimbus || kind == .luma ? 1.4 : 0.45) - perk * 2)
+      let floatKinds: Set<Kind> = [.fibo, .nova, .iris, .drift, .nimbus, .luma]
+      character.translateBy(x: 0, y: breathing * (floatKinds.contains(kind) ? 1.4 : 0.45) - perk * 2)
       switch kind {
       case .fibo: drawFibo(in: character, paint: paint, light: light, shade: shade, wave: breathing * 1.4 + lively * 3.5 + focus * 2.5)
+      case .atlas: drawAtlas(in: character, paint: paint, light: light, shade: shade, glow: perk + focus)
+      case .nova: drawNova(in: character, paint: paint, light: light, shade: shade, tilt: breathing * 0.05 + lively * 0.10, glow: perk + focus)
+      case .iris: drawIris(in: character, paint: paint, light: light, shade: shade, sway: breathing * 0.9 + lively * 1.8, glow: perk + focus)
+      case .axel: drawAxel(in: character, paint: paint, light: light, shade: shade, pulse: perk + focus)
+      case .velvet: drawVelvet(in: character, paint: paint, light: light, shade: shade, bloom: breathing * 0.6 + perk * 1.6 + focus * 0.8)
+      case .orion: drawOrion(in: character, paint: paint, light: light, shade: shade, alert: perk * 1.4 + focus)
       case .sprout: drawSprout(in: character, paint: paint, shade: shade, sway: breathing * 1.4 + lively * 4 + focus * 3)
       case .drift: drawDrift(in: character, paint: paint, shade: shade, curl: breathing + lively * 2, extend: perk * 3 + focus * 2)
       case .ember: drawEmber(in: character, paint: paint, shade: shade, flick: breathing + lively * 3, lift: perk * 7 + focus * 2)
@@ -106,6 +122,179 @@ struct FiboCreature: View {
 
     // Subtle soft highlight arc at the top-left of the orb.
     ctx.fill(Path(ellipseIn: CGRect(x: 15, y: 13.5, width: 6.5, height: 2.4)), with: .color(.white.opacity(0.55)))
+  }
+
+  private func drawAtlas(in ctx: GraphicsContext, paint: GraphicsContext.Shading, light: Color, shade: Color,
+                         glow: Double) {
+    // Sculpted hexagonal shield monolith in brushed slate-steel.
+    let outerHex = Path { p in
+      p.move(to: CGPoint(x: 24, y: 7))
+      p.addLine(to: CGPoint(x: 38.5, y: 15))
+      p.addLine(to: CGPoint(x: 38.5, y: 31))
+      p.addLine(to: CGPoint(x: 24, y: 39.5))
+      p.addLine(to: CGPoint(x: 9.5, y: 31))
+      p.addLine(to: CGPoint(x: 9.5, y: 15))
+      p.closeSubpath()
+    }
+    ctx.fill(outerHex, with: paint)
+    ctx.stroke(outerHex, with: .color(.white.opacity(0.28 + min(0.35, glow * 0.3))),
+               style: StrokeStyle(lineWidth: 1.4, lineJoin: .round))
+    // Crisp beveled shoulder facet.
+    let bevel = Path { p in
+      p.move(to: CGPoint(x: 24, y: 7))
+      p.addLine(to: CGPoint(x: 38.5, y: 15))
+      p.addLine(to: CGPoint(x: 24, y: 18.5))
+      p.addLine(to: CGPoint(x: 9.5, y: 15))
+      p.closeSubpath()
+    }
+    ctx.fill(bevel, with: .color(.white.opacity(0.14)))
+    // Sleek recessed visor strip.
+    ctx.fill(Path(roundedRect: CGRect(x: 14, y: 20.5, width: 20, height: 6.2), cornerRadius: 3.1),
+             with: .color(Color.black.opacity(0.36)))
+  }
+
+  private func drawNova(in ctx: GraphicsContext, paint: GraphicsContext.Shading, light: Color, shade: Color,
+                        tilt: Double, glow: Double) {
+    // Sleek faceted emerald compass prism with subtle orbiting ring.
+    ctx.stroke(
+      Path(ellipseIn: CGRect(x: 7.5, y: 7.5, width: 33, height: 33)),
+      with: .color(light.opacity(0.24 + min(0.35, glow * 0.3))),
+      style: StrokeStyle(lineWidth: 1.2)
+    )
+    var prismCtx = ctx
+    prismCtx.translateBy(x: 24, y: 24)
+    prismCtx.rotate(by: .radians(tilt))
+    prismCtx.translateBy(x: -24, y: -24)
+    let diamond = Path { p in
+      p.move(to: CGPoint(x: 24, y: 7.5))
+      p.addLine(to: CGPoint(x: 39.5, y: 24))
+      p.addLine(to: CGPoint(x: 24, y: 40.5))
+      p.addLine(to: CGPoint(x: 8.5, y: 24))
+      p.closeSubpath()
+    }
+    prismCtx.fill(diamond, with: paint)
+    let facet = Path { p in
+      p.move(to: CGPoint(x: 24, y: 7.5))
+      p.addLine(to: CGPoint(x: 39.5, y: 24))
+      p.addLine(to: CGPoint(x: 24, y: 24))
+      p.closeSubpath()
+    }
+    prismCtx.fill(facet, with: .color(.white.opacity(0.16)))
+    prismCtx.stroke(diamond, with: .color(.white.opacity(0.3)), style: StrokeStyle(lineWidth: 1.2, lineJoin: .round))
+  }
+
+  private func drawIris(in ctx: GraphicsContext, paint: GraphicsContext.Shading, light: Color, shade: Color,
+                        sway: Double, glow: Double) {
+    // Graceful crescent halo resting beside a plum-orchid orb.
+    let halo = Path { p in
+      p.addArc(center: CGPoint(x: 24, y: 24), radius: 17.5, startAngle: .degrees(125), endAngle: .degrees(325),
+               clockwise: false)
+    }
+    ctx.stroke(halo, with: .color(light.opacity(0.58 + min(0.3, glow * 0.25))),
+               style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+    // Small floating pearl accent on the crescent tip.
+    ctx.fill(Path(ellipseIn: CGRect(x: 37.5, y: 12.2 + sway * 0.5, width: 3.6, height: 3.6)),
+             with: .color(.white.opacity(0.85)))
+    // Smooth poised orb body.
+    ctx.fill(Path(ellipseIn: CGRect(x: 10, y: 10.5, width: 28, height: 27)), with: paint)
+    // Soft luminous sheen.
+    ctx.fill(Path(ellipseIn: CGRect(x: 15, y: 13.8, width: 7.5, height: 2.5)), with: .color(.white.opacity(0.42)))
+  }
+
+  private func drawAxel(in ctx: GraphicsContext, paint: GraphicsContext.Shading, light: Color, shade: Color,
+                        pulse: Double) {
+    // Refined side audio fins (grounded, architectural tech companion).
+    for side in [-1.0, 1.0] {
+      ctx.fill(
+        Path(roundedRect: CGRect(x: side < 0 ? 7.5 : 37.0, y: 19.5, width: 3.5, height: 10), cornerRadius: 1.7),
+        with: .color(shade)
+      )
+    }
+    // Rounded-square brushed-bronze housing.
+    let body = Path(roundedRect: CGRect(x: 10, y: 11, width: 28, height: 26), cornerRadius: 8.5)
+    ctx.fill(body, with: paint)
+    ctx.stroke(body, with: .color(light.opacity(0.45)), style: StrokeStyle(lineWidth: 1.2))
+    // Subtle dark glass faceplate.
+    ctx.fill(Path(roundedRect: CGRect(x: 13.5, y: 17.5, width: 21, height: 12), cornerRadius: 4.5),
+             with: .color(Color.black.opacity(0.42)))
+    // Tiny crown indicator LED.
+    ctx.fill(Path(ellipseIn: CGRect(x: 22.8, y: 13.4, width: 2.4, height: 2.4)),
+             with: .color(Color(red: 1.0, green: 0.80, blue: 0.44).opacity(0.7 + min(0.3, pulse * 0.3))))
+  }
+
+  private func drawVelvet(in ctx: GraphicsContext, paint: GraphicsContext.Shading, light: Color, shade: Color,
+                          bloom: Double) {
+    // Elegant layered lotus petals framing a composed deep-rose core.
+    let petalSpread = 1.0 + bloom * 0.6
+    for side in [-1.0, 1.0] {
+      let outerPetal = Path { p in
+        p.move(to: CGPoint(x: 24, y: 36))
+        p.addQuadCurve(to: CGPoint(x: 24 + side * (16.5 + petalSpread), y: 21),
+                       control: CGPoint(x: 24 + side * 14, y: 35))
+        p.addQuadCurve(to: CGPoint(x: 24 + side * 5, y: 19),
+                       control: CGPoint(x: 24 + side * 11, y: 16))
+        p.closeSubpath()
+      }
+      ctx.fill(outerPetal, with: .color(shade.opacity(0.92)))
+    }
+    let topPetal = Path { p in
+      p.move(to: CGPoint(x: 24, y: 6.5 - bloom * 0.4))
+      p.addQuadCurve(to: CGPoint(x: 34, y: 21), control: CGPoint(x: 32, y: 11))
+      p.addLine(to: CGPoint(x: 14, y: 21))
+      p.addQuadCurve(to: CGPoint(x: 24, y: 6.5 - bloom * 0.4), control: CGPoint(x: 16, y: 11))
+      p.closeSubpath()
+    }
+    ctx.fill(topPetal, with: .color(light.opacity(0.88)))
+    // Smooth deep-rose center medallion.
+    ctx.fill(Path(ellipseIn: CGRect(x: 11, y: 13.5, width: 26, height: 24.5)), with: paint)
+    ctx.fill(Path(ellipseIn: CGRect(x: 16.5, y: 16.5, width: 6, height: 2.2)), with: .color(.white.opacity(0.45)))
+  }
+
+  private func drawOrion(in ctx: GraphicsContext, paint: GraphicsContext.Shading, light: Color, shade: Color,
+                         alert: Double) {
+    // Sleek angular geometric wolf / crest ears (distinctly adult, non-chibi).
+    for side in [-1.0, 1.0] {
+      let ear = Path { p in
+        p.move(to: CGPoint(x: 24 + side * 5.5, y: 15))
+        p.addLine(to: CGPoint(x: 24 + side * 13.5, y: 6.5 - alert * 0.4))
+        p.addLine(to: CGPoint(x: 24 + side * 15, y: 21))
+        p.closeSubpath()
+      }
+      ctx.fill(ear, with: .color(shade))
+      let earEdge = Path { p in
+        p.move(to: CGPoint(x: 24 + side * 8.5, y: 15))
+        p.addLine(to: CGPoint(x: 24 + side * 12.2, y: 10.2 - alert * 0.25))
+        p.addLine(to: CGPoint(x: 24 + side * 12.8, y: 17.5))
+        p.closeSubpath()
+      }
+      ctx.fill(earEdge, with: .color(light.opacity(0.55)))
+    }
+    // Faceted shield-like wolf head silhouette with tapered chin.
+    let head = Path { p in
+      p.move(to: CGPoint(x: 24, y: 12))
+      p.addLine(to: CGPoint(x: 37, y: 18.5))
+      p.addLine(to: CGPoint(x: 35.5, y: 31))
+      p.addLine(to: CGPoint(x: 24, y: 39.5))
+      p.addLine(to: CGPoint(x: 12.5, y: 31))
+      p.addLine(to: CGPoint(x: 11, y: 18.5))
+      p.closeSubpath()
+    }
+    ctx.fill(head, with: paint)
+    // Subtle lighter brow chevron.
+    let chevron = Path { p in
+      p.move(to: CGPoint(x: 16, y: 17.8))
+      p.addLine(to: CGPoint(x: 24, y: 21))
+      p.addLine(to: CGPoint(x: 32, y: 17.8))
+    }
+    ctx.stroke(chevron, with: .color(.white.opacity(0.28)), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+    // Refined minimal chin mark.
+    let chin = Path { p in
+      p.move(to: CGPoint(x: 22.4, y: 31.5))
+      p.addLine(to: CGPoint(x: 25.6, y: 31.5))
+      p.addLine(to: CGPoint(x: 24, y: 33.8))
+      p.closeSubpath()
+    }
+    ctx.fill(chin, with: .color(.white.opacity(0.55)))
   }
 
   private func drawSprout(in ctx: GraphicsContext, paint: GraphicsContext.Shading, shade: Color, sway: Double) {
@@ -444,26 +633,113 @@ struct FiboCreature: View {
 
   private func drawFace(in ctx: GraphicsContext, ink: Color, perk: Double) {
     let blink = moving && time.truncatingRemainder(dividingBy: 4.8) > 4.6
-    let eyeHeight: Double = blink || perk > 0.55 ? 1.3 : (state == .needsModel ? 2.4 : 4)
     let gaze: Double = switch state {
     case .searching: moving ? sin(time * 3) * 1.2 : 0
     case .thinking, .listening: 0.9
     default: 0
     }
     let eyeY: Double = state == .reading ? 24.5 : 23
-    for x in [19.0, 29.0] {
-      ctx.fill(Path(ellipseIn: CGRect(x: x + gaze - 1.5, y: eyeY - eyeHeight / 2, width: 3, height: eyeHeight)),
-               with: .color(ink))
-    }
-    if state == .speaking {
-      let height = moving ? 1.6 + (sin(time * 12) + 1) * 1.3 : 3
-      ctx.fill(Path(ellipseIn: CGRect(x: 22.5, y: 27, width: 3, height: height)), with: .color(ink))
-    } else {
-      let smile = Path { p in
-        p.move(to: CGPoint(x: 21.5, y: 27))
-        p.addQuadCurve(to: CGPoint(x: 26.5, y: 27), control: CGPoint(x: 24, y: 31 + perk * 2))
+
+    switch kind {
+    case .atlas, .axel:
+      // Crisp luminous dual-bar optic visor (structured, modern adult aesthetic).
+      let visorInk = kind == .axel
+        ? Color(red: 1.0, green: 0.85, blue: 0.54)
+        : Color(red: 0.84, green: 0.94, blue: 1.0)
+      let barH: Double = blink || perk > 0.55 ? 1.3 : (state == .needsModel ? 1.9 : 2.8)
+      for x in [19.0, 29.0] {
+        ctx.fill(
+          Path(roundedRect: CGRect(x: x + gaze - 2.3, y: eyeY - barH / 2 + 0.5, width: 4.6, height: barH), cornerRadius: 1.4),
+          with: .color(visorInk)
+        )
       }
-      ctx.stroke(smile, with: .color(ink), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+      if state == .speaking {
+        for (i, x) in [20.5, 24.0, 27.5].enumerated() {
+          let h = moving ? 1.6 + abs(sin(time * 12 + Double(i) * 1.2)) * 2.6 : 2.4
+          ctx.fill(Path(roundedRect: CGRect(x: x - 0.8, y: 27.6 - h / 2, width: 1.6, height: h), cornerRadius: 0.8),
+                   with: .color(visorInk.opacity(0.88)))
+        }
+      } else if perk > 0.25 {
+        let arc = Path { p in
+          p.move(to: CGPoint(x: 21.5, y: 27.3))
+          p.addQuadCurve(to: CGPoint(x: 26.5, y: 27.3), control: CGPoint(x: 24, y: 29.6 + perk * 1.1))
+        }
+        ctx.stroke(arc, with: .color(visorInk.opacity(0.85)), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+      } else {
+        ctx.fill(Path(roundedRect: CGRect(x: 21.6, y: 27.0, width: 4.8, height: 1.2), cornerRadius: 0.6),
+                 with: .color(visorInk.opacity(0.55)))
+      }
+
+    case .iris, .velvet:
+      // Poised, high-contrast eyes with delicate subtle lash accents.
+      let faceInk = Color.white.opacity(0.94)
+      let eyeH: Double = blink || perk > 0.55 ? 1.2 : (state == .needsModel ? 2.2 : 3.5)
+      for (idx, x) in [19.0, 29.0].enumerated() {
+        let side: Double = idx == 0 ? -1 : 1
+        ctx.fill(Path(ellipseIn: CGRect(x: x + gaze - 1.4, y: eyeY - eyeH / 2 + 0.4, width: 2.8, height: eyeH)),
+                 with: .color(faceInk))
+        let lash = Path { p in
+          p.move(to: CGPoint(x: x + gaze + side * 0.6, y: eyeY - eyeH / 2 + 0.9))
+          p.addLine(to: CGPoint(x: x + gaze + side * 2.5, y: eyeY - eyeH / 2 - 0.1))
+        }
+        ctx.stroke(lash, with: .color(faceInk.opacity(0.82)), style: StrokeStyle(lineWidth: 0.95, lineCap: .round))
+      }
+      if state == .speaking {
+        let height = moving ? 1.6 + (sin(time * 12) + 1) * 1.2 : 2.8
+        ctx.fill(Path(ellipseIn: CGRect(x: 22.6, y: 27.2, width: 2.8, height: height)), with: .color(faceInk))
+      } else {
+        let smile = Path { p in
+          p.move(to: CGPoint(x: 21.4, y: 27.4))
+          p.addQuadCurve(to: CGPoint(x: 26.6, y: 27.4), control: CGPoint(x: 24, y: 30.2 + perk * 1.6))
+        }
+        ctx.stroke(smile, with: .color(faceInk), style: StrokeStyle(lineWidth: 1.05, lineCap: .round))
+      }
+
+    case .nova, .orion:
+      // Clean luminous high-contrast minimalist features on rich dark gradients.
+      let faceInk = Color.white.opacity(0.94)
+      let eyeH: Double = blink || perk > 0.55 ? 1.2 : (state == .needsModel ? 2.1 : (kind == .orion ? 2.9 : 3.4))
+      let eyeW: Double = kind == .orion ? 3.2 : 2.7
+      for x in [19.0, 29.0] {
+        ctx.fill(
+          Path(roundedRect: CGRect(x: x + gaze - eyeW / 2, y: eyeY - eyeH / 2 + 0.3, width: eyeW, height: eyeH), cornerRadius: 1.35),
+          with: .color(faceInk)
+        )
+      }
+      if state == .speaking {
+        let height = moving ? 1.6 + (sin(time * 12) + 1) * 1.2 : 2.6
+        ctx.fill(Path(ellipseIn: CGRect(x: 22.6, y: 27.1, width: 2.8, height: height)), with: .color(faceInk))
+      } else if kind == .nova {
+        let smile = Path { p in
+          p.move(to: CGPoint(x: 21.6, y: 27.5))
+          p.addQuadCurve(to: CGPoint(x: 26.4, y: 27.5), control: CGPoint(x: 24, y: 30.0 + perk * 1.5))
+        }
+        ctx.stroke(smile, with: .color(faceInk), style: StrokeStyle(lineWidth: 1.05, lineCap: .round))
+      } else {
+        // Orion keeps a calm, confident minimal brow/expression with its geometric chin mark.
+        let mouth = Path { p in
+          p.move(to: CGPoint(x: 21.8, y: 28.0))
+          p.addQuadCurve(to: CGPoint(x: 26.2, y: 28.0), control: CGPoint(x: 24, y: 29.4 + perk * 1.4))
+        }
+        ctx.stroke(mouth, with: .color(faceInk.opacity(0.9)), style: StrokeStyle(lineWidth: 1.05, lineCap: .round))
+      }
+
+    default:
+      let eyeHeight: Double = blink || perk > 0.55 ? 1.3 : (state == .needsModel ? 2.4 : 4)
+      for x in [19.0, 29.0] {
+        ctx.fill(Path(ellipseIn: CGRect(x: x + gaze - 1.5, y: eyeY - eyeHeight / 2, width: 3, height: eyeHeight)),
+                 with: .color(ink))
+      }
+      if state == .speaking {
+        let height = moving ? 1.6 + (sin(time * 12) + 1) * 1.3 : 3
+        ctx.fill(Path(ellipseIn: CGRect(x: 22.5, y: 27, width: 3, height: height)), with: .color(ink))
+      } else {
+        let smile = Path { p in
+          p.move(to: CGPoint(x: 21.5, y: 27))
+          p.addQuadCurve(to: CGPoint(x: 26.5, y: 27), control: CGPoint(x: 24, y: 31 + perk * 2))
+        }
+        ctx.stroke(smile, with: .color(ink), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+      }
     }
   }
 }

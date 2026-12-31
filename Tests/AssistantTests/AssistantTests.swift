@@ -3202,7 +3202,8 @@ final class AssistantTests: XCTestCase {
     func testAvatarStyleDefaultsAndAssetResolution() {
         XCTAssertEqual(
             FiboAvatarStyle.allCases.map(\.rawValue),
-            ["fibo", "drift", "sprout", "ember", "nimbus", "ripple", "pebble", "pip", "mochi", "boba", "luma", "koko", "coral"])
+            ["fibo", "atlas", "nova", "iris", "axel", "velvet", "orion",
+             "drift", "sprout", "ember", "nimbus", "ripple", "pebble", "pip", "mochi", "boba", "luma", "koko", "coral"])
         for style in FiboAvatarStyle.allCases {
             XCTAssertNil(style.assetName)
         }
@@ -3214,6 +3215,12 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(FiboAvatarStyle.resolve("sage"), .fibo)
         XCTAssertEqual(FiboAvatarStyle.resolve("unknown-style"), .fibo)
         XCTAssertEqual(FiboAvatarStyle.resolve("fibo"), .fibo)
+        XCTAssertEqual(FiboAvatarStyle.resolve("atlas"), .atlas)
+        XCTAssertEqual(FiboAvatarStyle.resolve("nova"), .nova)
+        XCTAssertEqual(FiboAvatarStyle.resolve("iris"), .iris)
+        XCTAssertEqual(FiboAvatarStyle.resolve("axel"), .axel)
+        XCTAssertEqual(FiboAvatarStyle.resolve("velvet"), .velvet)
+        XCTAssertEqual(FiboAvatarStyle.resolve("orion"), .orion)
         XCTAssertEqual(FiboAvatarStyle.resolve("drift"), .drift)
         XCTAssertEqual(FiboAvatarStyle.resolve("nimbus"), .nimbus)
         XCTAssertEqual(FiboAvatarStyle.resolve("ripple"), .ripple)
@@ -3227,6 +3234,12 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(FiboAvatarStyle.resolve("coral"), .coral)
         XCTAssertEqual(FiboPalette.defaultPalette, .indigo)
         XCTAssertEqual(FiboAvatarStyle.ember.matchingPalette, .amber)
+        XCTAssertEqual(FiboAvatarStyle.atlas.matchingPalette, .slate)
+        XCTAssertEqual(FiboAvatarStyle.iris.matchingPalette, .violet)
+        XCTAssertEqual(FiboAvatarStyle.velvet.matchingPalette, .ruby)
+        XCTAssertEqual(FiboAvatarStyle.orion.matchingPalette, .ocean)
+        XCTAssertEqual(FiboAvatarStyle.nova.matchingPalette, .forest)
+        XCTAssertEqual(FiboAvatarStyle.axel.matchingPalette, .amber)
     }
 
     func testResponseTuningFiltersNoisyMathRAGAndPlaceholderPrompts() async throws {
