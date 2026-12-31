@@ -235,7 +235,7 @@ struct SupportView: View {
 
             Section("Chat does not work yet") {
                 Text(
-                    "First download a model: Settings → Browse Models. The small model is about 0.7 GB. The recommended one is about 1.8 GB. Please use Wi-Fi. Chat works after the download."
+                    "On supported devices (iOS 26+), Apple Intelligence works right away with no download. You can also open Settings → AI Engine → Browse Models to download an offline MLX model over Wi-Fi, or add your own cloud API key."
                 )
             }
 

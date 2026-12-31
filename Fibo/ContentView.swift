@@ -731,8 +731,8 @@ struct OnboardingView: View {
                 )
                 guideCard(
                     icon: "lock.shield",
-                    title: "Private by default",
-                    detail: "Strict Local mode starts on—no online search or Google sync unless you enable it."
+                    title: "Privacy controls",
+                    detail: "Turn on Strict Local mode anytime in Settings to block web search, Gmail, and cloud APIs and stay fully offline."
                 )
 
                 VStack(alignment: .leading, spacing: 10) {
