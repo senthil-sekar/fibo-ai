@@ -4957,6 +4957,36 @@ final class AssistantTests: XCTestCase {
         XCTAssertTrue(tracked.contains { $0.category == .expirations })
     }
 
+    func testGoogleOAuthCallbackValidationChecksSchemeStateAndErrors() {
+        let valid = URL(string: "com.fibo.app:/oauth2redirect?code=abc123&state=s1")!
+        XCTAssertEqual(
+            Configuration.GoogleOAuth.validatedAuthorizationCode(
+                from: valid, expectedScheme: "com.fibo.app", expectedState: "s1"),
+            "abc123"
+        )
+        // Drive reversed-client-ID scheme (case-insensitive)
+        let driveValid = URL(string: "COM.GOOGLEUSERCONTENT.APPS.123:/oauth2redirect?code=drv9&state=d1")!
+        XCTAssertEqual(
+            Configuration.GoogleOAuth.validatedAuthorizationCode(
+                from: driveValid, expectedScheme: "com.googleusercontent.apps.123", expectedState: "d1"),
+            "drv9"
+        )
+        // State mismatch, missing state, wrong scheme, error query, empty code must all fail closed.
+        XCTAssertNil(Configuration.GoogleOAuth.validatedAuthorizationCode(
+            from: valid, expectedScheme: "com.fibo.app", expectedState: "wrong"))
+        XCTAssertNil(Configuration.GoogleOAuth.validatedAuthorizationCode(
+            from: URL(string: "com.fibo.app:/oauth2redirect?code=abc123")!,
+            expectedScheme: "com.fibo.app", expectedState: "s1"))
+        XCTAssertNil(Configuration.GoogleOAuth.validatedAuthorizationCode(
+            from: valid, expectedScheme: "other.scheme", expectedState: "s1"))
+        XCTAssertNil(Configuration.GoogleOAuth.validatedAuthorizationCode(
+            from: URL(string: "com.fibo.app:/oauth2redirect?code=abc123&state=s1&error=access_denied")!,
+            expectedScheme: "com.fibo.app", expectedState: "s1"))
+        XCTAssertNil(Configuration.GoogleOAuth.validatedAuthorizationCode(
+            from: URL(string: "com.fibo.app:/oauth2redirect?code=&state=s1")!,
+            expectedScheme: "com.fibo.app", expectedState: "s1"))
+    }
+
     func testDailyBriefWidgetSnapshotAndDeepLinks() throws {
         let suiteName = "group.com.fibo.tests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

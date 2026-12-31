@@ -31,8 +31,9 @@ class DriveService: NSObject, ObservableObject {
     private let keychain: KeychainService
     private let legacyDefaults: UserDefaults
     
-    // PKCE code verifier for secure OAuth
+    // PKCE code verifier and active auth session for secure OAuth
     private var codeVerifier: String?
+    private var authSession: ASWebAuthenticationSession?
     
     // MARK: - Initialization
     override convenience init() {
@@ -82,17 +83,19 @@ class DriveService: NSObject, ObservableObject {
             throw DriveError.configurationMissing("Google OAuth Client ID not configured")
         }
         
-        // Generate PKCE code verifier and challenge
+        // Generate PKCE code verifier, challenge, and anti-CSRF state
         codeVerifier = generateCodeVerifier()
         let codeChallenge = generateCodeChallenge(from: codeVerifier!)
+        let state = UUID().uuidString
         
-        // Build OAuth URL with PKCE
+        // Build OAuth URL with PKCE + state
         var components = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
         components.queryItems = [
             URLQueryItem(name: "client_id", value: clientId),
             URLQueryItem(name: "redirect_uri", value: redirectUri),
             URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "scope", value: scope),
+            URLQueryItem(name: "state", value: state),
             URLQueryItem(name: "access_type", value: "offline"),
             URLQueryItem(name: "prompt", value: "consent"),
             URLQueryItem(name: "code_challenge", value: codeChallenge),
@@ -111,16 +114,20 @@ class DriveService: NSObject, ObservableObject {
             let session = ASWebAuthenticationSession(
                 url: authURL,
                 callbackURLScheme: callbackURLScheme
-            ) { callbackURL, error in
+            ) { [weak self] callbackURL, error in
+                self?.authSession = nil
                 if let error = error {
                     continuation.resume(throwing: error)
                     return
                 }
                 
                 guard let callbackURL = callbackURL,
-                      let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
-                      let code = components.queryItems?.first(where: { $0.name == "code" })?.value else {
-                    continuation.resume(throwing: DriveError.authenticationFailed("No authorization code received"))
+                      let code = Configuration.GoogleOAuth.validatedAuthorizationCode(
+                        from: callbackURL,
+                        expectedScheme: callbackURLScheme,
+                        expectedState: state
+                      ) else {
+                    continuation.resume(throwing: DriveError.authenticationFailed("Invalid OAuth response or state mismatch"))
                     return
                 }
                 
@@ -129,6 +136,7 @@ class DriveService: NSObject, ObservableObject {
             
             session.presentationContextProvider = self
             session.prefersEphemeralWebBrowserSession = false
+            self.authSession = session
             session.start()
         }
         

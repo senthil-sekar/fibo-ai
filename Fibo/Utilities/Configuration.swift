@@ -33,6 +33,34 @@ enum Configuration {
         static let appURLScheme = "com.fibo.app"
         static let appRedirectURI = "com.fibo.app:/oauth2redirect"
         static var driveRedirectURI: String { "\(reversedClientID):/oauth2redirect" }
+
+        /// Validates callback scheme, expected OAuth `state`, absence of an `error` parameter,
+        /// and returns the non-empty authorization `code` if valid.
+        static func validatedAuthorizationCode(
+            from callbackURL: URL,
+            expectedScheme: String,
+            expectedState: String
+        ) -> String? {
+            guard !expectedScheme.isEmpty,
+                  !expectedState.isEmpty,
+                  callbackURL.scheme?.lowercased() == expectedScheme.lowercased(),
+                  let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
+                  let items = components.queryItems
+            else {
+                return nil
+            }
+            if items.contains(where: { $0.name == "error" && !($0.value ?? "").isEmpty }) {
+                return nil
+            }
+            guard let returnedState = items.first(where: { $0.name == "state" })?.value,
+                  returnedState == expectedState,
+                  let code = items.first(where: { $0.name == "code" })?.value,
+                  !code.isEmpty
+            else {
+                return nil
+            }
+            return code
+        }
     }
 
     // MARK: - Local Model Settings

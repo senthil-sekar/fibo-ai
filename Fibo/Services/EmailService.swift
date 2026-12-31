@@ -248,16 +248,20 @@ class EmailService: NSObject, ObservableObject {
 
             let session = ASWebAuthenticationSession(
                 url: authURL,
-                callbackURLScheme: "com.fibo.app"
-            ) { callbackURL, error in
+                callbackURLScheme: Configuration.GoogleOAuth.appURLScheme
+            ) { [weak self] callbackURL, error in
+                self?.authSession = nil
                 if let error = error {
                     continuation.resume(throwing: error)
                     return
                 }
 
                 guard let callbackURL = callbackURL,
-                    let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
-                    let code = components.queryItems?.first(where: { $0.name == "code" })?.value
+                    let code = Configuration.GoogleOAuth.validatedAuthorizationCode(
+                        from: callbackURL,
+                        expectedScheme: Configuration.GoogleOAuth.appURLScheme,
+                        expectedState: state
+                    )
                 else {
                     continuation.resume(throwing: EmailServiceError.authorizationFailed)
                     return
