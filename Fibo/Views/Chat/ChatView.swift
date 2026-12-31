@@ -68,6 +68,8 @@ struct ChatView: View {
     @State private var isImportingAttachments = false
     @State private var isReadingSources = false
     @State private var isSearchingWeb = false
+    @State private var showingSesame = false
+    @State private var robotSuggestion: Sesame.Action?
     @State private var showingSettings = false
     @State private var sideChats: [Conversation] = []
     @State private var showingChatDrawer = false
@@ -214,6 +216,9 @@ struct ChatView: View {
 
     private var chatWithPresentations: some View {
         chatWithLifecycle
+            .sheet(isPresented: $showingSesame) {
+                SesameView(suggestion: robotSuggestion)
+            }
             .sheet(isPresented: $showingSettings) {
                 SettingsView()
             }
@@ -1060,6 +1065,10 @@ struct ChatView: View {
 
             HStack(alignment: .bottom, spacing: 6) {
                 Menu {
+                    Button("Sesame robot", systemImage: "pawprint") {
+                        robotSuggestion = nil
+                        showingSesame = true
+                    }
                     Button("Choose files", systemImage: "folder") { showingFileImporter = true }
                         .disabled(attachments.count >= 4)
                     Button("Photo Library", systemImage: "photo") { showingPhotoPicker = true }
@@ -1071,7 +1080,7 @@ struct ChatView: View {
                         .frame(width: 34, height: 34)
                         .background(palette.accent.opacity(0.10), in: Circle())
                 }
-                .accessibilityLabel("Attach files")
+                .accessibilityLabel("Attachments and robot controls")
                 .disabled(isLoading || isImportingAttachments)
 
                 // Microphone button for voice input
@@ -1205,6 +1214,12 @@ struct ChatView: View {
         let text = suggestion?.prompt ?? inputText
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard !isLoading, followUpGeneration == nil, !isImportingAttachments, hasText || !attachments.isEmpty else { return }
+        if suggestion == nil, attachments.isEmpty, let action = Sesame.Action.parse(text) {
+            robotSuggestion = action
+            inputText = ""
+            showingSesame = true
+            return
+        }
         let userMessage = hasText ? text : "Summarize the attached files."
         let actionContext: ActionSourceContext? = actionSourceMessage.map { source in
             ActionSourceContext(

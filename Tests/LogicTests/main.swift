@@ -306,5 +306,6 @@ check(ChatChartSpec.parse(
 ) == nil,
       "ChatChartSpec rejects placeholder example-value charts")
 
+try testSesame()
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
 if failures > 0 { exit(1) }
