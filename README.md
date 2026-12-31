@@ -14,19 +14,52 @@ Fibo helps you remember what matters, organize your day, and turn answers into a
 
 ## Meet Fibo
 
-Pick from **19** lightweight, code-drawn vector companions in **Settings → Appearance → Fibo Avatar** (or on the dedicated **Choose Your Companion** onboarding screen). The default is **Fibo** (golden-ratio orb), joined by adult, personality-diverse styles grouped into **Signature & Minimal** (`Fibo`, `Nova`, `Nimbus`, `Ripple`), **Bold & Structured** (`Atlas`, `Axel`, `Orion`, `Koko`, `Ember`, `Pebble`), and **Warm & Expressive** (`Iris`, `Velvet`, `Drift`, `Sprout`, `Pip`, `Mochi`, `Boba`, `Luma`, `Coral`). Each applies a matching color palette (with 10 palettes available independently) and animates locally with zero bundled image assets.
+Pick from **19** lightweight, code-drawn vector companions in **Settings → Appearance → Fibo Avatar** (or on the dedicated **Choose Your Companion** onboarding screen). Each applies a matching color palette (with 10 palettes available independently) and animates locally with zero bundled image assets.
 
+### Signature & Minimal
 <table>
   <tr>
-    <td align="center"><img src="docs/avatars/drift.png" alt="Drift" width="84" height="84"/><br/><strong>Drift</strong><br/>Violet</td>
-    <td align="center"><img src="docs/avatars/sprout.png" alt="Sprout" width="84" height="84"/><br/><strong>Sprout</strong><br/>Forest</td>
-    <td align="center"><img src="docs/avatars/ember.png" alt="Ember" width="84" height="84"/><br/><strong>Ember</strong><br/>Amber</td>
+    <td align="center"><img src="docs/avatars/fibo.png" alt="Fibo" width="84" height="84"/><br/><strong>Fibo</strong> (default)<br/>Indigo</td>
+    <td align="center"><img src="docs/avatars/nova.png" alt="Nova" width="84" height="84"/><br/><strong>Nova</strong><br/>Forest</td>
     <td align="center"><img src="docs/avatars/nimbus.png" alt="Nimbus" width="84" height="84"/><br/><strong>Nimbus</strong><br/>Sky</td>
+    <td align="center"><img src="docs/avatars/ripple.png" alt="Ripple" width="84" height="84"/><br/><strong>Ripple</strong><br/>Teal</td>
+  </tr>
+</table>
+
+### Bold & Structured
+<table>
+  <tr>
+    <td align="center"><img src="docs/avatars/atlas.png" alt="Atlas" width="84" height="84"/><br/><strong>Atlas</strong><br/>Slate</td>
+    <td align="center"><img src="docs/avatars/axel.png" alt="Axel" width="84" height="84"/><br/><strong>Axel</strong><br/>Amber</td>
+    <td align="center"><img src="docs/avatars/orion.png" alt="Orion" width="84" height="84"/><br/><strong>Orion</strong><br/>Ocean</td>
+    <td align="center"><img src="docs/avatars/koko.png" alt="Koko" width="84" height="84"/><br/><strong>Koko</strong><br/>Slate</td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/avatars/ripple.png" alt="Ripple" width="84" height="84"/><br/><strong>Ripple</strong><br/>Teal</td>
+    <td align="center"><img src="docs/avatars/ember.png" alt="Ember" width="84" height="84"/><br/><strong>Ember</strong><br/>Amber</td>
     <td align="center"><img src="docs/avatars/pebble.png" alt="Pebble" width="84" height="84"/><br/><strong>Pebble</strong><br/>Indigo</td>
+    <td align="center"></td>
+    <td align="center"></td>
+  </tr>
+</table>
+
+### Warm & Expressive
+<table>
+  <tr>
+    <td align="center"><img src="docs/avatars/iris.png" alt="Iris" width="84" height="84"/><br/><strong>Iris</strong><br/>Violet</td>
+    <td align="center"><img src="docs/avatars/velvet.png" alt="Velvet" width="84" height="84"/><br/><strong>Velvet</strong><br/>Ruby</td>
+    <td align="center"><img src="docs/avatars/drift.png" alt="Drift" width="84" height="84"/><br/><strong>Drift</strong><br/>Violet</td>
+    <td align="center"><img src="docs/avatars/sprout.png" alt="Sprout" width="84" height="84"/><br/><strong>Sprout</strong><br/>Forest</td>
+  </tr>
+  <tr>
     <td align="center"><img src="docs/avatars/pip.png" alt="Pip" width="84" height="84"/><br/><strong>Pip</strong><br/>Berry</td>
+    <td align="center"><img src="docs/avatars/mochi.png" alt="Mochi" width="84" height="84"/><br/><strong>Mochi</strong><br/>Ruby</td>
+    <td align="center"><img src="docs/avatars/boba.png" alt="Boba" width="84" height="84"/><br/><strong>Boba</strong><br/>Amber</td>
+    <td align="center"><img src="docs/avatars/luma.png" alt="Luma" width="84" height="84"/><br/><strong>Luma</strong><br/>Amber</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/avatars/coral.png" alt="Coral" width="84" height="84"/><br/><strong>Coral</strong><br/>Ocean</td>
+    <td align="center"></td>
+    <td align="center"></td>
     <td align="center"></td>
   </tr>
 </table>
