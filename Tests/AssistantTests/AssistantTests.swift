@@ -4373,6 +4373,7 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(pages.map(\.title), [
             "Privacy & Terms",
             "Welcome to Fibo",
+            "Choose Your Companion",
             "Choose Your AI",
             "Privacy & Sources",
             "Capture Your Life",
@@ -4381,7 +4382,7 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(Set(pages.map(\.id)).count, pages.count)
         XCTAssertTrue(pages.allSatisfy { !$0.subtitle.isEmpty && !$0.icon.isEmpty })
         XCTAssertEqual(pages.filter(\.isRequired), [.privacyAgreement, .modelSetup])
-        XCTAssertEqual(pages.filter { !$0.isRequired }.count, 4)
+        XCTAssertEqual(pages.filter { !$0.isRequired }.count, 5)
         XCTAssertEqual(SetupGuidePage.privacyAgreement.requirementLabel, "Required")
         XCTAssertEqual(SetupGuidePage.modelSetup.requirementLabel, "Required for AI chat")
         XCTAssertEqual(SetupGuidePage.privacyAndSources.requirementLabel, "Optional")

@@ -61,6 +61,8 @@ final class FiboUITests: XCTestCase {
         nextButton.tap()
         XCTAssertTrue(app.staticTexts["Welcome to Fibo"].waitForExistence(timeout: 5))
         app.buttons["Next"].tap()
+        XCTAssertTrue(app.staticTexts["Choose Your Companion"].waitForExistence(timeout: 5))
+        app.buttons["Next"].tap()
         XCTAssertTrue(app.staticTexts["Choose Your AI"].waitForExistence(timeout: 5))
         app.buttons["Next"].tap()
         XCTAssertTrue(app.staticTexts["Privacy & Sources"].waitForExistence(timeout: 5))

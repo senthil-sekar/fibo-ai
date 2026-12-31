@@ -274,6 +274,7 @@ struct MainTabView: View {
 enum SetupGuidePage: Int, CaseIterable, Identifiable {
     case privacyAgreement
     case welcome
+    case chooseCompanion
     case modelSetup
     case privacyAndSources
     case captureLife
@@ -285,6 +286,7 @@ enum SetupGuidePage: Int, CaseIterable, Identifiable {
         switch self {
         case .privacyAgreement: "Privacy & Terms"
         case .welcome: "Welcome to Fibo"
+        case .chooseCompanion: "Choose Your Companion"
         case .modelSetup: "Choose Your AI"
         case .privacyAndSources: "Privacy & Sources"
         case .captureLife: "Capture Your Life"
@@ -298,6 +300,8 @@ enum SetupGuidePage: Int, CaseIterable, Identifiable {
             "Before you start using Fibo, please review and agree to our Privacy Policy, Terms of Use, and AI Disclaimer."
         case .welcome:
             "Your friendly personal assistant. No account required, no ads, and your data stays under your control."
+        case .chooseCompanion:
+            "Preview each companion and pick the style that fits you. Choosing one also applies its matching palette."
         case .modelSetup:
             "Start immediately with Apple Intelligence (default), download an offline MLX model, or bring your own API key."
         case .privacyAndSources:
@@ -325,6 +329,7 @@ enum SetupGuidePage: Int, CaseIterable, Identifiable {
         switch self {
         case .privacyAgreement: "hand.raised.fill"
         case .welcome: "brain.head.profile"
+        case .chooseCompanion: "face.smiling"
         case .modelSetup: "sparkles"
         case .privacyAndSources: "lock.shield"
         case .captureLife: "pencil.and.outline"
@@ -613,6 +618,29 @@ struct OnboardingView: View {
                     allowsStylePicker: false,
                     accessibilityIdentifier: nil
                 )
+            } else if page == .chooseCompanion {
+                let selectedStyle = FiboAvatarStyle.resolve(avatarStyleRaw)
+                VStack(spacing: 8) {
+                    FiboCompanion(
+                        state: .idle,
+                        diameter: 108,
+                        interactive: true,
+                        allowsStylePicker: false,
+                        accessibilityIdentifier: "OnboardingAvatarPreview"
+                    )
+                    HStack(spacing: 6) {
+                        Text(selectedStyle.title)
+                            .font(.subheadline.weight(.semibold))
+                        Text("·")
+                            .foregroundStyle(.secondary)
+                        Text(selectedStyle.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.05), in: Capsule())
+                }
             } else {
                 ZStack {
                     Circle()
@@ -706,39 +734,6 @@ struct OnboardingView: View {
                     title: "Private by default",
                     detail: "Strict Local mode starts on—no online search or Google sync unless you enable it."
                 )
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Pick your companion")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(FiboAvatarStyle.allCases) { style in
-                                let selected = FiboAvatarStyle.resolve(avatarStyleRaw) == style
-                                Button {
-                                    avatarStyleRaw = style.rawValue
-                                    storedPalette = style.matchingPalette
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Circle()
-                                            .fill(style.matchingPalette.accent)
-                                            .frame(width: 8, height: 8)
-                                        Text(style.title)
-                                            .font(.caption.weight(selected ? .semibold : .medium))
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .foregroundStyle(selected ? .white : .primary)
-                                    .background(selected ? style.matchingPalette.fill : Color.primary.opacity(0.06), in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
 
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Appearance")
@@ -797,6 +792,70 @@ struct OnboardingView: View {
                                     Text(option.title)
                                     if storedPalette == option { Image(systemName: "checkmark") }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+        case .chooseCompanion:
+            let selectedStyle = FiboAvatarStyle.resolve(avatarStyleRaw)
+            VStack(alignment: .leading, spacing: 16) {
+                ForEach(FiboAvatarStyle.Category.allCases) { category in
+                    let styles = FiboAvatarStyle.allCases.filter { $0.category == category }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(category.rawValue)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: 94), spacing: 10)],
+                            spacing: 10
+                        ) {
+                            ForEach(styles) { style in
+                                let isSelected = selectedStyle == style
+                                Button {
+                                    avatarStyleRaw = style.rawValue
+                                    storedPalette = style.matchingPalette
+                                } label: {
+                                    VStack(spacing: 6) {
+                                        ZStack(alignment: .topTrailing) {
+                                            FiboAvatarThumbnail(style: style, diameter: 54)
+                                                .frame(maxWidth: .infinity)
+                                            if isSelected {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.caption.weight(.bold))
+                                                    .foregroundStyle(style.matchingPalette.accent)
+                                                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
+                                                    .offset(x: 4, y: -2)
+                                            }
+                                        }
+                                        Text(style.title)
+                                            .font(.caption.weight(isSelected ? .bold : .medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.vertical, 10)
+                                    .padding(.horizontal, 8)
+                                    .frame(maxWidth: .infinity)
+                                    .background(
+                                        isSelected
+                                            ? style.matchingPalette.accent.opacity(0.14)
+                                            : Color(uiColor: .secondarySystemGroupedBackground),
+                                        in: RoundedRectangle(cornerRadius: 14)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14)
+                                            .strokeBorder(
+                                                isSelected ? style.matchingPalette.accent : Color.primary.opacity(0.08),
+                                                lineWidth: isSelected ? 1.5 : 0.5
+                                            )
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("OnboardingAvatarTile_\(style.rawValue)")
+                                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                             }
                         }
                     }
